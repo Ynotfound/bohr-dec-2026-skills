@@ -760,6 +760,25 @@ def run_checks(formulas, checks_doc, symbols_doc=None):
             rec["diagnostics"].append(diag("W_DUPLICATE_ID", f"duplicate check id {rec['id']!r}"))
         seen.add(rec["id"])
         results.append(rec)
+    for rec in results:
+        status = rec.get("status")
+        reason = rec.get("reason")
+        rec["check_id"] = rec.get("id")
+        rec["passed"] = True if status == "pass" else (False if status in ("fail", "error") else None)
+        bits = [str(status or "unknown")]
+        if reason:
+            bits.append(str(reason))
+        if rec.get("difference_si") is not None and status in ("pass", "fail"):
+            bits.append("diff_si=" + str(rec["difference_si"]))
+        if rec.get("relative_error") is not None and status in ("pass", "fail"):
+            bits.append("rel_err=" + str(rec["relative_error"]))
+        rec["detail"] = ": ".join(bits)
+        ev = {"source_id": rec.get("source_id")}
+        if rec.get("equation_label") is not None:
+            ev["equation_label"] = rec["equation_label"]
+        if rec.get("equation_latex") is not None:
+            ev["equation_latex"] = rec["equation_latex"]
+        rec["evidence"] = ev
     counts = {}
     for r in results:
         counts[r["status"]] = counts.get(r["status"], 0) + 1

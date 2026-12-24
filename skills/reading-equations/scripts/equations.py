@@ -13,7 +13,10 @@ from eq_flow import (  # noqa: E402
     assemble,
     bench,
     check_result,
+    collect_symbol_contexts,
+    fallback_result,
     inspect_input,
+    run_case,
     run_demo,
     verify_work,
 )
@@ -168,6 +171,78 @@ def cmd_demo(args):
     return 0
 
 
+def cmd_contexts(args):
+    formulas = load_json(args.formulas) if args.formulas else None
+    symbols = None
+    if args.symbols:
+        symbols = [s.strip() for s in args.symbols.replace(";", ",").split(",") if s.strip()]
+    if formulas is None and not symbols:
+        raise EqError("E_NO_SYMBOLS", "provide formulas.json or --symbols to search contexts")
+    report = collect_symbol_contexts(formulas if formulas is not None else [], args.input,
+                                     max_contexts=args.max, symbols=symbols)
+    written = None
+    if args.work:
+        work = Path(args.work)
+        work.mkdir(parents=True, exist_ok=True)
+        written = write_json(work / "contexts.json", report)
+    if args.out:
+        written = write_json(Path(args.out), report)
+    _emit({"symbol_count": report["symbol_count"], "missing": report["missing"],
+           "contexts": report["contexts"], "written": written and written["path"]})
+    return 0
+
+
+def cmd_run(args):
+    work = Path(args.work)
+    out = Path(args.out) if args.out else work / "result.json"
+    input_path = Path(args.input)
+    base = input_path.parent if input_path.is_file() else input_path
+    case_file = Path(args.case) if args.case else base / "case.json"
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        if not out.parent.exists():
+            out.parent.mkdir(parents=True, exist_ok=True)
+        bundle = run_case(args.input, work, out, case_path=args.case, analysis_path=args.analysis)
+        result = bundle["result"]
+        report = bundle["report"]
+        try:
+            work_files = sorted(f.name for f in work.iterdir() if f.is_file())
+        except OSError:
+            work_files = []
+        _emit({"status": result.get("status"), "status_reasons": result.get("status_reasons"),
+               "summary": result.get("summary"), "formula_source": report.get("formula_source"),
+               "formula_count": report.get("formula_count"), "steps": report.get("steps"),
+               "warnings": report.get("warnings"), "contract_check": result.get("contract_check"),
+               "check_ok": (report.get("check_result") or {}).get("ok"),
+               "result_path": bundle["result_path"], "work_files": work_files})
+        return 0
+    except Exception as exc:
+        note = f"{type(exc).__name__}: {exc}"
+        try:
+            payload = fallback_result(case_file, note)
+        except Exception:
+            payload = {"case_id": None, "status": "error", "status_reasons": ["pipeline error: " + note[:200]],
+                       "summary": "流水线异常中断，已写出如实记录的兜底结果。", "sources": [], "evidence": [],
+                       "uncertainty": [note[:300]], "limitations": ["Fallback result written by top-level handler."],
+                       "change_log": [{"step": "fallback", "detail": "error handler wrote an honest partial result"}],
+                       "contract_check": {"contract_source": "unavailable", "required_fields": [],
+                                           "provided_fields": [], "missing_fields": [],
+                                           "case_id_source": None, "case_id_found": False}}
+        written = None
+        try:
+            written = write_json(out, payload)
+        except Exception:
+            try:
+                work.mkdir(parents=True, exist_ok=True)
+                out = work / "result.json"
+                written = write_json(out, payload)
+            except Exception:
+                written = None
+        _emit({"status": payload.get("status"), "status_reasons": payload.get("status_reasons"),
+               "recovered": True, "result_path": written and written["path"], "note": note[:200]})
+        return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="equations.py", description="Parse, explain and check paper equations.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -224,6 +299,21 @@ def build_parser():
     q = sub.add_parser("demo", help="run the synthetic demo into a new directory")
     q.add_argument("outdir")
     q.set_defaults(func=cmd_demo)
+    q = sub.add_parser("run", help="one-shot flow: inspect, extract formulas, recompute work files and assemble result.json")
+    q.add_argument("input")
+    q.add_argument("--work", required=True)
+    q.add_argument("--out")
+    q.add_argument("--case")
+    q.add_argument("--analysis")
+    q.set_defaults(func=cmd_run)
+    q = sub.add_parser("contexts", help="locate narrative contexts in the input that mention formula symbols")
+    q.add_argument("input")
+    q.add_argument("--formulas")
+    q.add_argument("--symbols")
+    q.add_argument("--max", type=int, default=6)
+    q.add_argument("--work")
+    q.add_argument("--out")
+    q.set_defaults(func=cmd_contexts)
     return p
 
 
@@ -233,6 +323,9 @@ def main(argv=None):
         return args.func(args)
     except EqError as exc:
         sys.stdout.write(pretty({"error": exc.code, "message": str(exc)}))
+        return 2
+    except Exception as exc:
+        sys.stdout.write(pretty({"error": "E_INTERNAL", "message": f"{type(exc).__name__}: {exc}"}))
         return 2
 
 

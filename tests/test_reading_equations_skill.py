@@ -1203,5 +1203,217 @@ class ExtrasTests(unittest.TestCase):
                 self.assertIn(f"top-level {key} is missing", joined)
 
 
+class RobustXmlTests(unittest.TestCase):
+    def test_doctype_named_entities(self):
+        xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+               '<!DOCTYPE article SYSTEM "article.dtd">\n'
+               '<article><disp-formula id="f1"><label>(1)</label>'
+               '<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>&alpha;</mi><mo>=</mo>'
+               '<mfrac><mi>x</mi><mn>2</mn></mfrac><mtext>&nbsp;m</mtext></mrow></math>'
+               '</disp-formula></article>')
+        with temp_dir() as td:
+            p = Path(td) / "a.xml"
+            p.write_text(xml, encoding="utf-8")
+            doc = eq_mathml.extract_formulas(p, "a.xml")
+        self.assertEqual(doc["count"], 1)
+        self.assertEqual(doc["equations"][0]["source_id"], "f1")
+        self.assertIn("\\frac{x}{2}", doc["equations"][0]["latex"])
+
+    def test_wrapperless_formula_container(self):
+        xml = ('<?xml version="1.0" encoding="UTF-8"?><formulas>'
+               '<disp-formula id="f1"><label>(1)</label><mrow><mi>y</mi><mo>=</mo><mi>x</mi></mrow></disp-formula>'
+               '</formulas>')
+        with temp_dir() as td:
+            p = Path(td) / "a.xml"
+            p.write_text(xml, encoding="utf-8")
+            doc = eq_mathml.extract_formulas(p, "a.xml")
+        self.assertEqual(doc["count"], 1)
+        eq = doc["equations"][0]
+        self.assertEqual(eq["source_id"], "f1")
+        self.assertEqual(eq["latex"], "y = x")
+        self.assertIn("W_NO_MATH_WRAPPER", codes_of(eq))
+
+    def test_source_id_attributes_and_dedupe(self):
+        xml = ('<article><formula xml:id="s1"><math><mi>a</mi></math></formula>'
+               '<formula id="s1"><math><mi>b</mi></math></formula>'
+               '<formula source-id="s3"><math><mi>c</mi></math></formula></article>')
+        with temp_dir() as td:
+            p = Path(td) / "a.xml"
+            p.write_text(xml, encoding="utf-8")
+            doc = eq_mathml.extract_formulas(p, "a.xml")
+        self.assertEqual(doc["count"], 3)
+        ids = [e["source_id"] for e in doc["equations"]]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(ids[0], "s1")
+        self.assertEqual(ids[2], "s3")
+        all_codes = [c for e in doc["equations"] for c in codes_of(e)]
+        self.assertIn("W_DUPLICATE_SOURCE_ID", all_codes)
+
+    def test_mmultiscripts_is_structure_only(self):
+        doc = extract_inline([("m1", '<mrow><mmultiscripts><mi>T</mi><mi>i</mi><mi>j</mi><mprescripts/>'
+                                      '<mi>k</mi><mi>l</mi></mmultiscripts><mo>=</mo><mn>1</mn></mrow>')])
+        eq = doc["equations"][0]
+        self.assertFalse(eq["eval_ready"])
+        self.assertIn("E_MULTISCRIPTS", codes_of(eq))
+
+
+class AdvisoryTests(unittest.TestCase):
+    def _adv_case(self, td):
+        work = td / "work"
+        formulas = extract_inline([("eq-1", '<mrow><mi>y</mi><mo>=</mo><mi>x</mi></mrow>')])
+        write_json(work / "formulas.json", formulas)
+        syms = {"symbols": [
+            {"symbol": "x", "definition": "input", "unit": "1", "range": "synthetic", "origin": "stated",
+             "locator": {"source_id": "eq-1", "anchor": "synthetic"}},
+            {"symbol": "y", "definition": "output", "unit": "1", "range": "synthetic", "origin": "stated",
+             "locator": {"source_id": "eq-1", "anchor": "synthetic"}},
+        ]}
+        write_json(work / "symbols.json", syms)
+        checks = {"checks": [{"id": "c1", "source_id": "eq-1", "assignments": {"x": {"value": "2", "unit": "1"}},
+                              "expected": {"value": "2", "unit": "1"}}]}
+        write_json(work / "checks.json", checks)
+        steps = {"steps": [{"id": "s1", "claim": "", "uses_formulas": ["eq-1"]}]}
+        write_json(work / "derivation.json", steps)
+        write_json(work / "symbol_report.json", eq_symbols.check_symbols(formulas, syms))
+        write_json(work / "checks_report.json", eq_eval.run_checks(formulas, checks, syms))
+        write_json(work / "derivation_report.json", eq_derive.run_derive(formulas, syms, steps))
+        write_json(td / "case.json", {"case_id": "adv-1",
+                                       "output_contract": ["summary", "equations", "symbols", "checks", "status", "sources"]})
+        return work
+
+    def test_derivation_step_errors_are_advisory(self):
+        with temp_dir() as td:
+            td = Path(td)
+            work = self._adv_case(td)
+            res = eq_flow.assemble(td / "case.json", work)
+            self.assertEqual(res["status"], "success")
+            self.assertTrue(any("derivation step error" in r for r in res["status_reasons"]))
+            self.assertTrue(any("derivation step s1" in u for u in res["uncertainty"]))
+            self.assertEqual(res["analysis"]["derivation"]["steps"]["counts"]["error"], 1)
+            write_json(td / "result.json", res)
+            rep = eq_flow.check_result(td / "result.json", td / "case.json")
+            self.assertTrue(rep["ok"], rep["problems"])
+
+    def test_derive_formula_alias_leniency(self):
+        with temp_dir() as td:
+            td = Path(td)
+            work = self._adv_case(td)
+            formulas = load_json(work / "formulas.json")
+            steps = {"steps": [{"id": "s1", "claim": "alias by label", "uses_formulas": ["(eq-1)"], "locator": "section 2"},
+                               {"id": "s2", "claim": "alias by case", "uses_formulas": ["EQ-1"], "locator": "section 3"}]}
+            report = eq_derive.run_derive(formulas, load_json(work / "symbols.json"), steps)
+            self.assertEqual(report["steps"]["counts"].get("error", 0), 0)
+            self.assertEqual([st["uses_formulas"] for st in report["steps"]["steps"]], [["eq-1"], ["eq-1"]])
+            self.assertNotIn("E_UNKNOWN_FORMULA", [f["code"] for f in report["steps"]["findings"]])
+
+
+class CheckFieldTests(unittest.TestCase):
+    def test_check_records_have_convenience_fields(self):
+        report = eq_eval.run_checks(demo_formulas(), demo_checks_doc(), demo_symbols_doc())
+        self.assertTrue(report["checks"])
+        for rec in report["checks"]:
+            self.assertEqual(rec["check_id"], rec["id"])
+            self.assertIn(rec["passed"], (True, False, None))
+            self.assertIsInstance(rec["detail"], str)
+            self.assertIsInstance(rec["evidence"], dict)
+            self.assertEqual(rec["evidence"].get("source_id"), rec.get("source_id"))
+            if rec["status"] == "pass":
+                self.assertIs(rec["passed"], True)
+        bad = eq_eval.run_checks(demo_formulas(), {"checks": [{"id": "bad1", "source_id": "missing"}]},
+                                 demo_symbols_doc())
+        rec = bad["checks"][0]
+        self.assertEqual(rec["status"], "error")
+        self.assertIs(rec["passed"], False)
+        self.assertIn("error", rec["detail"])
+
+
+class RunAndContextsTests(unittest.TestCase):
+    def _copy_case(self, src, dst):
+        (dst / "artifacts").mkdir(parents=True, exist_ok=True)
+        for item in (src / "artifacts").iterdir():
+            if item.is_file():
+                (dst / "artifacts" / item.name).write_bytes(item.read_bytes())
+        (dst / "case.json").write_bytes((src / "case.json").read_bytes())
+
+    def test_run_case_demo_and_absent_python(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = td / "input"
+            self._copy_case(DEMO, inp)
+            work = td / "work"
+            out = td / "out" / "result.json"
+            first = eq_flow.run_case(inp, work, out)
+            self.assertEqual(first["result"]["status"], "partial")
+            self.assertEqual(first["report"]["formula_source"], "artifacts/source-formulas.txt")
+            self.assertEqual(first["result"]["contract_check"]["missing_fields"], ["checks"])
+            self.assertIsNone(first["result"]["checks"])
+            for name in ("symbols.json", "checks.json", "derivation.json"):
+                (work / name).write_bytes((DEMO / name).read_bytes())
+            second = eq_flow.run_case(inp, work, out)
+            self.assertEqual(second["result"]["status"], "success")
+            self.assertTrue(second["report"]["check_result"]["ok"], second["report"]["check_result"]["problems"])
+            self.assertTrue(out.is_file())
+            ctx = eq_flow.collect_symbol_contexts(load_json(work / "formulas.json"), inp, max_contexts=2)
+            self.assertGreater(ctx["symbol_count"], 5)
+            self.assertTrue(any(ctx["contexts"][s] for s in ("F", "k_B")))
+            slim = eq_flow.collect_symbol_contexts(second["result"]["analysis"]["equations"], inp, max_contexts=1)
+            self.assertGreater(slim["symbol_count"], 5)
+            absent_in = td / "absent-in"
+            self._copy_case(ABSENT, absent_in)
+            absent = eq_flow.run_case(absent_in, td / "absent-work", td / "absent-out" / "result.json")
+            self.assertEqual(absent["result"]["status"], "insufficient_evidence")
+            self.assertEqual(absent["result"]["contract_check"]["missing_fields"], [])
+            self.assertTrue(absent["result"]["status_reasons"])
+            self.assertTrue(absent["result"]["uncertainty"])
+            self.assertIsNone(absent["report"]["formula_source"])
+
+    def test_run_cli_and_fallback(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = td / "input"
+            self._copy_case(ABSENT, inp)
+            work = td / "work"
+            out = td / "out" / "result.json"
+            proc = run_cli("run", inp, "--work", work, "--out", out)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "insufficient_evidence")
+            self.assertTrue(payload["check_ok"])
+            self.assertTrue(out.is_file())
+            res = load_json(out)
+            self.assertEqual(res["case_id"], "synthetic-absent-002")
+            self.assertEqual(res["contract_check"]["missing_fields"], [])
+            bad_in = td / "bad"
+            bad_in.mkdir()
+            (bad_in / "case.json").write_text("{broken", encoding="utf-8")
+            bad_out = td / "badout" / "result.json"
+            proc2 = run_cli("run", bad_in, "--work", td / "badwork", "--out", bad_out)
+            self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+            payload2 = json.loads(proc2.stdout)
+            self.assertTrue(payload2["recovered"])
+            self.assertEqual(payload2["status"], "error")
+            fb = load_json(bad_out)
+            self.assertEqual(fb["status"], "error")
+            self.assertIn("contract_check", fb)
+            self.assertTrue(fb["status_reasons"])
+
+    def test_contexts_cli(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = td / "input"
+            self._copy_case(DEMO, inp)
+            work = td / "work"
+            proc = run_cli("contexts", inp, "--symbols", "F,k_B,zzz_missing", "--max", "2", "--work", work)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["symbol_count"], 3)
+            self.assertEqual(payload["missing"], ["zzz_missing"])
+            self.assertTrue(payload["contexts"]["k_B"])
+            self.assertTrue((work / "contexts.json").is_file())
+            proc2 = run_cli("contexts", inp)
+            self.assertEqual(proc2.returncode, 2)
+            self.assertEqual(json.loads(proc2.stdout)["error"], "E_NO_SYMBOLS")
+
+
 if __name__ == "__main__":
     unittest.main()

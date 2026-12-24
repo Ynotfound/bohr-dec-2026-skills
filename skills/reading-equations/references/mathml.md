@@ -5,9 +5,10 @@
 ## 输入选择
 
 - 运行时输入以实际文件为准：优先 `artifacts/source-formulas.xml`（实际 MathML 公式节点的派生子集，保留 `mfrac`/`msub`/`msup` 与公式 id），缺失时再用 `artifacts/publisher-source.xml`；XML 内容也可存放在 `.txt` 文件中（如随包合成示例 `artifacts/source-formulas.txt`），`inspect`/`extract` 按内容识别并同样处理。
-- 只读取 XML 中真实存在的 `<math>` 节点，不生成、不补写公式。
-- XML 解析失败（截断、标签未闭合等）时 `extract` 默认 `tolerant=True` 进入容错恢复：定位各 `<math ...>` 起始，截到对应结束标签或下一个 `disp-formula`/`formula`/`equation`，去掉末尾不完整标签并按标签栈配平后解析；从公式前文 3000 字符内的容器 `@id` 与 `<label>` 推出 `source_id`/`label`，每条恢复公式加 `W_XML_RECOVERED`；文档级追加 `tolerant_parse` 与 `recovered_count`；一个块都无法恢复才报 `E_XML`。传 `tolerant=False` 可强制严格解析。
-- 公式来源 id 判定顺序：最近的祖先 `disp-formula`/`formula`/`equation`/`e` 的 `@id` → `<math>` 的 `@id` → 最近的带 `@id` 祖先 → `formula-0001` 之类的顺序编号。label 取最近祖先的 `<label>` 子元素文本。
+- 只读取 XML 中真实存在的 `<math>` 节点，不生成、不补写公式；若 `disp-formula`/`formula`/`equation`/`e` 容器内没有 `<math>` 但直接含 MathML 子节点，则把除 `<label>` 外的子节点视为隐式 `<math>` 内容解析并记 `W_NO_MATH_WRAPPER`。
+- 实体与 DOCTYPE：整份 XML 解析失败时先用 `sanitize_xml_text` 去掉 `<!DOCTYPE ...>`（含内部子集）与控制字符，并把 `&nbsp;`、`&alpha;`、`&minus;`、`&times;`、`&rarr;` 等约 110 个常见命名实体替换为数字字符引用后重试；仍失败才进入容错恢复。CDATA 与带命名空间前缀的标签（如 `mml:math`）由标准 XML 解析器处理。
+- XML 解析失败且实体净化仍无效（截断、标签未闭合等）时 `extract` 默认 `tolerant=True` 进入容错恢复（恢复片段同样先做实体净化）：定位各 `<math ...>` 起始，截到对应结束标签或下一个 `disp-formula`/`formula`/`equation`，去掉末尾不完整标签并按标签栈配平后解析；从公式前文 3000 字符内的容器 `@id` 与 `<label>` 推出 `source_id`/`label`，每条恢复公式加 `W_XML_RECOVERED`；文档级追加 `tolerant_parse` 与 `recovered_count`；一个块都无法恢复才报 `E_XML`。传 `tolerant=False` 可强制严格解析。
+- 公式来源 id 判定顺序：最近的祖先 `disp-formula`/`formula`/`equation`/`e` 的 `@id`/`@xml:id`/`@source-id`/`@source_id`/`@original-id`/`@orig-id` → `<math>` 的同类属性 → 最近的非章节祖先的同类属性（跳过 `sec`/`div`/`body`/`article`/`p` 等容器）→ `formula-0001` 之类的顺序编号。label 取最近祖先或 `<math>` 的 `label` 属性与 `<label>` 子元素文本。重复的 `source_id` 自动改名（`<id>-2`、`<id>-3` 等）并给后者加 `W_DUPLICATE_SOURCE_ID`，保证 id 唯一。
 
 ## 节点映射
 
@@ -37,7 +38,7 @@
 - 仅允许一个顶层关系符；出现多个（如 `a = b = c`）产生 `E_MULTI_RELATION`。
 - 函数名后无括号时按一元参数解析；有括号时按完整表达式解析。
 - 结构合法但含不可解析子式时保留公式的 LaTeX/linear 与诊断，`eval_ready=false`；对该公式做数值核验返回 `not_applicable`。
-- 常见诊断码：`E_MALFORMED`（子节点数不对）、`E_SYNTAX`、`E_UNBALANCED`、`E_UNEXPECTED_END`、`E_EMPTY`、`E_UNSUPPORTED_TAG`、`E_NON_SYMBOL_SUBSCRIPT`、`E_UNSUPPORTED_OPERATOR`、`E_TEXT_IN_EXPRESSION`、`E_MULTI_RELATION`、`E_MATRIX`、`E_BINOMIAL`、`E_TOO_DEEP`；容错恢复的公式带 `W_XML_RECOVERED`。
+- 常见诊断码：`E_MALFORMED`（子节点数不对）、`E_SYNTAX`、`E_UNBALANCED`、`E_UNEXPECTED_END`、`E_EMPTY`、`E_UNSUPPORTED_TAG`、`E_NON_SYMBOL_SUBSCRIPT`、`E_UNSUPPORTED_OPERATOR`、`E_TEXT_IN_EXPRESSION`、`E_MULTI_RELATION`、`E_MATRIX`、`E_BINOMIAL`、`E_TOO_DEEP`、`E_MULTISCRIPTS`；容错恢复的公式带 `W_XML_RECOVERED`；无 `<math>` 包裹记 `W_NO_MATH_WRAPPER`；重复 id 记 `W_DUPLICATE_SOURCE_ID`。`mmultiscripts`（多组前后上下标）不做数值化：LaTeX/linear 线性拼接基与脚本，`eval_ready=false` 并标 `E_MULTISCRIPTS`。
 - 深度保护：`MAX_DEPTH = 80`，超过时不再递归解析，扁平为文本（`latex` 为转义文本，`linear`/`naive` 为原文，`ast` 为 `{"k": "unsupported", "why": "E_TOO_DEEP"}`），`eval_ready=false`、`truncated=true`，符号仅由迭代遍历 `mi` 收集。
 
 ## 符号键

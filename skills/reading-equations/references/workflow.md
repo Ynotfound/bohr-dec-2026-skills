@@ -2,6 +2,15 @@
 
 配合 `SKILL.md` 的步骤使用。变量约定：`S=/skills/weekly-skill`、`W=/app/work`、`IN=/input`。始终先通读 `$IN/task.md` 与 `$IN/case.json`：题面是唯一权威，`output_contract` 决定 `result.json` 必须保留哪些字段，`case_id` 必须原样带入结果。
 
+## 第 0 步：一条命令跑通（run）
+
+```sh
+python3 -B "$S/scripts/equations.py" run "$IN" --work "$W" --out /app/output/result.json
+```
+
+- `run` 依次完成：inspect → 按评分发现并抽取公式（`source-formulas` 优先，其次 `publisher-source` 等含 `<math>` 的 XML/`.txt`，失败自动尝试下一个；已有 `$W/formulas.json` 时复用）→ 若 `$W/symbols.json`、`$W/checks.json`、`$W/derivation.json` 存在则重算三份报告 → assemble 写 `result.json` → check-result 自查；选源、步骤与警告记入 `$W/run_report.json`。
+- 顶层 try/except 捕获任何异常并写出兜底 `result.json`（`status=error`，契约字段保留在 `contract_check`，不填任何未核实值），退出码 0。先跑一次拿到诚实结果，再按下列步骤补全 `$W` 文件并重跑同一条命令。
+
 ## 第 1 步：巡检材料
 
 ```sh
@@ -26,7 +35,7 @@ python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
    ```
    若不存在 `artifacts/source-formulas.xml`，改用 `artifacts/publisher-source.xml`；两者都没有则不要运行 extract，进入分支 B/C。XML 文本若以 `.txt` 扩展名提供（随包合成示例即如此），把上面的路径换成该 `.txt` 文件即可，识别与抽取逻辑相同。若 `source-formulas.xml` 抽取报 `E_NO_MATH`（无公式节点）或 `E_XML`（损坏且无法恢复），改用 `publisher-source.xml` 重试并核对来源 id；若抽取结果 `tolerant_parse=true`，说明 XML 被截断或损坏，已恢复 `recovered_count` 条公式（逐条带 `W_XML_RECOVERED`），把这一情况写入 `uncertainty`。
 2. 审阅 `$W/formulas.json`：逐条检查 `latex`、`linear`、`eval_ready`、`truncated` 与 `diagnostics`。`eval_ready=false` 的公式（多格矩阵、二项式标记 `E_BINOMIAL`、超深扁平化 `E_TOO_DEEP`/`truncated=true`、分段、极限/求和、重音、文本或带单位表达式、多关系式等）只做 LaTeX 解释与符号说明，不猜测数值语义；在 `uncertainty` 写明原因。
-3. 建符号表：以 `$S/assets/symbols.template.json` 为模板写 `$W/symbols.json`。定义、单位、范围、来源必须来自原文；原文未明确时 `origin` 写 `inferred` 或 `unspecified`，不得写 `stated`；`stated` 必须带可回查的 `locator`（`source_id` + `anchor`）。单位无量纲写 `"1"`。`π` 可省略或用 `common_knowledge`。然后：
+3. 建符号表：先运行 `python3 -B "$S/scripts/equations.py" contexts "$IN" --formulas "$W/formulas.json" --work "$W"` 生成 `$W/contexts.json`（每个符号的 `file`/`locator`/`snippet`，含 `k_B`↔`k B`、`\kappa`↔`κ` 等变体），据此填 `locator` 与 `origin`；再以 `$S/assets/symbols.template.json` 为模板写 `$W/symbols.json`。定义、单位、范围、来源必须来自原文；原文未明确时 `origin` 写 `inferred` 或 `unspecified`，不得写 `stated`；`stated` 必须带可回查的 `locator`（`source_id` + `anchor`）。单位无量纲写 `"1"`。`π` 可省略或用 `common_knowledge`。然后：
    ```sh
    python3 -B "$S/scripts/equations.py" symbols "$W/formulas.json" --table "$W/symbols.json" --work "$W"
    ```
@@ -40,14 +49,14 @@ python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
    ```sh
    python3 -B "$S/scripts/equations.py" derive "$W/formulas.json" --symbols "$W/symbols.json" --steps "$W/derivation.json" --work "$W"
    ```
-   检查 `$W/derivation_report.json` 的 `graph.order`、`graph.cycles` 与 `steps.findings`：`E_UNKNOWN_FORMULA`/`E_MISSING_CLAIM` 必须修复；`W_*` 尽量修复，无法修复时在 `uncertainty` 说明。若只想看公式依赖图，可省略 `--steps`。
+   检查 `$W/derivation_report.json` 的 `graph.order`、`graph.cycles` 与 `steps.findings`：`E_UNKNOWN_FORMULA`/`E_MISSING_CLAIM` 应尽量修复（`uses_formulas` 接受 `source_id`、`label`、去括号标号、大小写变体与 `formula-0001` 序号）；步骤的 `E_*`/`W_*` 是提示性检查，会写入 `status_reasons`/`uncertainty` 但不改变公式/符号/数值核验决定的总状态；无法修复时在 `uncertainty` 说明。若只想看公式依赖图，可省略 `--steps`。
 6. 组装并自查：
    ```sh
    python3 -B "$S/scripts/equations.py" assemble "$IN/case.json" --work "$W" --out /app/output/result.json
    python3 -B "$S/scripts/equations.py" check-result /app/output/result.json --case "$IN/case.json"
    python3 -B "$S/scripts/equations.py" verify --work "$W" --input "$IN" --result /app/output/result.json
    ```
-   `assemble` 自动读取 `$W/derivation.json` 与 `$W/derivation_report.json` 并写入 `analysis.derivation`、`evidence`（含 `formula_dependency`、`derivation_step`）与变化记录；契约字段名支持 `formulas`/`variables`/`numeric_checks`/`steps`/`dependencies` 等自动别名。如需综合中文摘要或补充原文事实，写 `$W/analysis.json`（可覆盖 `summary`、`status`、`status_reasons`、`fields`、`evidence`、`uncertainty`、`limitations`、`change_log`）后重新 assemble。`check-result` 与 `verify` 都必须退出码 0；若 `verify` 报摘要、重抽或 `derivation_report.json` 不一致，应修正 `$W` 下输入并重新运行对应步骤与 assemble，禁止手改 `result.json`。
+   `assemble` 自动读取 `$W/derivation.json` 与 `$W/derivation_report.json` 并写入 `analysis.derivation`、`evidence`（含 `formula_dependency`、`derivation_step`）与变化记录；契约字段名支持 `formulas`/`variables`/`numeric_checks`/`steps`/`dependencies` 及 `parsed_formulas`、`variable_explanations`、`consistency_checks`、`verification_checks`、`check_results`、`deduction_steps`、`derivation_chain` 等自动别名。如需综合中文摘要或补充原文事实，写 `$W/analysis.json`（可覆盖 `summary`、`status`、`status_reasons`、`fields`、`evidence`、`uncertainty`、`limitations`、`change_log`）后重新 assemble。`check-result` 与 `verify` 都必须退出码 0；若 `verify` 报摘要、重抽或 `derivation_report.json` 不一致，应修正 `$W` 下输入并重新运行对应步骤与 assemble，禁止手改 `result.json`。
 
 ## 第 3 步（分支 B）：有数值记录但无公式表示
 
@@ -58,7 +67,7 @@ python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
 
 ## 第 4 步（分支 C）：既无公式也无逐项可复算数据
 
-- 运行 inspect 记录全部输入与 `inspection.json`；不要创建 `formulas.json` 或编造公式/数值。
+- 运行 `run "$IN" --work "$W" --out /app/output/result.json`（等价于 inspect + assemble）记录全部输入与 `inspection.json` 并自动给出 `insufficient_evidence`；不要创建 `formulas.json` 或编造公式/数值。
 - 只核对原文明确写出的指标、条件与断言，写入 `analysis.json` 的 `fields` 与 `summary`；`status` 至少为 `partial` 或 `insufficient_evidence`（按题面要求与材料实际情况选择），`status_reasons` 写明原因，`uncertainty`/`limitations` 说明缺失对象与不能完成的推导/复算。
 - 参考 `assets/demo-absent/` 的合成示例（虚构材料，仅用于自测）。
 

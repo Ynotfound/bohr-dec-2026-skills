@@ -9,6 +9,40 @@ from eq_core import TOOL, VERSION, EqError, canon, diag, norm_space, sha256_text
 from eq_eval import CONSTANTS, _keys_in
 
 STEP_TEXT_FIELDS = ("assumptions", "approximations", "boundary_conditions")
+LATEX_GREEK = {"\\alpha": "α", "\\beta": "β", "\\gamma": "γ", "\\delta": "δ", "\\epsilon": "ε",
+               "\\varepsilon": "ε", "\\zeta": "ζ", "\\eta": "η", "\\theta": "θ", "\\iota": "ι",
+               "\\kappa": "κ", "\\lambda": "λ", "\\mu": "μ", "\\nu": "ν", "\\xi": "ξ", "\\pi": "π",
+               "\\rho": "ρ", "\\sigma": "σ", "\\tau": "τ", "\\upsilon": "υ", "\\phi": "φ",
+               "\\varphi": "φ", "\\chi": "χ", "\\psi": "ψ", "\\omega": "ω", "\\Gamma": "Γ",
+               "\\Delta": "Δ", "\\Theta": "Θ", "\\Lambda": "Λ", "\\Xi": "Ξ", "\\Pi": "Π",
+               "\\Sigma": "Σ", "\\Phi": "Φ", "\\Psi": "Ψ", "\\Omega": "Ω", "\\Omega": "Ω"}
+
+
+def _norm_symbol(sym):
+    s = str(sym).strip()
+    if s in LATEX_GREEK:
+        return LATEX_GREEK[s]
+    for prefix in ("\\mathrm{", "\\text{", "\\operatorname{", "\\mathit{"):
+        if s.startswith(prefix) and s.endswith("}"):
+            return s[len(prefix):-1].strip()
+    if len(s) > 2 and s.startswith("{") and s.endswith("}"):
+        return s[1:-1].strip()
+    return s
+
+
+def _formula_aliases(node, position):
+    sid = node["source_id"]
+    label = (node.get("label") or "").strip()
+    keys = {sid, f"formula-{position:04d}", f"formula-{position}"}
+    core = label.strip("()[]{}. ").strip()
+    if core:
+        keys.update({label, core, f"({core})", f"eq-{core}", f"eq{core}", f"eq-{core.lower()}"})
+        try:
+            keys.add(f"eq-{int(core):04d}")
+            keys.add(f"eq-{int(core)}")
+        except ValueError:
+            pass
+    return {k.lower() for k in keys if k}
 
 
 def _lhs_symbol(ast):
@@ -126,6 +160,7 @@ def check_steps(steps_doc, formulas, symbols_doc=None):
     graph = build_dependency_graph(formulas)
     by_source = {n["source_id"]: n for n in graph["nodes"]}
     known_symbols = _symbol_keys(symbols_doc)
+    known_norm = {_norm_symbol(k) for k in known_symbols}
     findings = []
     steps = []
     seen_ids = set()
@@ -135,6 +170,10 @@ def check_steps(steps_doc, formulas, symbols_doc=None):
         rec.update(extra)
         findings.append(rec)
 
+    alias_map = {}
+    for pos, node in enumerate(graph["nodes"], 1):
+        for key in _formula_aliases(node, pos):
+            alias_map.setdefault(key, node["source_id"])
     for idx, raw in enumerate(raw_steps):
         if not isinstance(raw, dict):
             add("E_STEP_BAD", "error", f"step-{idx + 1:02d}", "each derivation step must be an object")
@@ -149,14 +188,22 @@ def check_steps(steps_doc, formulas, symbols_doc=None):
         uses = _as_text_list(raw.get("uses_formulas"))
         if not uses:
             add("W_NO_FORMULA_LINK", "warning", step_id, "step does not cite any formula via uses_formulas")
+        resolved = []
         for fid in uses:
-            if fid not in by_source:
+            if fid in by_source:
+                resolved.append(fid)
+                continue
+            canon_id = alias_map.get(fid.strip().lower())
+            if canon_id is not None:
+                resolved.append(canon_id)
+            else:
                 add("E_UNKNOWN_FORMULA", "error", step_id,
                     f"uses_formulas cites unknown formula {fid!r}", source_id=fid)
+        uses = resolved
         declared_symbols = _as_text_list(raw.get("symbols"))
         if symbols_doc is not None:
             for sym in declared_symbols:
-                if sym not in known_symbols:
+                if sym not in known_symbols and _norm_symbol(sym) not in known_norm:
                     add("W_STEP_SYMBOL_UNKNOWN", "warning", step_id,
                         f"symbol {sym!r} is not in the symbol table", symbol=sym)
         formulas_allowed = set()
@@ -166,9 +213,10 @@ def check_steps(steps_doc, formulas, symbols_doc=None):
                 if node.get("defines"):
                     formulas_allowed.add(node["defines"])
                 formulas_allowed.update(node.get("uses") or [])
+        allowed_norm = {_norm_symbol(x) for x in formulas_allowed}
         if declared_symbols and uses and formulas_allowed:
             for sym in declared_symbols:
-                if sym not in formulas_allowed:
+                if sym not in formulas_allowed and _norm_symbol(sym) not in allowed_norm:
                     add("W_STEP_SYMBOL_UNUSED", "warning", step_id,
                         f"symbol {sym!r} is not used by the linked formulas", symbol=sym)
         justification = norm_space(str(raw.get("justification") or ""))

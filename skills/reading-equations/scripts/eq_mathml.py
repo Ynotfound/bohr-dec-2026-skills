@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from eq_core import (TOOL, VERSION, canon, diag, element_text, local, norm_space, parse_xml,
-                     sha256_file, sha256_text, sorted_counts)
+                     sanitize_xml_text, sha256_file, sha256_text, sorted_counts)
 
 GREEK = {
     "α": r"\alpha", "β": r"\beta", "γ": r"\gamma", "δ": r"\delta", "ε": r"\epsilon",
@@ -405,7 +405,7 @@ def naive(el) -> str:
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from eq_core import EqError, read_text
+from eq_core import EqError, read_text, sanitize_xml_text
 
 
 def _add_diag(diags, d):
@@ -538,6 +538,9 @@ def _items(el, diags):
             return _items(grid[0][0], diags)
         _unsupported("E_MATRIX", "matrix or piecewise table is structure only", diags)
         return [_bad_node("E_MATRIX")]
+    if n == "mmultiscripts":
+        _unsupported("E_MULTISCRIPTS", "prescripts / multiscripts are structure only", diags)
+        return [_bad_node("E_MULTISCRIPTS")]
     if n == "menclose":
         _unsupported("E_ENCLOSE", "enclosed expression is structure only", diags)
         return [_bad_node("E_ENCLOSE")]
@@ -739,19 +742,38 @@ def collect_symbols(el, out):
         collect_symbols(c, out)
 
 
+CONTAINER_TAGS = ("disp-formula", "formula", "equation", "e")
+ID_ATTRS = ("id", "{http://www.w3.org/XML/1998/namespace}id", "source-id", "source_id", "original-id", "orig-id")
+SKIP_ID_ANCESTORS = ("sec", "div", "body", "article", "p", "abstract", "back", "front", "app", "ack", "list")
+
+
+def _attr_id(el):
+    for name in ID_ATTRS:
+        value = el.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def _formula_id(math_el, ancestors, index):
     for a in reversed(ancestors):
-        if local(a.tag) in ("disp-formula", "formula", "equation", "e") and a.get("id"):
-            return a.get("id").strip()
-    if math_el.get("id"):
-        return math_el.get("id").strip()
+        if local(a.tag) in CONTAINER_TAGS:
+            value = _attr_id(a)
+            if value:
+                return value
+    value = _attr_id(math_el)
+    if value:
+        return value
     for a in reversed(ancestors):
-        if a.get("id"):
-            return a.get("id").strip()
+        if local(a.tag) in SKIP_ID_ANCESTORS:
+            continue
+        value = _attr_id(a)
+        if value:
+            return value
     return f"formula-{index:04d}"
 
 
-def _formula_label(ancestors):
+def _formula_label(ancestors, math_el=None):
     for a in reversed(ancestors):
         for c in _children(a):
             if local(c.tag) == "label":
@@ -759,6 +781,10 @@ def _formula_label(ancestors):
                 if text:
                     return text
         attr = a.get("label")
+        if isinstance(attr, str) and attr.strip():
+            return norm_space(attr)
+    if math_el is not None:
+        attr = math_el.get("label")
         if isinstance(attr, str) and attr.strip():
             return norm_space(attr)
     return ""
@@ -785,7 +811,7 @@ def _max_depth(el) -> int:
 def build_formula(math_el, ancestors, index, hint_id=None, hint_label=None):
     diags = []
     source_id = hint_id or _formula_id(math_el, ancestors, index)
-    label = hint_label if hint_label is not None else _formula_label(ancestors)
+    label = hint_label if hint_label is not None else _formula_label(ancestors, math_el)
     depth = _max_depth(math_el)
     tags = sorted_counts(local(c.tag) for c in math_el.iter() if c is not math_el and isinstance(c.tag, str))
     content_math = any(local(c.tag) in ("apply", "ci", "cn", "csymbol", "bind") for c in math_el.iter())
@@ -907,7 +933,7 @@ def _recover_formulas(xml_path, original_error):
             if nxt:
                 fragment = text[start:nxt.start()]
         try:
-            el = ET.fromstring(_repair_fragment(fragment))
+            el = ET.fromstring(sanitize_xml_text(_repair_fragment(fragment), strip_doctype=False))
         except ET.ParseError:
             continue
         if local(el.tag) != "math":
@@ -919,6 +945,66 @@ def _recover_formulas(xml_path, original_error):
         found.append(eq)
     if not found:
         raise EqError("E_XML", original_error.message + "; tolerant recovery found no complete <math> block")
+    return found
+
+
+def _dedupe_ids(found):
+    seen = {}
+    for eq in found:
+        sid = eq["source_id"]
+        if sid in seen:
+            seen[sid] += 1
+            new_id = f"{sid}-{seen[sid]}"
+            while new_id in seen:
+                seen[sid] += 1
+                new_id = f"{sid}-{seen[sid]}"
+            eq["diagnostics"].append(diag("W_DUPLICATE_SOURCE_ID", f"duplicate formula id {sid!r} renamed to {new_id!r}"))
+            eq["source_id"] = new_id
+            eq["digest"] = sha256_text(canon({"source_id": new_id, "label": eq["label"], "latex": eq["latex"],
+                                                "linear": eq["linear"], "ast": eq["ast"]}))
+            seen[new_id] = 1
+        else:
+            seen[sid] = 1
+    return found
+
+
+def _formulas_without_math_wrapper(root):
+    presented = ("mrow", "mfrac", "msub", "msup", "msubsup", "mi", "mn", "mo", "msqrt", "mroot", "mtable", "mfenced")
+    parents = {}
+    for el in root.iter():
+        for c in _children(el):
+            parents[id(c)] = el
+    found = []
+    for el in root.iter():
+        if local(el.tag) not in ("formula", "disp-formula", "equation", "e"):
+            continue
+        kids = _children(el)
+        if not any(local(k.tag) in presented for child in kids for k in child.iter()):
+            continue
+        anc = parents.get(id(el))
+        nested = False
+        while anc is not None:
+            if local(anc.tag) in ("formula", "disp-formula", "equation", "e"):
+                nested = True
+                break
+            anc = parents.get(id(anc))
+        if nested:
+            continue
+        ancestors = []
+        cur = parents.get(id(el))
+        while cur is not None:
+            ancestors.append(cur)
+            cur = parents.get(id(cur))
+        ancestors.reverse()
+        label = _formula_label([el])
+        sid = _attr_id(el)
+        wrapper = ET.Element("math")
+        for child in list(kids):
+            if local(child.tag) != "label":
+                wrapper.append(child)
+        eq = build_formula(wrapper, ancestors + [el], len(found) + 1, hint_id=sid, hint_label=label)
+        eq["diagnostics"].append(diag("W_NO_MATH_WRAPPER", "formula container had no <math> wrapper; children parsed directly"))
+        found.append(eq)
     return found
 
 
@@ -945,9 +1031,12 @@ def extract_formulas(xml_path, source_label=None, tolerant=True):
             for c in reversed(kids):
                 stack.append((c, ancestors + [el]))
         if not found:
+            found = _formulas_without_math_wrapper(root)
+        if not found:
             raise EqError("E_NO_MATH", "no <math> elements found in the XML; inspect the input before extracting")
     else:
         found = _recover_formulas(xml_path, original_error)
+    found = _dedupe_ids(found)
     symbols = {}
     for eq in found:
         for s in eq["symbols"]:

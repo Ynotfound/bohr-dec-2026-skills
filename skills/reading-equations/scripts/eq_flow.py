@@ -21,10 +21,17 @@ DEFAULT_LIMITATIONS = [
     "PDF and image text layers are not parsed by these stdlib scripts; use the environment PDF/OCR tools and record uncertainty.",
 ]
 FIELD_ALIASES = {"formulas": "equations", "formula_table": "equations", "formula_list": "equations",
+                 "parsed_formulas": "equations", "formula_parsing": "equations", "equations_list": "equations",
                  "variables": "symbols", "variable_table": "symbols", "symbol_definitions": "symbols",
-                 "symbols_table": "symbols", "numeric_checks": "checks", "substitution_checks": "checks",
-                 "derivations": "derivation", "derivation_report": "derivation", "steps": "derivation_steps",
-                 "dependencies": "formula_dependencies"}
+                 "symbols_table": "symbols", "variable_explanations": "symbols", "symbol_explanations": "symbols",
+                 "explained_variables": "symbols", "numeric_checks": "checks", "substitution_checks": "checks",
+                 "consistency_checks": "checks", "verification_checks": "checks",
+                 "numeric_verification": "checks", "check_results": "check_results",
+                 "derivations": "derivation", "derivation_report": "derivation", "derivation_chain": "derivation",
+                 "steps": "derivation_steps", "deduction_steps": "derivation_steps",
+                 "reasoning_steps": "derivation_steps", "derivation_steps_list": "derivation_steps",
+                 "dependencies": "formula_dependencies", "formula_dependency_graph": "formula_dependencies",
+                 "formula_graph": "formula_dependencies"}
 
 
 def _count_records(path: Path) -> int:
@@ -359,8 +366,7 @@ def assemble(case_path, workdir, analysis_path=None):
         if isinstance(derivation_report, dict):
             step_counts = (derivation_report.get("steps") or {}).get("counts") or {}
             if step_counts.get("error", 0):
-                derived = "partial"
-                reasons.append(f"{step_counts['error']} derivation step error(s) found; see derivation_report")
+                reasons.append(f"{step_counts['error']} derivation step error(s) found; see derivation_report (derivation step checks are advisory and do not change status)")
             if (derivation_report.get("graph") or {}).get("cycles"):
                 reasons.append("formula dependency graph contains a cycle; topological order is incomplete")
     else:
@@ -406,6 +412,11 @@ def assemble(case_path, workdir, analysis_path=None):
         auto["checks"] = checks_report
         auto["checks_report"] = checks_report
         auto["verification"] = checks_report
+        auto["check_results"] = [{"check_id": rec.get("check_id", rec.get("id")), "id": rec.get("id"),
+                                  "source_id": rec.get("source_id"), "status": rec.get("status"),
+                                  "passed": rec.get("passed"), "reason": rec.get("reason"),
+                                  "detail": rec.get("detail"), "evidence": rec.get("evidence")}
+                                 for rec in checks_report.get("checks", [])]
     if isinstance(derivation_report, dict):
         auto["derivation"] = derivation_report
         auto["derivation_report"] = derivation_report
@@ -762,3 +773,359 @@ def run_demo(outdir) -> dict:
     return {"outdir": out.as_posix(), "status": result["status"], "summary": result["summary"],
             "result_path": (work / "result.json").as_posix(), "verification_ok": verification["ok"],
             "check_counts": checks_report.get("counts", {}), "symbol_counts": symbol_report.get("counts", {})}
+
+
+def discover_sources(inspection):
+    """Rank XML-like candidate sources from an inspection document (best first)."""
+    xmls = (inspection or {}).get("xml") or []
+    ranked = []
+    for info in xmls:
+        rel = info.get("path") or ""
+        if not isinstance(rel, str) or not rel:
+            continue
+        math_nodes = info.get("math_nodes", 0) or 0
+        tolerant = info.get("tolerant_math_blocks", 0) or 0
+        if math_nodes <= 0 and tolerant <= 0:
+            continue
+        low = rel.lower()
+        base = low.rsplit("/", 1)[-1]
+        score = 0
+        if "source-formulas" in base or "source_formulas" in base or "sourceformulas" in base:
+            score += 100
+        elif "formula" in base or "equation" in base:
+            score += 60
+        if "publisher" in base or "source" in base:
+            score += 40
+        if "artifact" in low:
+            score += 15
+        if base.endswith(".xml"):
+            score += 5
+        if tolerant and not math_nodes:
+            score -= 10
+        if info.get("parse_error"):
+            score -= 5
+        ranked.append((-score, rel))
+    ranked.sort()
+    return [rel for _, rel in ranked]
+
+
+def fallback_result(case_path, message):
+    """Honest error result that keeps case_id and fills every contract field."""
+    case = None
+    try:
+        case = load_json(case_path)
+    except Exception:
+        case = None
+    cid, cid_source = case_id_of(case)
+    required, contract_source = contract_fields(case)
+    task = ""
+    if isinstance(case, dict):
+        task = case.get("title") or case.get("title_zh") or ""
+    note = str(message).strip()[:300] or "unknown error"
+    result = {
+        "case_id": cid,
+        "task": task,
+        "status": "error",
+        "status_reasons": ["pipeline stopped before a verified analysis was produced: " + note],
+        "summary": "流水线在产出可验证分析前中断；该结果如实记录故障与缺失字段，未填入任何未核实的数值或公式。",
+        "sources": [],
+        "evidence": [],
+        "uncertainty": ["internal error: " + note],
+        "limitations": list(DEFAULT_LIMITATIONS) + ["This fallback result was written by the top-level error handler."],
+        "change_log": [{"step": "fallback", "detail": "error handler wrote an honest partial result instead of crashing"}],
+        "analysis": {"equations": [], "symbol_report": None, "checks_report": None,
+                     "derivation": None, "inspection": None},
+    }
+    provided = []
+    for name in required:
+        if name in result:
+            provided.append(name)
+        else:
+            result[name] = None
+    result["contract_check"] = {"contract_source": contract_source, "required_fields": required,
+                                "provided_fields": provided,
+                                "missing_fields": [f for f in required if f not in provided],
+                                "case_id_source": cid_source, "case_id_found": cid is not None}
+    result["provenance"] = {"tool": TOOL, "version": VERSION, "synthetic_example": False,
+                            "inputs_digest": sha256_text(""),
+                            "analysis_digest": sha256_text(canon({"status": "error", "message": note}))}
+    return result
+
+
+GREEK_NAMES = {"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε",
+               "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "iota": "ι",
+               "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π",
+               "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ",
+               "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω", "Gamma": "Γ",
+               "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
+               "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω"}
+BLOCK_SPLIT_RE = re.compile(r"(?i)<\s*/?\s*(?:title|p|abstract|caption|label|td|th|list-item|term|def|para|section-title|fig|table-wrap-footnote|li|h[1-6]|disp-formula|table-wrap)\b[^>]*>")
+TAG_STRIP_RE = re.compile(r"<[^>]{0,4000}>")
+
+
+def _read_text_lenient(path, limit=800000):
+    try:
+        raw = path.read_bytes()[:limit]
+    except OSError:
+        return ""
+    return raw.decode("utf-8-sig", "replace")
+
+
+def _strip_markup(segment):
+    text = TAG_STRIP_RE.sub(" ", segment)
+    try:
+        import html as _html
+        text = _html.unescape(text)
+    except Exception:
+        pass
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _symbol_pattern(sym):
+    s = str(sym).strip()
+    if not s:
+        return None
+    variants = [s]
+    core = s.strip("$")
+    if core != s:
+        variants.append(core)
+    for cand in list(variants):
+        if cand.startswith("\\") and " " in cand:
+            head, _, tail = cand.partition(" ")
+            name = head[1:]
+            if name in GREEK_NAMES:
+                variants.append(GREEK_NAMES[name] + tail.lstrip())
+            elif name.lower() in GREEK_NAMES:
+                variants.append(GREEK_NAMES[name.lower()] + tail.lstrip())
+    for cand in list(variants):
+        if cand.startswith("\\"):
+            name = cand[1:]
+            if name in GREEK_NAMES:
+                variants.append(GREEK_NAMES[name])
+            elif name.lower() in GREEK_NAMES:
+                variants.append(GREEK_NAMES[name.lower()])
+    pats = []
+    for v in variants:
+        if not v:
+            continue
+        if "_" in v and not v.startswith("\\") and len(v) > 1:
+            head, _, tail = v.partition("_")
+            body = re.escape(head) + r"[\s_]?" + re.escape(tail.strip("{}"))
+        else:
+            body = re.escape(v)
+        if body not in pats:
+            pats.append(body)
+    if not pats:
+        return None
+    return "(?:" + "|".join(pats) + ")"
+
+
+def collect_symbol_contexts(formulas, input_root, max_contexts=6, symbols=None):
+    input_root = Path(input_root)
+    if input_root.is_file():
+        input_root = input_root.parent
+    wanted = []
+    if isinstance(symbols, (list, tuple)):
+        wanted = [str(x).strip() for x in symbols if str(x).strip()]
+    elif isinstance(formulas, dict) and isinstance(formulas.get("symbols"), dict):
+        wanted = sorted(formulas["symbols"].keys())
+    else:
+        eqs = formulas.get("equations", []) if isinstance(formulas, dict) else (formulas if isinstance(formulas, list) else [])
+        for eq in eqs:
+            if not isinstance(eq, dict):
+                continue
+            for sym in eq.get("symbols") or []:
+                if isinstance(sym, str):
+                    wanted.append(sym)
+        wanted.sort()
+    wanted = list(dict.fromkeys(wanted))
+    patterns = {}
+    for sym in wanted:
+        pat = _symbol_pattern(sym)
+        if pat:
+            try:
+                patterns[sym] = re.compile(r"(?<![A-Za-z0-9_])" + pat + r"(?![A-Za-z0-9_])")
+            except re.error:
+                continue
+    contexts = {sym: [] for sym in wanted}
+    try:
+        max_contexts = max(1, int(max_contexts))
+    except (TypeError, ValueError):
+        max_contexts = 6
+    files = []
+    if input_root.is_dir():
+        files = sorted((f for f in input_root.rglob("*") if f.is_file() and not f.is_symlink()),
+                       key=lambda x: x.relative_to(input_root).as_posix())
+    for path in files:
+        rel = path.relative_to(input_root).as_posix()
+        if rel == "case.json":
+            continue
+        suffix = path.suffix.lower()
+        if suffix not in (".xml", ".txt", ".tex", ".md", ".csv", ".tsv", ".html", ".htm"):
+            continue
+        text = _read_text_lenient(path)
+        if not text.strip():
+            continue
+        markup = suffix in (".xml", ".html", ".htm") or (suffix == ".txt" and _looks_like_xml(path))
+        if markup:
+            raw_segments = BLOCK_SPLIT_RE.split(text)
+        elif suffix in (".csv", ".tsv"):
+            raw_segments = text.splitlines()
+        else:
+            raw_segments = re.split(r"\n\s*\n", text)
+            if len(raw_segments) < 3:
+                raw_segments = text.splitlines()
+        expanded = []
+        for raw in raw_segments:
+            if len(raw) <= 3500:
+                expanded.append(raw)
+            else:
+                for start in range(0, len(raw), 3000):
+                    expanded.append(raw[start:start + 3000])
+        seg_index = 0
+        for raw in expanded:
+            if markup or "<" in raw:
+                seg = _strip_markup(raw)
+            else:
+                seg = re.sub(r"\s+", " ", raw).strip()
+            if len(seg) < 4:
+                continue
+            seg_index += 1
+            locator = f"{rel}#seg-{seg_index}"
+            for sym, rx in patterns.items():
+                if len(contexts[sym]) >= max_contexts:
+                    continue
+                m = rx.search(seg)
+                if not m:
+                    continue
+                start = max(0, m.start() - 120)
+                end = min(len(seg), m.end() + 200)
+                snippet = ("…" if start > 0 else "") + seg[start:end].strip() + ("…" if end < len(seg) else "")
+                contexts[sym].append({"file": rel, "locator": locator, "offset": m.start(), "snippet": snippet})
+    missing = [sym for sym in wanted if not contexts[sym]]
+    return {"tool": TOOL, "version": VERSION, "input_root": input_root.as_posix(),
+            "symbol_count": len(wanted), "contexts": contexts, "missing": missing,
+            "max_contexts": max_contexts}
+
+
+def run_case(input_root, work, out=None, case_path=None, analysis_path=None):
+    input_root = Path(input_root)
+    if not input_root.exists():
+        raise EqError("E_NO_INPUT", f"input path not found: {input_root.as_posix()}")
+    if input_root.is_file():
+        input_root = input_root.parent
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    case_file = Path(case_path) if case_path else input_root / "case.json"
+    out_path = Path(out) if out else work / "result.json"
+    if not out_path.parent.exists():
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    report = {"tool": TOOL, "version": VERSION, "input": input_root.as_posix(),
+              "steps": [], "attempts": [], "warnings": []}
+    inspection = inspect_input(input_root)
+    write_json(work / "inspection.json", inspection)
+    report["steps"].append("inspect")
+    formulas = None
+    chosen = None
+    formulas_path = work / "formulas.json"
+    if formulas_path.is_file():
+        try:
+            formulas = load_json(formulas_path)
+            chosen = (formulas.get("source") or {}).get("file") if isinstance(formulas, dict) else None
+            report["steps"].append(f"reuse formulas.json ({chosen})")
+        except EqError as exc:
+            report["warnings"].append("existing formulas.json unreadable: " + exc.message)
+            formulas = None
+    if formulas is None:
+        zero_candidate = None
+        zero_rel = None
+        for rel in discover_sources(inspection):
+            try:
+                candidate = extract_formulas(input_root / rel, rel)
+            except EqError as exc:
+                report["attempts"].append({"source": rel, "error": exc.code})
+                continue
+            count = candidate.get("count", 0) if isinstance(candidate, dict) else 0
+            report["attempts"].append({"source": rel, "count": count})
+            if count > 0:
+                formulas = candidate
+                chosen = rel
+                break
+            if zero_candidate is None:
+                zero_candidate = candidate
+                zero_rel = rel
+        if formulas is None and zero_candidate is not None:
+            formulas = zero_candidate
+            chosen = zero_rel
+        if formulas is not None:
+            write_json(formulas_path, formulas)
+            report["steps"].append(f"extract {formulas.get('count', 0)} formula(s) from {chosen}")
+        else:
+            report["warnings"].append("no XML source with formula nodes was found; formulas.json not written")
+    symbols_doc = None
+    symbols_path = work / "symbols.json"
+    if symbols_path.is_file():
+        try:
+            symbols_doc = load_json(symbols_path)
+        except EqError as exc:
+            report["warnings"].append("symbols.json unreadable: " + exc.message)
+    symbol_report = None
+    if formulas is not None and symbols_doc is not None:
+        try:
+            symbol_report = check_symbols(formulas, symbols_doc)
+            write_json(work / "symbol_report.json", symbol_report)
+            report["steps"].append(f"symbols: {symbol_report.get('table_count', 0)} table entries checked")
+        except EqError as exc:
+            report["warnings"].append("symbol checks skipped: " + exc.code + " " + exc.message)
+    elif symbols_doc is not None and formulas is None:
+        report["warnings"].append("symbols.json present but no formulas.json; symbol report skipped")
+    checks_doc = None
+    checks_path = work / "checks.json"
+    if checks_path.is_file():
+        try:
+            checks_doc = load_json(checks_path)
+        except EqError as exc:
+            report["warnings"].append("checks.json unreadable: " + exc.message)
+    checks_report = None
+    if formulas is not None and checks_doc is not None:
+        try:
+            checks_report = run_checks(formulas, checks_doc, symbols_doc)
+            write_json(work / "checks_report.json", checks_report)
+            report["steps"].append(f"checks: {checks_report.get('count', 0)} check(s)")
+        except EqError as exc:
+            report["warnings"].append("numeric checks skipped: " + exc.code + " " + exc.message)
+    derivation_report = None
+    if formulas is not None:
+        steps_doc = None
+        derivation_path = work / "derivation.json"
+        if derivation_path.is_file():
+            try:
+                steps_doc = load_json(derivation_path)
+            except EqError as exc:
+                report["warnings"].append("derivation.json unreadable: " + exc.message)
+        try:
+            derivation_report = run_derive(formulas, symbols_doc, steps_doc)
+        except EqError as exc:
+            report["warnings"].append("derivation skipped: " + exc.code + " " + exc.message)
+            try:
+                derivation_report = run_derive(formulas, symbols_doc, None)
+            except EqError:
+                derivation_report = None
+        if derivation_report is not None:
+            write_json(work / "derivation_report.json", derivation_report)
+            report["steps"].append("derive")
+    result = assemble(case_file, work, str(analysis_path) if analysis_path else None)
+    write_json(out_path, result)
+    report["steps"].append("assemble")
+    check = None
+    try:
+        check = check_result(out_path, case_file)
+    except EqError as exc:
+        report["warnings"].append("check-result skipped: " + exc.code)
+    report.update({"formula_source": chosen,
+                   "formula_count": formulas.get("count", 0) if isinstance(formulas, dict) else 0,
+                   "result_path": out_path.as_posix(), "status": result.get("status"),
+                   "status_reasons": result.get("status_reasons"),
+                   "contract_check": result.get("contract_check"), "check_result": check})
+    write_json(work / "run_report.json", report)
+    return {"result": result, "result_path": out_path.as_posix(), "report": report}

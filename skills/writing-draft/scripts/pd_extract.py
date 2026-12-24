@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -601,33 +602,71 @@ def _add_text_file(path, units, refs, used_keys, warnings, label=None):
             pidx += 1
 
 
+SKIP_INPUT_FILES = ("case.json", "task.md", "task.txt", "instructions.md", "result.json",
+                    "output-requirements.md", "resources.yaml")
+SKIP_INPUT_DIRS = ("common", "environment", "__pycache__", "node_modules", ".git")
+MAX_SCAN_DEPTH = 3
+
+
+def _unsupported_warning(name, suffix):
+    if suffix in pd_materials.IMAGE_EXTS:
+        return ("%s: image material is not parsed offline; run OCR/vision on it, "
+                "save the text, and add it with --extra" % name)
+    if suffix in pd_materials.OFFICE_LEGACY_EXTS:
+        return "%s: legacy Office format; convert to docx/xlsx/pptx or csv/txt" % name
+    return "%s: unsupported file type (%s); convert to text and use --extra" % (
+        name, suffix or "no extension")
+
+
+def _iter_input_files(d):
+    """Top-level input files first, then nested files up to MAX_SCAN_DEPTH (label=relative path)."""
+    top = []
+    for path in sorted(d.iterdir(), key=lambda p: p.name):
+        if path.is_file() and not path.name.startswith("."):
+            top.append((path, path.name))
+    nested = []
+    for root, dirs, files in os.walk(str(d)):
+        root_path = Path(root)
+        rel_dir = root_path.relative_to(d)
+        depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".")
+                         and x not in SKIP_INPUT_DIRS and depth < MAX_SCAN_DEPTH)
+        if depth == 0:
+            continue
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            path = root_path / fname
+            if path.is_file():
+                nested.append((path, path.relative_to(d).as_posix()))
+    return top + nested
+
+
 def collect_materials(case, input_dir=None, extras=()):
     units, refs, warnings, used_keys, seen = [], [], [], set(), set()
     _walk_tree(case, units, refs, used_keys, root=True)
     if input_dir:
         d = Path(input_dir)
         if d.is_dir():
-            for path in sorted(d.iterdir(), key=lambda p: p.name):
-                if not path.is_file() or path.name.startswith("."):
-                    continue
-                if path.name.lower() in ("case.json", "task.md", "result.json"):
+            if (d / "environment" / "resources.yaml").is_file():
+                warnings.append("resources.yaml: resource index skipped as evidence; materials in the "
+                                "input directory are indexed automatically")
+            for path, label in _iter_input_files(d):
+                if path.name.lower() in SKIP_INPUT_FILES:
+                    if label == "resources.yaml":
+                        warnings.append("resources.yaml: resource index skipped as evidence; materials "
+                                        "in the input directory are indexed automatically")
                     continue
                 suffix = path.suffix.lower()
                 if suffix not in TEXT_SUFFIXES:
-                    if suffix in pd_materials.IMAGE_EXTS:
-                        warnings.append("%s: image material is not parsed offline; run OCR/vision on it, "
-                                        "save the text, and add it with --extra" % path.name)
-                    elif suffix in pd_materials.OFFICE_LEGACY_EXTS:
-                        warnings.append("%s: legacy Office format; convert to docx/xlsx/pptx or csv/txt" % path.name)
-                    else:
-                        warnings.append("%s: unsupported file type (%s); convert to text and use --extra"
-                                        % (path.name, suffix or "no extension"))
+                    warnings.append(_unsupported_warning(label, suffix))
                     continue
                 key = str(path.resolve()).lower()
                 if key in seen:
                     continue
                 seen.add(key)
-                _add_text_file(path, units, refs, used_keys, warnings)
+                _add_text_file(path, units, refs, used_keys, warnings,
+                               label=None if label == path.name else label)
         else:
             warnings.append("input directory not found: %s" % d.name)
     for extra in extras or []:

@@ -5,7 +5,7 @@ description: "从研究材料撰写可逐条回溯的科研论文初稿：读取
 
 # writing-draft · 从研究材料写可追溯论文稿
 
-把 `/input` 的真实材料写成可编辑、可逐条回溯的论文稿，并产出满足 `output_contract` 的 `/app/output/result.json`。铁律：**材料里没有的不写，每句事实能回到证据卡，缺口显式标注，状态诚实**。脚本离线运行，仅用 Python 3.10+ 标准库，相同输入逐字节可复现。
+把 `/input` 的真实材料写成可编辑、可逐条回溯的论文稿，并产出满足 `output_contract` 的 `/app/output/result.json`。铁律：**材料里没有的不写，每句事实能回到证据卡，缺口显式标注，状态诚实**。脚本离线运行，仅用 Python 3.8+ 标准库，相同输入逐字节可复现。
 
 ## 0. 最短路径（默认路径）
 
@@ -13,13 +13,14 @@ description: "从研究材料撰写可逐条回溯的科研论文初稿：读取
 python3 -B /skills/weekly-skill/scripts/paperdraft.py run
 ```
 
-默认 `--case /input/case.json --work /app/work --out /app/output`。`run`：读 `case.json` + 同目录 `task.md`（指令，不是证据）解析 `case_id`/`output_contract`/章节/约束 → 抽卡写 `work/cards.json`、提纲 `work/brief.md` → 无 `notes.json` 则生成骨架 → 无 `draft.md` 则从证据卡合成确定性脚手架 `autodraft.md` 并复制为 `draft.md`（**只是起点，不是成稿**）→ 编译写四个输出并打印 JSON 摘要（状态、findings、gaps、契约来源、约束、修订统计），退出码 0。
+默认 `--case /input/case.json --work /app/work --out /app/output`。`run`：读 `case.json` + 同目录说明文件（`task.md`/`task.txt`/`instructions.md`/`output-requirements.md` 及 `common/output-requirements.md`，是任务指令，不是证据）解析 `case_id`/`output_contract`/章节/约束 → 抽卡写 `work/cards.json`、提纲 `work/brief.md` → 无 `notes.json` 则生成骨架 → 无 `draft.md` 则从证据卡合成确定性脚手架 `autodraft.md` 并复制为 `draft.md`（**只是起点，不是成稿**）→ 编译写四个输出并打印 JSON 摘要（状态、findings、gaps、契约来源、约束、修订统计），退出码 0。脚手架已按章节归类句子（摘要/引言/方法/结果/讨论/局限）、输出 Markdown 表格与 `Figure/Table` 题注、在引言/讨论中带引用、把材料冲突与文献缺字段写成局限、摘要控制在词数上限内，但仍是机械拼句：**交付前必须改写成连贯学术散文**。`run` 顶层捕获异常，输入损坏或脚本出错时不崩溃，见第 6 节。
 
 **随后把 `/app/work/draft.md` 改写成规范学术散文、解决 `[GAP]`，再运行同一条 `run`**：已有 `draft.md` 不覆盖；脚本按 `autodraft.md`（或 `--base-draft`）编译基线并与当前稿做句子级 diff，写入 `result.json.revision` 与 `changes`。重复「改稿 → `run` → 看 findings」直至通过第 5 节自检。需显式路径或分步调试见第 4 节。
 
 ## 1. 输入与契约（先读再写）
 
-- 通读 `/input/task.md` 与 `/input/case.json`：`task.md` 只给任务要求，**不提供证据**，别把其中示例数字/字段值抄进稿件；材料是 `case.json` 与 `/input` 其他文件（pdf/docx/csv/xlsx/md/txt/json 等）。
+- 通读 `/input/task.md` 与 `/input/case.json`：`task.md`（及同目录 `task.txt`/`instructions.md`/`output-requirements.md`、`common/output-requirements.md`）只给任务要求，**不提供证据**，别把其中示例数字/字段值抄进稿件；材料是 `case.json` 与 `/input` 其他文件（pdf/docx/csv/xlsx/md/txt/json 等）。
+- 输入发现：`/input` 顶层文件优先，再递归子目录（最多 3 层，跳过隐藏目录与 `common`/`environment`）；嵌套文件以相对路径作来源标签。`resources.yaml` 是资源索引不作证据（顶层或 `environment/` 下出现时记 warning）；图片、旧版 Office、未知后缀记 warning，转文本后用 `--extra` 纳入。文本文件依次按 UTF-8（含 BOM）、GB18030、Latin-1 解码，坏文件不中断抽卡。
 - `output_contract` 支持 JSON Schema（`properties`+`required`，嵌套对象展平为点路径）、字段字典、`[{name, required}]` 列表、字段列表及 `{fields}/{schema}/{outputs}/{output_contract}` 包装；case 中找不到时从 `task.md` 的围栏 JSON、Markdown 表格或反引号字段名保守提取（`inspect` 显示 `contract_source`）。
 - `constraints` 从任务措辞确定性识别并在 `inspect`/`brief`/`result.json` 报告：`abstract_word_limit`、`abstract_word_min`、`min_words`、`max_words`、`cite_style`（`numeric`/`author-year`）、`language`（`zh`/`en`）；`notes.constraints` 可覆盖，未识别不臆测。
 - **保留 `case_id`**；`result.json` 必须含全部 `output_contract` 字段：必填非空；无法填充写 `null` 并在 `uncertainty` 说明；不写模板答案或编造内容。
@@ -75,8 +76,8 @@ python3 -B "$S/scripts/paperdraft.py" verify --case /input/case.json --cards /ap
 python3 -B "$S/scripts/paperdraft.py" diff --base old.md --revised new.md --out /app/work/revision.json
 ```
 
-- `notes.json`（`notes-init` 生成，虚构示例见 `assets/sample_notes.json`）字段：`contract_values`（字段→值/令牌，支持嵌套；非契约键作额外字段写入 `result.json`）、`sections_required`、`cite_style`（`numeric`/`author-year`/`auto`）、`constraints`、`terms`/`terminology`、`gaps`、`uncertainty`、`needs_human_review`、`changes`、`ignore_abbreviations`、`ignore_citation_support`、`title`、`keywords`、`translation`、`review_notes`、`status`。
-- 令牌：`@manuscript`、`@abstract`、`@sections`、`@references`/`@cited_references`、`@all_references`、`@evidence_map`/`@fact_source_map`、`@checks`、`@gaps`/`@open_questions`、`@gaps_text`、`@status`、`@sources`、`@uncertainty`、`@needs_human_review`、`@changes`、`@title`、`@case_id`、`@keywords`、`@translation`、`@review_notes`、`@word_count`、`@captions`、`@constraints`、`@revision`、`@section:<canonical>`。字段自动映射支持中英文（`稿件全文`→manuscript、`摘要`→abstract、`覆盖章节`→sections、`引用文献`→references、`证据映射`/`数据来源映射`→evidence_map、`局限与待确认`→limitations、`待人工确认事项`→needs_human_review、`不确定说明`→uncertainty、`完成状态`→status、`修改记录`→changes、`checks_note`→checks 等）；不合适时在 `contract_values` 显式覆盖，来源记入 `contract_fill`。
+- `notes.json`（`notes-init` 生成，虚构示例见 `assets/sample_notes.json`；只为能映射到已知令牌的契约字段写 `contract_values`，映射不了的字段列在 `notes-init` 输出的 `unmapped_fields` 里，由你在 `contract_values` 手工补值）字段：`contract_values`（字段→值/令牌，支持嵌套；非契约键作额外字段写入 `result.json`；令牌无法解析时该字段置 `null`、在 `uncertainty` 说明并记入 `contract_fill.<字段>.unresolved_tokens`，不会把 `@xxx` 原文写进交付）、`sections_required`、`cite_style`（`numeric`/`author-year`/`auto`）、`constraints`、`terms`/`terminology`、`gaps`、`uncertainty`、`needs_human_review`、`changes`、`ignore_abbreviations`、`ignore_citation_support`、`title`、`keywords`、`translation`、`review_notes`、`status`。
+- 令牌：`@manuscript`、`@abstract`、`@sections`、`@references`/`@cited_references`、`@all_references`、`@evidence_map`/`@fact_source_map`、`@checks`、`@gaps`/`@open_questions`、`@gaps_text`、`@status`、`@sources`、`@uncertainty`、`@needs_human_review`、`@changes`、`@title`、`@case_id`、`@keywords`、`@translation`、`@review_notes`、`@word_count`、`@captions`、`@constraints`、`@revision`、`@section:<canonical>`。字段自动映射支持中英文（`稿件全文`→manuscript、`摘要`→abstract、`覆盖章节`→sections、`引用文献`→references、`证据映射`/`数据来源映射`→evidence_map、`局限与待确认`→limitations、`待人工确认事项`→needs_human_review、`不确定说明`→uncertainty、`完成状态`→status、`修改记录`→changes、`checks_note`→checks；英文别名如 `summary/synopsis/executive_summary/overview/short_summary`→abstract，`text/content/output_text/result_text/deliverable/deliverable_md/result_md/output_md/final_manuscript/manuscript_text/full_text`→manuscript 等，完整规则见 `references/workflow.md` 第 4 节）；不合适时在 `contract_values` 显式覆盖，来源记入 `contract_fill`。
 - 输出：`manuscript.md`（干净稿，无 `[E###]`/`[@]` 残留，保留 `[GAP: ...]`）；`result.json`（`case_id`、`status`、`title`、`word_count`、`deliverables`、`sections`、`evidence_map`、`sources`、`checks`、`gaps`、`uncertainty`、`needs_human_review`、`changes`、`constraints`、`captions`、`contract_fill`、有基线时的 `revision` 及全部契约字段）；`evidence_map.json`（逐句 claims 含 `section`/`claim`/`evidence`/`citations`/`locators`(来源#卡号=值)/`numbers`(数字→卡 ID)，卡片原文与引用对照）；`check_report.json`（findings、章节覆盖、数值匹配、追溯率）。
 - 状态诚实：`complete` 仅在无 gaps、无 medium/high findings 且无待人工确认事项时成立，否则用 `partial`/`needs_review`；`notes.status=complete` 与 high/medium 或 gaps 冲突时自动降级并写 `changes`，有稿件却写 `failed` 校正为 `partial`。不要手改状态掩盖问题。
 - `check` 独立复核 `result.json`（契约字段齐全/非空、`case_id`、`status`、残留标记及稿件检查），high finding 时退出码 1；`verify` 在临时目录重建并逐字节比对四个产物（`--base-draft` 与 `build` 一致）；`diff` 只做句子级修订统计。
@@ -104,10 +105,11 @@ python3 -B "$S/scripts/paperdraft.py" diff --base old.md --revised new.md --out 
 | 标记打错/缺失 | 按 `--list` 修 `EVIDENCE_UNRESOLVED`/`CITATION_UNRESOLVED`；`CLAIM_UNMARKED`/`CLAIM_EVIDENCE_MISMATCH` 补标或删无源数字 |
 | 字数/章节/图表/术语告警 | 按 finding 调文本或更新 `notes.constraints`/`sections_required`/`terms`，不静默忽略 medium |
 | 扫描 PDF/图片/旧版 Office | 看 `summary.warnings`；转文本后 `--extra` 纳入；无法转换写 `[[GAP: ...]]` |
+| 输入损坏/脚本异常 | `run` 顶层捕获异常不崩溃：写诚实 `failed` 的 `result.json`——尽量从坏文件恢复 `case_id`，覆盖全部契约字段（稿件为带 `[GAP]` 的不可用占位、摘要占位、其余 `null`），附 `error`/`error_type`/`uncertainty`/`needs_human_review`，退出码 0；若已有含 `case_id` 的有效 `result.json` 则原样保留、只补 `error` 与 `preserved_existing_result`。占位结果不是成稿，修好输入后必须重跑 |
 | 时间/预算不足 | 先落盘覆盖全部契约字段的 `partial` 结果（未知 `null`+`uncertainty`），再增量补全；不删缺口凑 `complete` |
 
 ## 7. 文件与演示
 
 - `scripts/paperdraft.py`：入口（`run`/`inspect`/`cards`/`brief`/`notes-init`/`autodraft`/`build`/`check`/`verify`/`diff`/`demo`）；`pd_io.py`（输入/契约/约束/词数/章节）、`pd_materials.py`（PDF/DOCX/XLSX/PPTX/HTML 抽取）、`pd_extract.py`（证据卡）、`pd_check.py`（检查与渲染）、`pd_build.py`（自动草稿/编译/契约填充/diff）、`pd_demo.py`（虚构演示）。
 - `references/workflow.md`：输入发现、notes 字段与令牌、标记细则、自动映射、约束/修订/图表说明；`references/checks.md`：finding 码、数值/引用/字数/术语算法与边界。
-- `assets/` 与 `demo` 全部是**虚构**自造样例，不代表任何官方案例或评分。运行 `python3 -B "$S/scripts/paperdraft.py" demo /app/work/demo` 输出朴素基线 vs 证据映射流水线 vs 自动脚手架对照及 29 项边界自检；详见 `SUBMISSION.md`。
+- `assets/` 与 `demo` 全部是**虚构**自造样例，不代表任何官方案例或评分。运行 `python3 -B "$S/scripts/paperdraft.py" demo /app/work/demo` 输出朴素基线 vs 证据映射流水线 vs 自动脚手架对照及 29 项边界自检；详见 `SUBMISSION.md`。仓库 `tests/` 提供 54 个离线用例（含损坏输入/异常降级、嵌套材料发现、未解析令牌、畸形 notes、非 dict 卡片的容错）。

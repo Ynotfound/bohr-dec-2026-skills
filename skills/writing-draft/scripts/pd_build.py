@@ -276,6 +276,11 @@ def auto_map(name, ctx):
         return ctx["title"], "title"
     if has("abstract") and "graphical" not in n:
         return ctx["abstract_text"], "abstract"
+    if n in ("summary", "synopsis", "executive_summary", "overview", "short_summary"):
+        return ctx["abstract_text"], "abstract"
+    if n in ("text", "content", "output_text", "result_text", "deliverable", "deliverable_md",
+             "result_md", "output_md", "final_manuscript", "manuscript_text", "full_text"):
+        return ctx["manuscript_text"], "manuscript"
     if has("keyword"):
         return (ctx["keywords"], "keywords") if ctx.get("keywords") else (None, "")
     if has("translat", "bilingual"):
@@ -348,6 +353,11 @@ def token_for_field(name):
         return "@title"
     if has("abstract") and "graphical" not in n:
         return "@abstract"
+    if n in ("summary", "synopsis", "executive_summary", "overview", "short_summary"):
+        return "@abstract"
+    if n in ("text", "content", "output_text", "result_text", "deliverable", "deliverable_md",
+             "result_md", "output_md", "final_manuscript", "manuscript_text", "full_text"):
+        return "@manuscript"
     if has("keyword"):
         return "@keywords"
     if has("translat", "bilingual"):
@@ -395,6 +405,23 @@ def resolve_token(value, tokens):
     return value
 
 
+def unresolved_tokens(value, tokens):
+    """Token-like strings in a notes value that resolve to no known token."""
+    found = []
+    if isinstance(value, str):
+        s = value.strip()
+        if s.startswith("@") and len(s) > 1 and s not in tokens and " " not in s \
+                and all(ch.isalnum() or ch in "_:.-" or ord(ch) > 127 for ch in s[1:]):
+            found.append(s)
+    elif isinstance(value, dict):
+        for v in value.values():
+            found.extend(unresolved_tokens(v, tokens))
+    elif isinstance(value, list):
+        for v in value:
+            found.extend(unresolved_tokens(v, tokens))
+    return found
+
+
 def auto_required_sections(case, notes, task_text=None):
     if isinstance(notes.get("sections_required"), list):
         out = []
@@ -422,7 +449,9 @@ def _claim_numbers(claim_text, idx, cite_style):
 
 def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md",
                   task_text=None, base_text=None, base_name=None):
-    notes = notes or {}
+    notes = notes if isinstance(notes, dict) else {}
+    if not isinstance(cards_obj, dict):
+        cards_obj = {"cards": []}
     idx = pd_check.index_cards(cards_obj)
     parsed = pd_io.parse_markdown_sections(draft_text)
     if task_text is None:
@@ -723,8 +752,10 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
     fill = {}
     for fld in fields:
         name = fld["field"]
+        unresolved = []
         if name in values:
-            val = resolve_token(values[name], tokens)
+            unresolved = unresolved_tokens(values[name], tokens)
+            val = None if unresolved else resolve_token(values[name], tokens)
             src = "notes"
         else:
             val, rule = auto_map(name, ctx)
@@ -736,7 +767,11 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
             fill[name] = {"source": "missing", "required": fld["required"],
                           "description": (fld.get("description") or "")[:200]}
             pd_io.set_path(result, name, None)
-            if fld["required"]:
+            if unresolved:
+                fill[name]["unresolved_tokens"] = sorted(set(unresolved))
+                uncertainty.append("contract field %r referenced unresolved notes token(s) %s; fill it manually"
+                                   % (name, ", ".join(sorted(set(unresolved))[:4])))
+            elif fld["required"]:
                 uncertainty.append("contract field %r was not filled automatically; see output_contract description" % name)
             continue
         pd_io.set_path(result, name, val)
@@ -852,14 +887,14 @@ def build_brief(case, cards_obj, max_numbers=120, max_passages=60, task_text=Non
         if c.get("kind") == "caption":
             lines.append("- %s | %s" % (c["id"], pd_io.norm_space(c.get("raw") or "")[:160]))
     lines.append("")
-    lines.append("## Compose /app/work/draft.md (or refine /app/work/draft.md from `run`)")
+    lines.append("## Compose /app/work/draft.md (your own prose; autodraft.md is only a scaffold)")
     lines.append("- Start with `# Title`, then `## Section` headings for every required section.")
     lines.append("- Write prose in your own words; mark every sentence carrying numbers with `[E###]`,")
     lines.append("  citations with `[@key]`, unresolved or conflicting content with `[[GAP: reason]]`.")
     lines.append("  Never invent numbers, statistics or references.")
     lines.append("- Captions: write `Figure 1. ...` / `Table 1. ...` (or `图 1：...`) lines and reference")
     lines.append("  them in the text; keep numbering consecutive.")
-    lines.append("- Then run: build -> check; fix high findings; verify for byte-identical rebuild.")
+    lines.append("- Then run the same `run` command again: it compiles draft.md, diffs against autodraft.md and rewrites result.json; fix high/medium findings and re-run.")
     return "\n".join(lines) + "\n"
 
 
@@ -1037,16 +1072,180 @@ def _auto_sentences(raw, card_id, ref_cards, lang, prefix=""):
     return out
 
 
+def _auto_safe(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+_AUTO_LIMIT_CUES = (
+    "not recorded", "not available", "no error", "unrecorded", "not documented",
+    "run once", "single run", "only once", "not measured", "was not", "were not",
+    "cannot be", "no estimate", "未记录", "未提供", "没有记录", "未测", "仅有", "无法",
+    "未给出", "缺失",
+)
+_AUTO_METHOD_STRONG = (
+    "was amended", "were amended", "was measured", "were measured", "was collected",
+    "were collected", "was prepared", "were prepared", "was produced", "were produced",
+    "was incubated", "were incubated", "was determined", "were determined",
+    "each treatment", "per treatment", "per plot", "samples were", "sample was",
+    "pots were", "plots were", "was performed", "were performed", "assays were",
+    "assay was", "we surveyed", "we measured", "we collected", "we prepared",
+    "采用", "培养", "测定", "制备", "设置", "每组", "样品", "实验方法",
+)
+_AUTO_METHOD_WEAK = (
+    "replicate", "replicates", "protocol", "procedure", "randomized", "重复", "方法", "步骤",
+)
+_AUTO_RESULT_STRONG = (
+    "increased", "decreased", "significant", "significantly", "compared with",
+    "compared to", "higher than", "lower than", "reduced", "improved", "averaged",
+    "提高", "降低", "显著", "相比", "增加了", "减少了", "升高", "下降", "高于", "低于",
+)
+_AUTO_DISCUSS_CUES = (
+    "consistent with", "suggests", "suggest ", "indicates", "indicate ", "may ",
+    "might ", "likely", "mechanism", "attributable", "explain", "表明", "提示",
+    "一致", "机制", "可能",
+)
+_AUTO_LABEL_ONLY_RE = re.compile(r"(?i)^\s*(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\s*$")
+
+
+def _auto_terminal(text, zh):
+    t = _auto_safe(text)
+    m = re.search(r"([.!?。！？])\s*$", t)
+    if m:
+        return t[:m.start()].rstrip(), m.group(1)
+    return t, ("。" if zh else ".")
+
+
+def _auto_marked(text, cids, zh):
+    body, tail = _auto_terminal(text, zh)
+    body = body.rstrip(";；,， ")
+    ids = [str(c) for c in cids if c]
+    if not body or not ids:
+        return ""
+    if body[:1].islower():
+        body = body[0].upper() + body[1:]
+    return "%s [%s]%s" % (body, ",".join(ids), tail)
+
+
+def _auto_plain(text, zh):
+    body, tail = _auto_terminal(text, zh)
+    if body[:1].islower():
+        body = body[0].upper() + body[1:]
+    return body + tail
+
+
+def _auto_clauses(text):
+    parts = re.split(r";\s*|；\s*", str(text or ""))
+    return [p.strip(" ,，;；") for p in parts if p and p.strip(" ,，;；")]
+
+
+def _auto_sentence_section(sentence):
+    low = _auto_safe(sentence).lower()
+    if any(c in low for c in _AUTO_LIMIT_CUES):
+        return "limitations"
+    strong_method = any(c in low for c in _AUTO_METHOD_STRONG)
+    if strong_method and not any(c in low for c in _AUTO_RESULT_STRONG):
+        return "methods"
+    if any(c in low for c in _AUTO_DISCUSS_CUES):
+        return "discussion"
+    if pd_extract.extract_numbers(sentence) or any(c in low for c in _AUTO_RESULT_STRONG):
+        return "results"
+    if any(c in low for c in _AUTO_METHOD_WEAK):
+        return "methods"
+    return "introduction"
+
+
+def _auto_ref_topic(fields):
+    title = _auto_safe((fields or {}).get("title")).strip(" .;")
+    if not title:
+        return ""
+    if not re.search(r"\d", title):
+        return title
+    words = [w for w in re.split(r"\s+", title) if w and not re.search(r"\d", w)]
+    out = " ".join(words).strip(" ,:;")
+    return out if len(out) >= 8 else ""
+
+
+def _auto_table_name(parent):
+    p = str(parent or "")
+    if p.startswith("file:"):
+        return (p[5:].split(":")[0] or "table").strip()
+    tail = [t for t in re.split(r"[.\]]+", p.strip("$.")) if t]
+    return tail[-1] if tail else "table"
+
+
+def _auto_row_pairs(card):
+    row = card.get("row") if isinstance(card.get("row"), dict) else None
+    if row:
+        return [(str(k), "" if v is None else str(v)) for k, v in row.items()]
+    pairs = []
+    for part in str(card.get("raw") or "").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            k = k.strip()
+            if k:
+                pairs.append((k, v.strip()))
+    return pairs
+
+
+def _auto_render_table(cards):
+    cols, rows = [], []
+    for card in cards:
+        pairs = _auto_row_pairs(card)
+        if not pairs:
+            return None, [], []
+        for k, _v in pairs:
+            if k not in cols:
+                cols.append(k)
+        rows.append((card, dict(pairs)))
+    if len(cols) < 2:
+        return None, [], []
+    lines = ["| " + " | ".join("`%s`" % str(c).replace("_", " ").replace("|", "/")
+                              for c in cols) + " |",
+             "| " + " | ".join("---" for _ in cols) + " |"]
+    for card, mapping in rows:
+        vals = []
+        for c in cols:
+            v = mapping.get(c, "")
+            vals.append(str(v).replace("|", "/").replace("\n", " "))
+        vals[-1] = (vals[-1] + " [%s]" % card.get("id")).strip()
+        lines.append("| " + " | ".join(vals) + " |")
+    return "\n".join(lines), cols, rows
+
+
+def _auto_row_sentence(card, zh):
+    pairs = _auto_row_pairs(card)
+    if not pairs:
+        return _auto_marked(card.get("raw") or "", [card.get("id")], zh)
+    if zh:
+        parts = ["%s 为 %s" % (k.replace("_", " "), v) for k, v in pairs]
+        return _auto_marked("记录显示 " + "，".join(parts), [card.get("id")], zh)
+    parts = ["%s %s" % (k.replace("_", " "), v) for k, v in pairs]
+    return _auto_marked("The record lists " + ", ".join(parts), [card.get("id")], zh)
+
+
+def _auto_title(case, notes, zh):
+    title = _auto_safe(notes.get("title"))
+    if title:
+        return title
+    if isinstance(case, dict):
+        for key in ("paper_title", "manuscript_title", "article_title"):
+            val = _auto_safe(case.get(key))
+            if val:
+                return val
+        raw = _auto_safe(case.get("title"))
+        if raw and len(raw) <= 120 and not re.search(
+                r"(?i)\b(?:draft|drafting|write|writing|compose|manuscript|article|paper|report)\b|"
+                r"撰写|起草|初稿|论文|写作|根据", raw):
+            return raw
+    return "论文初稿（标题待定）" if zh else "Draft manuscript (title to be confirmed)"
+
+
 def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
-    """Deterministic baseline draft built from evidence cards (to refine, not final prose)."""
-    notes = notes or {}
+    """Deterministic scaffold draft built from evidence cards (a starting point to rewrite)."""
+    notes = notes if isinstance(notes, dict) else {}
+    cards_obj = cards_obj if isinstance(cards_obj, dict) else {}
     if task_text is None:
         task_text = pd_io.collect_task_text(case)
-    required, _ = auto_required_sections(case, notes, task_text)
-    if not required:
-        required = ["abstract", "methods", "results", "discussion"]
-    if "abstract" not in required:
-        required = ["abstract"] + list(required)
     constraints = pd_io.detect_constraints(task_text)
     for key, val in (notes.get("constraints") or {}).items():
         if val is not None:
@@ -1054,79 +1253,371 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
     lang = constraints.get("language") or ("zh" if cjk_ratio(task_text) > 0.2 else "en")
     if not constraints.get("language") and cjk_ratio(str(notes.get("language") or "")) > 0.5:
         lang = "zh"
+    zh = lang == "zh"
+    required, _ = auto_required_sections(case, notes, task_text)
+    if not required:
+        required = ["abstract", "methods", "results", "discussion"]
+    if "abstract" not in required:
+        required = ["abstract"] + list(required)
     cards = cards_obj.get("cards") or []
+    summary = cards_obj.get("summary") or {}
     refs = [c for c in cards if c.get("kind") == "reference"]
-    text_cards = [c for c in cards if c.get("kind") in ("passage", "note", "caption", "row")]
-    buckets = {sec: [] for sec in required if sec not in ("references",)}
-    seen_raw, used_ids, used_sources = set(), set(), set()
-    i = 0
-    while i < len(text_cards):
-        card = text_cards[i]
+    caption_cards = [c for c in cards if c.get("kind") == "caption"]
+    row_cards = [c for c in cards if c.get("kind") == "row"]
+    text_cards = [c for c in cards if c.get("kind") in ("passage", "note")]
+    section_keys = [s for s in required if s != "references"]
+    buckets = {k: [] for k in section_keys}
+    plain = {k: [] for k in section_keys}
+    used_sources, seen = set(), set()
+
+    def route(sec):
+        if sec in buckets:
+            return sec
+        if sec == "limitations" and "discussion" in buckets:
+            return "discussion"
+        if "results" in buckets:
+            return "results"
+        return section_keys[0] if section_keys else None
+
+    def add(sec, entry, marked=None):
+        if not entry:
+            return
+        buckets[sec].append(entry)
+        if marked is not None:
+            plain[sec].append(marked)
+
+    # 1) prose passages and notes: split into clauses, classify each sentence
+    for card in text_cards:
         raw = str(card.get("raw") or "").strip()
-        nxt = text_cards[i + 1] if i + 1 < len(text_cards) else None
-        if re.fullmatch(r"(?i)(?:Figure|Fig\.?|Table|图|表)\s*S?\d+", raw) and nxt is not None \
-                and nxt.get("kind") == "caption":
-            sec = "results"
-            line = "%s. %s [%s,%s]" % (raw, str(nxt.get("raw") or "").strip(), card["id"], nxt["id"])
-            if sec not in buckets:
-                sec = "results" if "results" in buckets else (next(iter(buckets)) if buckets else "")
-            if sec:
-                buckets[sec].append(line)
-            used_ids.update([card["id"], nxt["id"]])
-            used_sources.update([card.get("source"), nxt.get("source")])
-            i += 2
+        if not raw or raw in seen or _AUTO_LABEL_ONLY_RE.match(raw):
             continue
-        if raw and raw not in seen_raw:
-            seen_raw.add(raw)
-            sec = _auto_card_section(card)
-            if sec not in buckets:
-                sec = "results" if "results" in buckets else (next(iter(buckets)) if buckets else "")
-            prefix = ""
-            if card.get("kind") == "caption":
-                label = _caption_label(card, case)
-                if label and not re.match(r"(?i)(?:Figure|Fig\.?|Table|图|表)\s*S?\d+", raw):
-                    prefix = label + "."
-            if sec:
-                for sent in _auto_sentences(raw, card["id"], refs, lang, prefix):
-                    buckets[sec].append(sent)
-                used_ids.add(card["id"])
-                used_sources.add(card.get("source"))
-        i += 1
-    for card in cards:
-        if card.get("value") is not None and card.get("source") not in used_sources:
-            sec = "results" if "results" in buckets else (next(iter(buckets)) if buckets else "")
-            if not sec:
+        seen.add(raw)
+        used_sources.add(card.get("source"))
+        for a, b in pd_extract.split_sentences(raw):
+            sent = raw[a:b].strip()
+            if not sent:
+                continue
+            for clause in _auto_clauses(sent):
+                key = _auto_safe(clause).lower()
+                if not clause or key in seen:
+                    continue
+                seen.add(key)
+                tgt = route(_auto_sentence_section(clause))
+                marked = _auto_marked(clause, [card.get("id")], zh)
+                if tgt and marked:
+                    add(tgt, marked, marked)
+
+    # 2) captions and tables (results material)
+    caption_sources = [(c, str(c.get("raw") or ""), None) for c in caption_cards]
+    table_rows = []
+    for card in row_cards:
+        pairs = _auto_row_pairs(card)
+        keys = {k.lower() for k, _v in pairs}
+        mapping = {k.lower(): v for k, v in pairs}
+        if keys and keys <= {"label", "name", "caption", "text", "title"} and \
+                ({"caption", "text", "title"} & keys):
+            label = _auto_safe(mapping.get("label") or mapping.get("name"))
+            body = _auto_safe(mapping.get("caption") or mapping.get("text") or mapping.get("title"))
+            caption_sources.append((card, body, label))
+        else:
+            table_rows.append(card)
+    caption_entries = []
+    label_seen = set()
+    for card, raw_in, label_in in caption_sources:
+        used_sources.add(card.get("source"))
+        raw = _auto_safe(raw_in)
+        if not raw:
+            continue
+        label = None
+        if label_in and re.match(r"(?i)^(?:Figure|Fig\.?|Table|图|表)\s*S?\d+$", label_in):
+            label = re.sub(r"(?i)^Fig\.?$", "Figure", label_in)
+        if not label:
+            label = _caption_label(card, case)
+        if not label:
+            continue
+        if label in label_seen:
+            continue
+        label_seen.add(label)
+        body = re.sub(r"(?i)^\s*(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\s*[.:：]?\s*", "", raw).strip()
+        if not body:
+            body = raw
+        line = _auto_marked(label + ". " + body, [card.get("id")], zh)
+        if line:
+            kind = "table" if label.lower().startswith(("table", "表")) else "figure"
+            caption_entries.append({"label": label, "kind": kind, "line": line,
+                                    "card": card, "raw": raw})
+
+    groups, gorder = {}, []
+    for card in table_rows:
+        parent = re.sub(r"\[[^\]]*\]$", "", str(card.get("source") or "")) or "table"
+        if parent not in groups:
+            groups[parent] = []
+            gorder.append(parent)
+        groups[parent].append(card)
+    max_tbl = 0
+    for entry in caption_entries:
+        m = re.match(r"(?i)^(?:Table|表)\s*S?(\d+)$", entry["label"])
+        if m:
+            max_tbl = max(max_tbl, int(m.group(1)))
+    tbl_ctr = [max_tbl + 1]
+
+    def next_table_label():
+        while True:
+            n = tbl_ctr[0]
+            tbl_ctr[0] += 1
+            if zh:
+                lbl = "表 %d" % n
+            else:
+                lbl = "Table %d" % n
+            if lbl not in label_seen:
+                return lbl, n
+
+    table_blocks, table_caption_ids = [], set()
+    table_caption_cards = [e for e in caption_entries if e["kind"] == "table"]
+    for parent in gorder:
+        cards_ = groups[parent]
+        for card in cards_:
+            used_sources.add(card.get("source"))
+        markdown, cols, _rows = _auto_render_table(cards_)
+        if not markdown:
+            res_key = route("results")
+            for card in cards_:
+                sentence = _auto_row_sentence(card, zh)
+                if res_key and sentence:
+                    add(res_key, sentence, sentence)
+            continue
+        name = _auto_table_name(parent)
+        pair = None
+        for entry in table_caption_cards:
+            if entry["label"] in table_caption_ids:
+                continue
+            blob = (entry["raw"] + " " + str(entry["card"].get("source") or "")).lower()
+            if name and name.lower() not in ("row", "table", "data") and name.lower() in blob:
+                pair = entry
                 break
-            unit = str(card.get("unit") or "")
-            buckets[sec].append("Reported value %s%s [%s]." % (card["value"], (" " + unit) if unit else "",
-                                                               card["id"]))
-            used_ids.add(card["id"])
+        if pair is None and len(gorder) == 1 and len(table_caption_cards) == 1 \
+                and not table_caption_ids:
+            pair = table_caption_cards[0]
+        ids = [c.get("id") for c in cards_]
+        if pair is not None:
+            table_caption_ids.add(pair["label"])
+            label, line = pair["label"], pair["line"]
+        else:
+            label, _n = next_table_label()
+            if zh:
+                text_ = "记录值（%s）" % name
+            else:
+                text_ = "Values recorded for %s" % str(name).replace("_", " ")
+            line = _auto_marked(label + ". " + text_, ids, zh)
+            if not line:
+                line = _auto_plain(label + ". " + text_, zh)
+        label_seen.add(label)
+        table_blocks.append({"label": label, "line": line, "markdown": markdown, "ids": ids})
+
+    figure_entries = [e for e in caption_entries
+                      if e["kind"] != "table" or e["label"] not in table_caption_ids]
+    results_extra = []
+    labels_all = []
+    for entry in figure_entries + table_blocks:
+        if entry["label"] not in labels_all:
+            labels_all.append(entry["label"])
+    if labels_all and "results" in buckets:
+        joined = ("、" if zh else ", ").join(labels_all)
+        lead = ("材料提供以下图表：" if zh else "The provided materials include these plotted or tabulated summaries: ") + joined
+        results_extra.append(_auto_plain(lead, zh))
+    for entry in figure_entries:
+        results_extra.append(entry["line"])
+    for block in table_blocks:
+        results_extra.append(block["line"])
+        results_extra.append("")
+        results_extra.extend(block["markdown"].split("\n"))
+        results_extra.append("")
+
+    # 4) reference metadata sentences: introduction (or discussion when no introduction)
+    intro_key = "introduction" if "introduction" in buckets else (
+        "discussion" if "discussion" in buckets else None)
+    used_ref_keys = set()
+    if intro_key and refs:
+        for card in refs:
+            fields = card.get("fields") if isinstance(card.get("fields"), dict) else {}
+            key = str(card.get("ref_key") or "")
+            if not key:
+                continue
+            topic = _auto_ref_topic(fields)
+            if topic:
+                sent = ("已有研究涉及“%s” [@%s]。" % (topic, key)) if zh else \
+                    ('Previous work has examined "%s" [@%s].' % (topic, key))
+            else:
+                who = _auto_safe(author_label(fields)) if fields else ""
+                if not who or who == "Anon." or re.search(r"\d", who):
+                    continue
+                sent = ("%s 的相关工作见 [@%s]。" % (who, key)) if zh else \
+                    ("Related prior work by %s [@%s]." % (who, key))
+            buckets[intro_key].append(sent)
+            used_ref_keys.add(key)
+    if "introduction" in buckets and not plain.get("introduction"):
+        gap = ("[[GAP: 材料未说明研究问题、研究缺口与研究动机]]" if zh else
+               "[[GAP: the research question, gap being addressed and study rationale are not stated in the provided materials]]")
+        buckets["introduction"].append(gap)
+
+    # 5) discussion: only explicitly relevant prior work (token overlap with results)
+    if "discussion" in buckets:
+        result_blob = " ".join(plain.get("results") or [])
+        rtoks = _auto_tokens(result_blob)
+        matched = []
+        if rtoks and refs:
+            for card in refs:
+                key = str(card.get("ref_key") or "")
+                fields = card.get("fields") if isinstance(card.get("fields"), dict) else {}
+                topic = _auto_ref_topic(fields)
+                if not key or not topic or key in used_ref_keys:
+                    continue
+                score = len(rtoks & _auto_tokens(topic))
+                if score >= 2:
+                    matched.append((score, key, topic))
+        matched.sort(key=lambda x: (-x[0], x[1]))
+        for _score, key, topic in matched[:3]:
+            if zh:
+                sent = "上述观察可结合“%s”的相关研究加以讨论 [@%s]。" % (topic, key)
+            else:
+                sent = ('The observations above can be discussed alongside related work on "%s" [@%s].'
+                        % (topic, key))
+            buckets["discussion"].append(sent)
+            used_ref_keys.add(key)
+        if not plain.get("discussion"):
+            gap = ("[[GAP: 材料未给出机制解释及与已有研究的具体比较]]" if zh else
+                   "[[GAP: mechanistic interpretation and comparison with prior findings are not stated in the provided materials]]")
+            buckets["discussion"].append(gap)
+
+    # 6) limitations: conflicts, input warnings, incomplete bibliography
+    if "limitations" in buckets:
+        for conf in summary.get("material_conflicts") or []:
+            ids = [str(c) for c in (conf.get("cards") or []) if c]
+            details = conf.get("details") or []
+            raws = [_auto_safe(d.get("raw") or "") for d in details if isinstance(d, dict)]
+            raws = [r for r in raws if r] or [str(v) for v in (conf.get("values") or [])]
+            if len(raws) < 2 or not ids:
+                continue
+            if zh:
+                text_ = "材料对同一语境给出冲突数值 %s 与 %s" % (raws[0], raws[1])
+                gap = "[[GAP: 请确认应采用哪个数值]]"
+            else:
+                text_ = "The materials report conflicting values %s versus %s for the same context" % (
+                    raws[0], raws[1])
+                gap = "[[GAP: confirm which value is correct]]"
+            marked = _auto_marked(text_, ids, zh)
+            if marked:
+                buckets["limitations"].append(marked + " " + gap)
+        for warn in (summary.get("warnings") or [])[:8]:
+            w = _auto_safe(warn)[:160].replace("[", "(").replace("]", ")")
+            if w:
+                buckets["limitations"].append("[[GAP: input warning - %s]]" % w)
+        missing_notes = []
+        for card in refs:
+            miss = card.get("missing_fields") or []
+            if miss:
+                key = str(card.get("ref_key") or "ref")
+                missing_notes.append("%s lacks %s" % (key, "/".join(str(x) for x in miss)))
+        if missing_notes:
+            buckets["limitations"].append("[[GAP: bibliography entries incomplete (%s)]]" % (
+                "; ".join(missing_notes[:6]).replace("[", "(").replace("]", ")")))
+    elif refs:
+        missing_notes = []
+        for card in refs:
+            miss = card.get("missing_fields") or []
+            if miss:
+                missing_notes.append("%s lacks %s" % (str(card.get("ref_key") or "ref"),
+                                                      "/".join(str(x) for x in miss)))
+        if missing_notes and "discussion" in buckets:
+            buckets["discussion"].append("[[GAP: bibliography entries incomplete (%s)]]" % (
+                "; ".join(missing_notes[:6]).replace("[", "(").replace("]", ")")))
+
+    if results_extra and "results" in buckets:
+        buckets["results"].extend(results_extra)
+
+    # 6b) leftover numeric cards whose source sentence was not used anywhere
+    res_key = route("results")
+    if res_key:
+        orphans, order = {}, []
+        for card in cards:
+            if card.get("value") is None or card.get("source") in used_sources:
+                continue
+            if card.get("kind") not in ("number", "stat"):
+                continue
+            src = card.get("source") or ""
+            if src not in orphans:
+                orphans[src] = []
+                order.append(src)
+            orphans[src].append(card)
+        for src in order:
+            group = orphans[src]
+            raws = []
+            for card in group:
+                raw = _auto_safe(card.get("raw"))
+                if raw and raw not in raws:
+                    raws.append(raw)
+            if not raws:
+                continue
+            head = "记录数值：" if zh else "Reported values: "
+            sep = "，" if zh else ", "
+            marked = _auto_marked(head + sep.join(raws), [c.get("id") for c in group], zh)
+            if marked:
+                add(res_key, marked, marked)
+
+    # 7) abstract: first supported result sentences within any stated word limit
+    if "abstract" in buckets:
+        limit = constraints.get("abstract_word_limit")
+        abs_lines = []
+        for sent in (plain.get("results") or []):
+            cand = abs_lines + [sent]
+            try:
+                if limit is not None and pd_io.count_words("\n".join(cand)) > int(limit):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            abs_lines = cand
+            if len(abs_lines) >= 3:
+                break
+        if abs_lines:
+            buckets["abstract"] = abs_lines
+        elif not buckets["abstract"]:
+            buckets["abstract"] = ["[[GAP: 材料未提供可写入摘要的结果，摘要需在字数限制内人工撰写]]" if zh
+                                   else "[[GAP: no result sentence fits the abstract word limit; write the abstract manually]]"]
+
+    fallback_gap = {
+        "abstract": "[[GAP: 摘要需在字数限制内人工撰写]]" if zh else "[[GAP: write an abstract within the stated word limit]]",
+        "introduction": "[[GAP: 材料未说明研究背景与研究问题]]" if zh else "[[GAP: background and research question are not stated in the provided materials]]",
+        "methods": "[[GAP: 材料未充分描述研究方法]]" if zh else "[[GAP: the provided materials do not describe the methods in enough detail]]",
+        "results": "[[GAP: 材料中未找到可报告的定量结果]]" if zh else "[[GAP: no quantitative results were found in the provided materials]]",
+        "discussion": "[[GAP: 材料未给出讨论与机制解释]]" if zh else "[[GAP: the provided materials do not include discussion or interpretation]]",
+        "conclusion": "[[GAP: 材料未提供独立的结论陈述]]" if zh else "[[GAP: the provided materials do not contain a separate conclusion]]",
+        "limitations": "[[GAP: 材料未说明研究局限]]" if zh else "[[GAP: the provided materials do not state limitations of the study]]",
+        "data_availability": "[[GAP: 材料未提供数据可得性声明]]" if zh else "[[GAP: no data availability statement is provided in the materials]]",
+        "funding": "[[GAP: 材料未提供资助信息]]" if zh else "[[GAP: no funding information is provided in the materials]]",
+        "ethics": "[[GAP: 材料未提供伦理声明]]" if zh else "[[GAP: no ethics statement is provided in the materials]]",
+        "acknowledgements": "[[GAP: 材料未提供致谢信息]]" if zh else "[[GAP: no acknowledgements are provided in the materials]]",
+        "author_contributions": "[[GAP: 材料未提供作者贡献信息]]" if zh else "[[GAP: no author contributions are provided in the materials]]",
+        "conflict_of_interest": "[[GAP: 材料未提供利益冲突声明]]" if zh else "[[GAP: no conflict of interest statement is provided in the materials]]",
+    }
     cap = 40
     for sec in list(buckets):
-        if len(buckets[sec]) > cap:
-            rest = len(buckets[sec]) - cap
-            buckets[sec] = buckets[sec][:cap]
-            buckets[sec].append("[[GAP: %d further material sentences were not incorporated; expand before submission]]"
-                                % rest)
-    if "abstract" in buckets and not buckets["abstract"] and buckets.get("results"):
-        buckets["abstract"] = list(buckets["results"][:2])
-    gap_text = ("输入材料中未提供该章节的依据" if lang == "zh"
-                else "no material in the inputs supports this section")
-    title = str(notes.get("title") or "").strip()
-    if not title:
-        title = ("Manuscript draft (%s)" if lang != "zh" else "论文初稿（%s）") % \
-            (pd_io.find_case_id(case) or "unnamed case")
+        entries = [e for e in buckets[sec] if str(e).strip()]
+        if len(entries) > cap:
+            rest = len(entries) - cap
+            entries = entries[:cap] + [
+                "[[GAP: %d further material sentences were not incorporated; expand before submission]]" % rest]
+        if not entries:
+            entries = [fallback_gap.get(sec, "[[GAP: no material in the inputs supports this section]]")]
+        buckets[sec] = entries
+
+    title = _auto_title(case, notes, zh)
     order = [s for s in pd_io.CANONICAL_ORDER if s in buckets] + \
             [s for s in buckets if s not in pd_io.CANONICAL_ORDER]
     lines = ["# " + title, ""]
     for sec in order:
-        entries = buckets.get(sec) or []
         head = SECTION_DISPLAY.get(sec, (sec.title(), sec))
-        lines.extend(["## " + (head[1] if lang == "zh" else head[0]), ""])
-        if entries:
-            lines.extend(entries)
-        else:
-            lines.append("[[GAP: %s]]" % gap_text)
+        lines.extend(["## " + (head[1] if zh else head[0]), ""])
+        lines.extend(buckets.get(sec) or [])
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
 

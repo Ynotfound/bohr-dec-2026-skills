@@ -93,7 +93,6 @@ def _init_notes(case, task_text):
         if tok:
             values[fld["field"]] = tok
         else:
-            values[fld["field"]] = "@" + fld["field"]
             unmapped.append(fld["field"])
     detected = pd_io.detect_required_sections(task_text)
     constraints = pd_io.detect_constraints(task_text)
@@ -156,7 +155,13 @@ def cmd_cards(args):
 
 
 def _load_notes(path):
-    return pd_io.load_json(path) if path else {}
+    if not path:
+        return {}
+    try:
+        data = pd_io.load_json(path)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _section_headings(res):
@@ -382,7 +387,7 @@ def cmd_diff(args):
     raise SystemExit(0)
 
 
-def cmd_run(args):
+def _run_pipeline(args):
     case_path = Path(args.case)
     input_dir = Path(args.input_dir) if args.input_dir else case_path.parent
     work_dir = Path(args.work)
@@ -399,7 +404,7 @@ def cmd_run(args):
     pd_io.write_text(brief_path, pd_build.build_brief(case, cards_obj, task_text=task_text))
     notes_path = Path(args.notes) if args.notes else (work_dir / "notes.json")
     if notes_path.is_file():
-        notes = pd_io.load_json(notes_path)
+        notes = _load_notes(notes_path)
         notes_source = notes_path.name
     else:
         notes, _meta = _init_notes(case, task_text)
@@ -460,6 +465,145 @@ def cmd_run(args):
                        "then re-run `run` (it reuses your draft and diffs against autodraft.md).")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     raise SystemExit(0)
+
+
+def _salvage_case_id(case_path):
+    """Best-effort case_id recovery from a damaged or unexpected case file."""
+    try:
+        case = pd_io.load_json(case_path)
+        cid = pd_io.find_case_id(case)
+        if cid:
+            return cid
+    except Exception:
+        pass
+    try:
+        raw = pd_io.read_text(case_path)
+    except Exception:
+        return None
+    m = re.search(r'"(?:case_id|caseId|task_id|taskId|sample_id)"\s*:\s*"([^"]{1,120})"', raw)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r'"(?:case_id|caseId|task_id|taskId|sample_id)"\s*:\s*(\d{1,20})', raw)
+    return m.group(1) if m else None
+
+
+_FAILURE_FIELD_PATTERNS = [
+    ("manuscript", re.compile(r"manuscript|draft|final_text|full_text|paper|article|全文|稿件|正文|论文|初稿")),
+    ("abstract", re.compile(r"abstract|摘要")),
+    ("status", re.compile(r"status|状态|完成度")),
+    ("uncertainty", re.compile(r"uncertain|不确定")),
+    ("review", re.compile(r"human|review|confirm|人工|待确认|复核|确认")),
+]
+
+
+def _failure_value(kind, payload):
+    if kind == "manuscript":
+        return payload["_placeholder"]
+    if kind == "abstract":
+        return payload["_abstract"]
+    if kind == "status":
+        return "failed"
+    if kind == "uncertainty":
+        return [payload["_message"]]
+    if kind == "review":
+        return ["pipeline failed before a verified deliverable was produced"]
+    return None
+
+
+def write_failure_output(args, exc):
+    """Honest early result when the pipeline cannot finish: keep case_id and every contract field."""
+    err = "%s: %s" % (type(exc).__name__, str(exc)[:300])
+    case_path = Path(args.case)
+    out_dir = Path(getattr(args, "out", None) or "/app/output")
+    work_dir = Path(getattr(args, "work", None) or "/app/work")
+    for d in (out_dir, work_dir):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+    existing = out_dir / "result.json"
+    if existing.is_file():
+        try:
+            prev = pd_io.load_json(existing)
+            if isinstance(prev, dict) and prev.get("case_id"):
+                return {"case_id": prev.get("case_id"), "status": prev.get("status"),
+                        "error": err, "error_type": type(exc).__name__,
+                        "out_dir": str(out_dir), "preserved_existing_result": True,
+                        "note": "run failed; the previous valid result.json was kept unchanged"}
+        except Exception:
+            pass
+    cid = _salvage_case_id(case_path)
+    task_text = ""
+    try:
+        task_text = _task_text_for({}, case_path, getattr(args, "task", None))
+    except Exception:
+        pass
+    fields = []
+    try:
+        fields, _src = pd_io.resolve_contract({}, task_text)
+    except Exception:
+        fields = []
+    placeholder = ("# Manuscript unavailable\n\n"
+                   "[GAP: the automated drafting pipeline failed (%s) before a verified manuscript "
+                   "was produced. Read the error field in result.json, fix the input or draft, then "
+                   "re-run the pipeline.]" % type(exc).__name__)
+    payload = {"_placeholder": placeholder,
+               "_abstract": "[GAP: pipeline failed before an abstract was produced]",
+               "_message": "pipeline failed: " + err}
+    result = {
+        "case_id": cid,
+        "status": "failed",
+        "error": err,
+        "manuscript_md": placeholder,
+        "uncertainty": [payload["_message"]],
+        "needs_human_review": ["pipeline failed before a verified deliverable was produced"],
+        "gaps": ["pipeline failure; see result.json error"],
+    }
+    fill = {
+        "case_id": {"source": "case_file", "required": True},
+        "status": {"source": "pipeline_failure", "required": True},
+        "manuscript_md": {"source": "placeholder", "required": True},
+    }
+    for fld in fields:
+        name = str(fld.get("field") or "")
+        if not name or name in fill:
+            continue
+        if pd_io.get_path(result, name) is not None:
+            continue
+        kind = ""
+        for key, pat in _FAILURE_FIELD_PATTERNS:
+            if pat.search(name.lower()) or pat.search(name):
+                kind = key
+                break
+        val = _failure_value(kind, payload)
+        try:
+            pd_io.set_path(result, name, val)
+        except Exception:
+            result[name] = val
+        fill[name] = {"source": "failure_placeholder" if val is not None else "missing",
+                      "required": bool(fld.get("required"))}
+    result["contract_fill"] = fill
+    files = []
+    try:
+        pd_io.dump_json(out_dir / "result.json", result)
+        pd_io.write_text(out_dir / "manuscript.md", placeholder + "\n")
+        files = ["result.json", "manuscript.md"]
+    except Exception:
+        pass
+    return {"case_id": cid, "status": "failed", "error": err, "error_type": type(exc).__name__,
+            "out_dir": str(out_dir), "files": files, "contract_fields": len(fill),
+            "note": "honest degraded result written; fix the cause and re-run `run`"}
+
+
+def cmd_run(args):
+    try:
+        return _run_pipeline(args)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        out = write_failure_output(args, exc)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        raise SystemExit(0)
 
 
 def cmd_demo(args):
@@ -555,7 +699,16 @@ def main(argv=None):
     p.add_argument("--assets")
     p.set_defaults(func=cmd_demo)
     args = ap.parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        payload = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:300]),
+                   "error_type": type(exc).__name__, "command": getattr(args, "cmd", ""),
+                   "status": "failed"}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

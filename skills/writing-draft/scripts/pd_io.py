@@ -348,18 +348,28 @@ def collect_task_text(case):
     return "\n".join(parts)
 
 
+TASK_SIBLING_FILES = ("task.md", "task.txt", "instructions.md", "output-requirements.md")
+
+
 def gather_task_text(case, case_path):
-    """Instruction text from case.json plus a sibling task.md (never evidence)."""
-    text = collect_task_text(case)
-    task_md = Path(case_path).parent / "task.md" if case_path else None
-    if task_md is not None and task_md.is_file():
-        try:
-            extra = read_text(task_md).strip()
-        except Exception:
-            extra = ""
-        if extra:
-            text = (text + "\n" + extra).strip()
-    return text
+    """Instruction text from case.json plus sibling task/requirement files (never evidence)."""
+    parts = [collect_task_text(case)]
+    if case_path:
+        base = Path(case_path).parent
+        candidates = [base / name for name in TASK_SIBLING_FILES]
+        candidates.append(base / "common" / "output-requirements.md")
+        seen = set()
+        for path in candidates:
+            if not path.is_file():
+                continue
+            try:
+                extra = read_text(path).strip()
+            except Exception:
+                continue
+            if extra and extra not in seen:
+                seen.add(extra)
+                parts.append(extra)
+    return "\n".join(p for p in parts if p).strip()
 
 
 def parse_contract_from_text(text):

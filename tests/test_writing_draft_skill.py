@@ -1057,7 +1057,9 @@ class TestAutoDraftAndRevision(Base):
         cards = pd_extract.build_cards(case, input_dir=None)
         notes = json.loads((ASSETS / "sample_notes.json").read_text("utf8"))
         auto = pd_build.compose_auto_draft(case, cards, notes)
-        gap = "[[GAP: no material in the inputs supports this section]]"
+        gap_match = re.search(r"\[\[GAP: [^\]]*\]\]", auto)
+        self.assertIsNotNone(gap_match, "scaffold should flag at least one genuine gap")
+        gap = gap_match.group(0)
         ev = next(c["id"] for c in cards["cards"]
                   if c["kind"] == "note" and "41.8%" in (c.get("raw") or ""))
         revised = auto.replace(gap, f"Nitrate retention at 14 d was 41.8% under 2% biochar [{ev}].", 1)
@@ -1438,8 +1440,13 @@ class TestRunCommand(Base):
             ev = next(c["id"] for c in cards["cards"]
                       if c["kind"] == "note" and "41.8%" in (c.get("raw") or ""))
             draft = (work / "draft.md").read_text("utf8")
-            gap = "[[GAP: no material in the inputs supports this section]]"
-            self.assertIn(gap, draft)
+            self.assertIn("## Abstract", draft)
+            self.assertIn("## Materials and Methods", draft)
+            self.assertIn("Figure 1.", draft)
+            self.assertIn("Table 1.", draft)
+            gaps_found = re.findall(r"\[\[GAP: [^\]]*\]\]", draft)
+            self.assertTrue(gaps_found)
+            gap = gaps_found[0]
             edited = draft.replace(gap, f"Nitrate retention at 14 d was 41.8% under 2% biochar [{ev}].", 1)
             (work / "draft.md").write_text(edited, encoding="utf8")
             cp2 = run_cli("run", "--case", inp / "case.json", "--work", work, "--out", out)
@@ -1473,6 +1480,252 @@ class TestRunCommand(Base):
             cp6 = run_cli("inspect", inp / "case.json")
             self.assertEqual(cp6.returncode, 0, cp6.stderr)
             self.assertEqual(json.loads(cp6.stdout)["contract_source"], "$.output_contract")
+
+
+
+class TestV5InputAndFallback(Base):
+    def test_invalid_case_writes_honest_failed_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = tmp / "input"
+            inp.mkdir()
+            (inp / "case.json").write_text(
+                '{"case_id": "broken-77", "output_contract": {"properties": {', encoding="utf8")
+            (inp / "task.md").write_text(
+                "Output fields:\n\n| Field | Description |\n| --- | --- |\n"
+                "| manuscript | full draft |\n| abstract | summary |\n"
+                "| data_notes | extra notes |\n", encoding="utf8")
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                         "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            self.assertEqual(cp.stderr.strip(), "")
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["status"], "failed")
+            self.assertEqual(info["case_id"], "broken-77")
+            self.assertEqual(info["error_type"], "JSONDecodeError")
+            res = self.read_result(tmp)
+            self.assertEqual(res["case_id"], "broken-77")
+            self.assertEqual(res["status"], "failed")
+            self.assertTrue(res["manuscript"].startswith("# Manuscript unavailable"))
+            self.assertTrue(res["abstract"].startswith("[GAP: pipeline failed"))
+            self.assertIn("data_notes", res)
+            self.assertIsNone(res["data_notes"])
+            self.assertIn("error", res)
+            self.assertTrue(res["uncertainty"])
+            self.assertTrue(res["needs_human_review"])
+            self.assertEqual(res["contract_fill"]["manuscript"]["source"], "failure_placeholder")
+            self.assertEqual(res["contract_fill"]["data_notes"]["source"], "missing")
+            self.assertTrue((tmp / "out" / "manuscript.md").is_file())
+
+    def test_failure_preserves_existing_valid_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp)
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                         "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            before = (tmp / "out" / "result.json").read_bytes()
+            (inp / "case.json").write_text("not json at all", encoding="utf8")
+            cp2 = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                          "--out", tmp / "out")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            info = json.loads(cp2.stdout)
+            self.assertTrue(info.get("preserved_existing_result"))
+            self.assertIn("error", info)
+            self.assertEqual((tmp / "out" / "result.json").read_bytes(), before)
+
+    def test_nested_materials_and_task_requirement_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = tmp / "input"
+            (inp / "materials" / "deep").mkdir(parents=True)
+            (inp / "common").mkdir()
+            (inp / "environment").mkdir()
+            (inp / "case.json").write_text(json.dumps(
+                {"case_id": "nested-1", "materials": {"summary": "Short summary."}}), encoding="utf8")
+            (inp / "task.txt").write_text(
+                "Write a short report with sections Abstract and Results. Use numeric citations. "
+                "Abstract must be 50 words or fewer.\n", encoding="utf8")
+            (inp / "common" / "output-requirements.md").write_text(
+                "Output fields:\n\n| Field | Description |\n| --- | --- |\n"
+                "| manuscript | full draft |\n| abstract | summary |\n", encoding="utf8")
+            (inp / "environment" / "resources.yaml").write_text(
+                "files:\n  - materials/deep/n.md\n", encoding="utf8")
+            (inp / "materials" / "deep" / "n.md").write_text(
+                "The reactor yield reached 71.5% after 48 h.\n", encoding="utf8")
+            (inp / "materials" / "table.csv").write_text(
+                "run,yield\nA,70.2\nB,73.1\n", encoding="utf8")
+            (inp / "common" / "ignore_me.md").write_text(
+                "Instruction 88.8% must not become evidence.\n", encoding="utf8")
+            (inp / "environment" / "also_ignore.md").write_text(
+                "Environment doc 77.7% must not become evidence.\n", encoding="utf8")
+            cp = run_cli("inspect", inp / "case.json")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["contract_source"], "task_text")
+            self.assertEqual(sorted(f["field"] for f in info["contract_fields"]),
+                             ["abstract", "manuscript"])
+            self.assertEqual(info["detected_constraints"].get("abstract_word_limit"), 50)
+            cp2 = run_cli("cards", inp / "case.json", "--out", tmp / "cards.json")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            cards = json.loads((tmp / "cards.json").read_text("utf8"))
+            srcs = " ".join(c["source"] for c in cards["cards"])
+            vals = {c["value"] for c in cards["cards"] if c.get("value")}
+            self.assertIn("file:materials/deep/n.md:para[0]", srcs)
+            self.assertIn("file:materials/table.csv:row[1]", srcs)
+            self.assertNotIn("ignore_me", srcs)
+            self.assertNotIn("also_ignore", srcs)
+            for want in ("71.5", "70.2", "73.1"):
+                self.assertIn(want, vals)
+            self.assertNotIn("88.8", vals)
+            self.assertNotIn("77.7", vals)
+            self.assertTrue(any("resources.yaml" in w for w in cards["summary"]["warnings"]))
+            cp3 = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                          "--out", tmp / "out")
+            self.assertEqual(cp3.returncode, 0, cp3.stderr)
+            res = self.read_result(tmp)
+            self.assertTrue(res["manuscript"].startswith("# "))
+            self.assertTrue(res["abstract"])
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertEqual(res["constraints"].get("abstract_word_limit"), 50)
+
+    def test_improved_auto_scaffold_renders_prose_tables_and_captions(self):
+        task_md = ("Write an English research article with sections Abstract, Introduction, Methods, "
+                   "Results, Discussion, Limitations, References. Use numeric citations [1]. "
+                   "Abstract must be 60 words or fewer. The manuscript should be 80-4000 words.\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, extra_files={"task.md": task_md})
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                         "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            draft = (tmp / "work" / "autodraft.md").read_text("utf8")
+            for needle in ("## Abstract", "## Introduction", "## Materials and Methods",
+                           "## Results", "## Discussion", "## Limitations",
+                           "Figure 1.", "Figure 2.", "Table 1.", "| --- |",
+                           "Previous work has examined", "[@R1]", "[E0"):
+                self.assertIn(needle, draft)
+            res = self.read_result(tmp)
+            self.assertEqual(res["status"], "partial")
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertLessEqual(res["checks"]["summary"]["counts_by_severity"]["medium"], 1)
+            self.assertEqual(res["checks"]["summary"]["traceability"]["ratio"], 1.0)
+            self.assertEqual(res["constraints"].get("abstract_word_limit"), 60)
+            self.assertTrue(any(c.get("label") == "Table 1" for c in res["captions"]))
+            abstract = res["abstract"]
+            self.assertNotIn("[E0", abstract)
+            self.assertLessEqual(pd_io.count_words(abstract), 60)
+            self.assertEqual(res["contract_fill"]["manuscript_md"]["source"], "notes")
+
+
+
+class TestV5TokensAndTolerance(Base):
+    def test_unresolved_notes_tokens_become_null_with_uncertainty(self):
+        case = {"case_id": "tok-1", "task": "Write Results.",
+                "output_contract": {"properties": {
+                    "manuscript_md": {"type": "string"}, "abstract": {"type": "string"},
+                    "custom_field": {"type": "string"}, "ai_tags": {"type": "array"}},
+                    "required": ["manuscript_md", "custom_field", "ai_tags"]},
+                "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        notes = {"contract_values": {"manuscript_md": "@manuscript", "abstract": "@abstract",
+                                     "custom_field": "@no_such_token",
+                                     "ai_tags": ["@missing_tag", "plain"]},
+                 "sections_required": ["results"]}
+        draft = ("# T\n\n## Abstract\nYield was 71.5% after 48 h [E001].\n\n"
+                 "## Results\nYield was 71.5% after 48 h [E001].\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, _, _, _ = self.build(tmp, draft, notes, case=case)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertIsNone(res["custom_field"])
+            self.assertIsNone(res["ai_tags"])
+            self.assertTrue(res["abstract"].startswith("Yield was 71.5%"))
+            self.assertEqual(res["contract_fill"]["custom_field"]["source"], "missing")
+            self.assertEqual(res["contract_fill"]["custom_field"]["unresolved_tokens"],
+                             ["@no_such_token"])
+            self.assertEqual(res["contract_fill"]["ai_tags"]["unresolved_tokens"], ["@missing_tag"])
+            joined = " ".join(res["uncertainty"])
+            self.assertIn("@no_such_token", joined)
+            self.assertIn("@missing_tag", joined)
+
+    def test_notes_init_omits_unmapped_fields(self):
+        case = {"case_id": "ni-1", "task": "Write Results.",
+                "output_contract": {"properties": {
+                    "manuscript_md": {"type": "string"}, "weird_slot": {"type": "string"}},
+                    "required": ["manuscript_md", "weird_slot"]},
+                "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        draft = "# T\n\n## Results\nYield was 71.5% after 48 h [E001].\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, case=case)
+            notes_path = tmp / "notes.json"
+            cp = run_cli("notes-init", inp / "case.json", "--out", notes_path)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            meta = json.loads(cp.stdout)
+            notes = json.loads(notes_path.read_text("utf8"))
+            self.assertEqual(notes["contract_values"], {"manuscript_md": "@manuscript"})
+            self.assertEqual(meta["unmapped_fields"], ["weird_slot"])
+            cards_path = tmp / "cards.json"
+            cards_path.write_text(json.dumps(pd_extract.build_cards(case, None)), encoding="utf8")
+            draft_path = tmp / "draft.md"
+            draft_path.write_text(draft, encoding="utf8")
+            cp2 = run_cli("build", "--case", inp / "case.json", "--cards", cards_path,
+                          "--draft", draft_path, "--notes", notes_path, "--out", tmp / "out")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            res = self.read_result(tmp)
+            self.assertIn("weird_slot", res)
+            self.assertIsNone(res["weird_slot"])
+            self.assertEqual(res["contract_fill"]["weird_slot"]["source"], "missing")
+            self.assertTrue(any("weird_slot" in u for u in res["uncertainty"]))
+
+    def test_malformed_notes_file_is_tolerated(self):
+        case = {"case_id": "notes-bad-1", "task": "Write Results.",
+                "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        draft = "# T\n\n## Results\nYield was 71.5% after 48 h [E001].\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, case=case)
+            cards_path = tmp / "cards.json"
+            cards_path.write_text(json.dumps(pd_extract.build_cards(case, None)), encoding="utf8")
+            draft_path = tmp / "draft.md"
+            draft_path.write_text(draft, encoding="utf8")
+            notes_path = tmp / "notes.json"
+            notes_path.write_text("[]", encoding="utf8")
+            cp = run_cli("build", "--case", inp / "case.json", "--cards", cards_path,
+                         "--draft", draft_path, "--notes", notes_path, "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["case_id"], "notes-bad-1")
+            self.assertIn(res["status"], ("complete", "partial"))
+            self.assertIn("71.5%", (tmp / "out" / "manuscript.md").read_text("utf8"))
+
+    def test_compile_tolerates_non_dict_cards_and_notes(self):
+        case = {"case_id": "tolerant-1", "task": "Write Results."}
+        out = pd_build.compile_draft(case, [], "# T\n\n## Results\nYield was 71.5% [E001].\n",
+                                     notes=["bad"])
+        self.assertEqual(out["result"]["case_id"], "tolerant-1")
+        self.assertEqual(out["result"]["status"], "partial")
+        self.assertTrue(out["manuscript_text"].startswith("# T"))
+
+    def test_extra_field_synonyms_auto_map(self):
+        case = {"case_id": "syn-1", "task": "Write Abstract and Results.",
+                "output_contract": {"properties": {
+                    "summary": {"type": "string"}, "text": {"type": "string"},
+                    "status": {"type": "string"}},
+                    "required": ["summary", "text"]},
+                "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        draft = ("# T\n\n## Abstract\nYield was 71.5% after 48 h [E001].\n\n"
+                 "## Results\nYield was 71.5% after 48 h [E001].\n")
+        self.assertEqual(pd_build.token_for_field("summary"), "@abstract")
+        self.assertEqual(pd_build.token_for_field("text"), "@manuscript")
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, _, _, _ = self.build(tmp, draft, None, case=case)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["contract_fill"]["summary"]["source"], "auto:abstract")
+            self.assertEqual(res["contract_fill"]["text"]["source"], "auto:manuscript")
+            self.assertTrue(res["summary"].startswith("Yield was 71.5%"))
+            self.assertTrue(res["text"].startswith("# T"))
 
 
 if __name__ == "__main__":

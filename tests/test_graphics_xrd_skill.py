@@ -959,5 +959,164 @@ class GraphicsXrdSkillTest(unittest.TestCase):
             self.assertTrue((c["out"] / name).is_file(), name)
 
 
+    # ---------- regression: neutral colours, sample-count changes, home restore ----------
+
+    def test_40_mpl_neutral_black_texts_and_sticks_clean(self):
+        def mutate(pkg):
+            def edit(root):
+                for eid in ("name-1", "name-2", "name-3", "legend-1", "legend-2",
+                            "legend-3", "card-1", "card-2", "card-3"):
+                    _style_prop(_text_el_of(root, eid), "fill", "#000000")
+                for eid in ("sticks-1", "sticks-2", "sticks-3"):
+                    for d in _el(root, eid).iter():
+                        if _tag(d) == "path":
+                            _style_prop(d, "stroke", "#000000")
+            _edit_svg(pkg / "figure.svg", edit)
+        c = self._mpl_case("single", "neutral_black", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(c["issues"], [])
+        self.assertEqual((c["out"] / "figure.svg").read_bytes(),
+                         (c["pkg"] / "figure.svg").read_bytes())
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+    def _two_sample_mutate(self, recolour):
+        def mutate(pkg):
+            dp = pkg / "data.json"
+            data = json.loads(dp.read_text(encoding="utf-8"))
+            data["samples"] = data["samples"][:2]
+            dp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8", newline="\n")
+
+            def edit(root):
+                drop = {"curve-a3", "sticks-3", "card-3", "name-3", "plabel-3-1",
+                        "plabel-3-2", "curve-b3", "leghandle-3", "legend-3"}
+                for parent in list(root.iter()):
+                    for ch in list(parent):
+                        if ch.get("id") in drop:
+                            parent.remove(ch)
+                if recolour:
+                    for d in _el(root, "sticks-1").iter():
+                        if _tag(d) == "path":
+                            _style_prop(d, "stroke", "#d62728")
+            _edit_svg(pkg / "figure.svg", edit)
+        return mutate
+
+    def test_41_mpl_two_sample_sticks_recoloured_to_other_sample(self):
+        c = self._mpl_case("single", "two_sample_sticks_bad", self._two_sample_mutate(True))
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual([i["element"] for i in c["issues"]], ["sticks-1"])
+        out = c["out"] / "figure.svg"
+        self.assertEqual(set(_styled(out, "sticks-1", "stroke")), {"#1f77b4"})
+        self.assertEqual(_curve_ds(out), _curve_ds(c["pkg"] / "figure.svg"))
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+    def test_42_mpl_two_sample_variant_clean_unchanged(self):
+        c = self._mpl_case("single", "two_sample_clean", self._two_sample_mutate(False))
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(c["issues"], [])
+        self.assertEqual((c["out"] / "figure.svg").read_bytes(),
+                         (c["pkg"] / "figure.svg").read_bytes())
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+    def test_43_mpl_card_crossing_sticks_band_restored(self):
+        def mutate(pkg):
+            def edit(root):
+                t = _text_el_of(root, "card-1")
+                t.set("y", str(float(t.get("y")) + 14.0))
+                t.set("x", str(float(t.get("x")) + 6.0))
+            _edit_svg(pkg / "figure.svg", edit)
+        c = self._mpl_case("double", "card_cross_band", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual([i["element"] for i in c["issues"]], ["card-1"])
+        clean = self._mpl_case("double", "clean")["out"] / "figure.svg"
+        got = _text_info(c["out"] / "figure.svg", "card-1")
+        ref = _text_info(clean, "card-1")
+        self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.3)
+        self.assertAlmostEqual(float(got["y"]), float(ref["y"]), delta=0.3)
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+    def test_44_mpl_legend_onto_curve_restored_to_handle_home(self):
+        def mutate(pkg):
+            def edit(root):
+                t = _text_el_of(root, "legend-2")
+                t.set("x", "118")
+                t.set("y", "160")
+            _edit_svg(pkg / "figure.svg", edit)
+        c = self._mpl_case("single", "legend_curve_home", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual([i["element"] for i in c["issues"]], ["legend-2"])
+        self.assertIn("图例", c["issues"][0]["fix"])
+        clean = self._mpl_case("single", "clean")["out"] / "figure.svg"
+        got = _text_info(c["out"] / "figure.svg", "legend-2")
+        ref = _text_info(clean, "legend-2")
+        self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.6)
+        self.assertAlmostEqual(float(got["y"]), float(ref["y"]), delta=0.6)
+        self.assertEqual(_curve_ds(c["out"] / "figure.svg"),
+                         _curve_ds(c["pkg"] / "figure.svg"))
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+    def test_45_mpl_legend_on_legend_culprit_restored(self):
+        def mutate(pkg):
+            def edit(root):
+                t1 = _text_el_of(root, "legend-1")
+                t2 = _text_el_of(root, "legend-2")
+                t1.set("x", t2.get("x"))
+                t1.set("y", t2.get("y"))
+            _edit_svg(pkg / "figure.svg", edit)
+        c = self._mpl_case("single", "legend_on_legend_home", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual([i["element"] for i in c["issues"]], ["legend-1"])
+        clean = self._mpl_case("single", "clean")["out"] / "figure.svg"
+        got = _text_info(c["out"] / "figure.svg", "legend-1")
+        ref = _text_info(clean, "legend-1")
+        self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.6)
+        self.assertAlmostEqual(float(got["y"]), float(ref["y"]), delta=0.6)
+        ref2 = _text_info(clean, "legend-2")
+        got2 = _text_info(c["out"] / "figure.svg", "legend-2")
+        self.assertAlmostEqual(float(got2["y"]), float(ref2["y"]), delta=0.3)
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+    def test_46_demo_row_stacked_card_moves_restored(self):
+        clean_svg = self.refs["double4"]
+
+        def run_case(tag, move):
+            pkg = self.tmp / f"demo_{tag}_pkg"
+            out = self.tmp / f"demo_{tag}_out"
+            demo_pack.build_package(pkg, "double4", [])
+            _edit_svg(pkg / "figure.svg", move)
+            rc, summ, issues, err = _run_fix(pkg, out)
+            self.assertEqual(rc, 0, err[-400:])
+            return issues, out / "figure.svg"
+
+        def up(root):
+            t = _text_el_of(root, "card-2")
+            t.set("y", str(float(t.get("y")) - 55.0))
+
+        issues, out = run_case("card2up", up)
+        self.assertEqual([i["element"] for i in issues], ["card-2"])
+        ref = _text_info(clean_svg, "card-2")
+        got = _text_info(out, "card-2")
+        self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.3)
+        self.assertAlmostEqual(float(got["y"]), float(ref["y"]), delta=0.3)
+
+        def onto(root):
+            a = _text_el_of(root, "card-3")
+            b = _text_el_of(root, "card-1")
+            b.set("x", a.get("x"))
+            b.set("y", a.get("y"))
+
+        issues, out = run_case("card1on3", onto)
+        self.assertEqual([i["element"] for i in issues], ["card-1"])
+        ref = _text_info(clean_svg, "card-1")
+        got = _text_info(out, "card-1")
+        self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.3)
+        self.assertAlmostEqual(float(got["y"]), float(ref["y"]), delta=0.3)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

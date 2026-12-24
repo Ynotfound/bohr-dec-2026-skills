@@ -23,7 +23,7 @@ import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 TARGET_DPI = 300
 FONT_MIN_PT = 6.0
 FONT_MAX_PT = 8.0
@@ -150,7 +150,7 @@ def colors_close(a, b):
 
 
 def is_neutral_color(value):
-    """True for black / dark grey text colours used by some neutral label styles."""
+    """True for achromatic label colours (black / grey / white) of neutral label styles."""
     c = clean_color(value)
     if c is None or c == "none":
         return True
@@ -158,7 +158,7 @@ def is_neutral_color(value):
         r, g, b = int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
     except ValueError:
         return False
-    return max(r, g, b) - min(r, g, b) <= 16 and max(r, g, b) <= 96
+    return max(r, g, b) - min(r, g, b) <= 16
 
 
 # --------------------------------------------------------------------------
@@ -1566,8 +1566,25 @@ class Fixer:
                 if n_match < need:
                     top, best_n = modal_colours()
                     if best_n == len(items):
-                        if len(items) == 1 and text_coloured:
-                            it = items[0]
+                        cur = top[0]
+                        if is_neutral_color(cur):
+                            # uniform achromatic sticks (black/grey template style)
+                            continue
+                        if len(items) == 1:
+                            if text_coloured:
+                                it = items[0]
+                                self._apply_colour(it["eid"], it["mode"], it["canon"])
+                                self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
+                                          f"将颜色统一为 {it['canon']}")
+                                self.bump(it["eid"])
+                            continue
+                        if not any(colors_close(cur, it["canon"]) for it in items):
+                            # one uniform colour unrelated to any sample colour: template convention
+                            continue
+                        # uniform colour equal to one sample's colour: repair the other samples
+                        for it, ok in zip(items, matches):
+                            if ok:
+                                continue
                             self._apply_colour(it["eid"], it["mode"], it["canon"])
                             self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
                                       f"将颜色统一为 {it['canon']}")
@@ -1598,7 +1615,7 @@ class Fixer:
                 continue
             top, best_n = modal_colours()
             if best_n == len(items):
-                if kind in ("legend", "card") and is_neutral_color(top[0]):
+                if kind in ("name", "legend", "card") and is_neutral_color(top[0]):
                     # all labels of this family use one neutral (e.g. black) style
                     continue
                 if kind in ("curve", "leghandle", "name", "legend", "card"):
@@ -2456,56 +2473,145 @@ def check_card_home(fx):
         if sb is None:
             continue
         bb = text_bbox(fx.doc, el)
-        dy = max(0.0, bb["y0"] - sb[3], sb[1] - bb["y1"])
-        info[i] = {"eid": eid, "el": el, "ax": bb["anchor_pt"][0], "ay": bb["anchor_pt"][1],
-                   "fs": bb["fs"], "sb": sb, "dy": dy}
+        above = (bb["y1"] - sb[1]) <= (sb[3] - bb["y0"])
+        info[i] = {"eid": eid, "el": el, "i": i, "ax": bb["anchor_pt"][0],
+                   "ay": bb["anchor_pt"][1], "fs": bb["fs"], "sb": sb,
+                   "y0": bb["y0"], "y1": bb["y1"], "above": above, "dy": 0.0}
     if len(info) < 2:
         return
     vals = list(info.values())
-    xs = [d["ax"] for d in vals]
-    med_x = median(xs) or 0.0
+    med_x = median([d["ax"] for d in vals]) or 0.0
     fs_med = median([d["fs"] or 7.0 for d in vals]) or 7.0
     aligned = [d for d in vals if abs(d["ax"] - med_x) <= max(2.0, 0.6 * (d["fs"] or 7.0))]
-    safe = set()
-    if len(aligned) >= 2:
-        ordered = sorted(aligned, key=lambda d: d["dy"])
-        gaps = [ordered[k + 1]["dy"] - ordered[k]["dy"] for k in range(len(ordered) - 1)]
-        clean_gap = 3.0 * fs_med
-        if all(0.0 <= g <= clean_gap for g in gaps):
-            # cards stacked regularly in one column (e.g. labels above a shared stick band)
-            return
-        small = [g for g in gaps if 0.0 <= g <= clean_gap]
-        if small:
-            g_med = median(small) or 0.0
-            max_ok = ordered[0]["dy"] + (len(ordered) - 1) * max(g_med, 1.0) + 2.0 * fs_med
-            for d in ordered:
-                if d["dy"] <= max(max_ok, 2.5 * fs_med):
-                    safe.add(id(d))
-    refs = [d for d in vals if d["dy"] <= 1.5 * d["fs"]]
-    if not refs:
-        return
-    ref = min(refs, key=lambda d: d["dy"])
-    u_ref = (ref["ax"] - ax0) / (ax1 - ax0)
-    below = ref["ay"] >= 0.5 * (ref["sb"][1] + ref["sb"][3])
-    off_y = ref["ay"] - (ref["sb"][3] if below else ref["sb"][1])
-    for i in sorted(info):
-        d = info[i]
-        if id(d) in safe:
-            continue
-        if d["dy"] <= max(2.5 * d["fs"], ref["dy"] + 2.0 * d["fs"]):
-            continue
-        exp_x = ax0 + u_ref * (ax1 - ax0)
-        exp_y = (d["sb"][3] if below else d["sb"][1]) + off_y
+    base_set = aligned if len(aligned) >= 2 else vals
+    # side of the sticks band on which the template places its cards
+    cons_above = sum(1 for d in base_set if d["above"]) * 2 >= len(base_set)
+    for d in vals:
+        # signed gap between the card and the band on the consensus side;
+        # negative when the card overlaps or crossed the band
+        if cons_above:
+            d["dy"] = d["sb"][1] - d["y1"]
+        else:
+            d["dy"] = d["y0"] - d["sb"][3]
+        d["gap"] = max(0.0, d["y0"] - d["sb"][3], d["sb"][1] - d["y1"])
+    safe, handled = set(), set()
+
+    def home_shift(d, exp_x, exp_y):
         dx, dy = exp_x - d["ax"], exp_y - d["ay"]
         if abs(dx) < 1.0 and abs(dy) < 1.0:
-            continue
-        anchor = text_bbox(fx.doc, d["el"])["anchor_pt"]
+            return False
         shift_text_abs(fx.doc, d["el"], dx, dy)
         fx.doc.invalidate()
         fx.flag(d["eid"], "卡片名称位置偏离所属卡片竖线（疑似被移位）",
                 "移回所属卡片竖线旁的规范位置")
         fx.bump(d["eid"])
+        handled.add(id(d))
+        d["ax"], d["ay"] = exp_x, exp_y
+        return True
 
+    def y_for_dy(d, dy_home):
+        fs = d["fs"] or 7.0
+        if cons_above:
+            return d["sb"][1] - dy_home - 0.22 * fs
+        return d["sb"][3] + dy_home + 0.76 * fs
+
+    def build_model(cards):
+        pts = sorted(((d["i"], d["dy"]) for d in cards), key=lambda p: p[0])
+        if len(pts) < 3:
+            # two points always fit a line, so drift cannot be told from layout
+            return None
+        slopes = []
+        for a in range(len(pts)):
+            for b in range(a + 1, len(pts)):
+                dk = pts[b][0] - pts[a][0]
+                dv = pts[b][1] - pts[a][1]
+                if dk > 0 and abs(dv) >= 0.25 * fs_med:
+                    slopes.append(dv / float(dk))
+        if len(slopes) < 3:
+            return None
+        step = median(slopes)
+        if not step or abs(step) <= 0.1 * fs_med:
+            return None
+        base = median([dy - step * i for i, dy in pts])
+        res = {d["i"]: d["dy"] - (base + step * d["i"]) for d in cards}
+        tol = max(1.5, 0.35 * abs(step))
+        good = sum(1 for v in res.values() if abs(v) <= tol)
+        return (step, base, res, tol) if good >= len(pts) - 1 else None
+
+    model = build_model(aligned) if len(aligned) >= 2 else None
+    if model is None and len(aligned) >= 2:
+        ordered = sorted(aligned, key=lambda d: d["gap"])
+        gaps = [ordered[k + 1]["gap"] - ordered[k]["gap"] for k in range(len(ordered) - 1)]
+        clean_gap = 3.0 * fs_med
+        regular = bool(gaps) and (
+            all(0.0 <= g <= clean_gap for g in gaps)
+            or (len(gaps) >= 2 and all(g > 0.0 for g in gaps)
+                and max(gaps) <= 1.6 * min(gaps) + 0.5))
+        anchors = []
+        if regular:
+            anchors = list(aligned)
+        else:
+            small = [g for g in gaps if 0.0 <= g <= clean_gap]
+            if small:
+                g_med = median(small) or 0.0
+                max_ok = ordered[0]["gap"] + (len(ordered) - 1) * max(g_med, 1.0) + 2.0 * fs_med
+                anchors = [d for d in ordered if d["gap"] <= max(max_ok, 2.5 * fs_med)]
+        est = build_model(anchors)
+        if est is not None:
+            for d in anchors:
+                safe.add(id(d))
+            model = (est[0], est[1], est[2], est[3], True)
+        elif regular:
+            # evenly stacked cards with no usable linear fit: intended layout
+            return
+    if model is not None:
+        step, base, res, tol = model[0], model[1], model[2], model[3]
+        only_safe = len(model) > 4
+        idxs = [d["i"] for d in aligned if not only_safe or id(d) in safe]
+        imin, imax = min(idxs), max(idxs)
+        for d in aligned:
+            if only_safe and id(d) in safe:
+                continue
+            r = res.get(d["i"])
+            if r is None:
+                continue
+            if abs(r) <= tol:
+                safe.add(id(d))
+                continue
+            dy_home = base + step * d["i"]
+            if dy_home < -0.5 * fs_med:
+                continue
+            home_shift(d, med_x, y_for_dy(d, dy_home))
+        for d in vals:
+            if id(d) in safe or id(d) in handled or not (imin - 1 <= d["i"] <= imax + 1):
+                continue
+            dy_home = base + step * d["i"]
+            if dy_home < -0.5 * fs_med:
+                continue
+            fs = d["fs"] or 7.0
+            off_y = abs(d["dy"] - dy_home) > max(2.0 * tol, 0.5 * fs, 0.5 * abs(step))
+            off_x = abs(d["ax"] - med_x) > max(2.0, 0.6 * fs)
+            if not off_y and not off_x:
+                safe.add(id(d))
+                continue
+            home_shift(d, med_x, y_for_dy(d, dy_home) if off_y else d["ay"])
+        return
+    refs = [d for d in vals if d["gap"] <= 1.5 * d["fs"]]
+    if not refs:
+        return
+    ref = min(refs, key=lambda d: d["gap"])
+    u_ref = (ref["ax"] - ax0) / (ax1 - ax0)
+    below = not cons_above
+    off_y = ref["ay"] - (ref["sb"][3] if below else ref["sb"][1])
+    for i in sorted(info):
+        d = info[i]
+        if id(d) in safe or id(d) in handled:
+            continue
+        if d["gap"] <= max(2.5 * d["fs"], ref["gap"] + 2.0 * d["fs"]):
+            continue
+        exp_x = ax0 + u_ref * (ax1 - ax0)
+        exp_y = (d["sb"][3] if below else d["sb"][1]) + off_y
+        home_shift(d, exp_x, exp_y)
 
 
 # --------------------------------------------------------------------------
@@ -2586,6 +2692,10 @@ def _home_penalty(fx, ent):
             dy = max(0.0, ent["box"][1] - sb[3], sb[1] - ent["box"][3])
             return max(0.0, dy / fs - 2.0)
         if kind == "legend":
+            home = _home_anchor(fx, ent)
+            if home is not None:
+                ax, ay = ent["bb"]["anchor_pt"]
+                return math.hypot(ax - home[0], ay - home[1]) / fs
             sb = _sticks_bbox(fx, f"leghandle-{info['sample']}")
             if sb is None:
                 return 0.0
@@ -2603,6 +2713,48 @@ def _culprit_score(fx, ent):
             "xtick": 1, "xlabel": 1, "ylabel": 1, "panel": 1}.get(ent["kind"], 2)
     return (base + 4 * fx.violations.get(ent["eid"], 0) + 3 * _home_penalty(fx, ent)
             + 0.001 * fx.doc_order.get(ent["eid"], 0))
+
+
+def _legend_offsets(fx):
+    """Anchor offsets of each legend text relative to its own legend handle bbox."""
+    offs = {}
+    for eid in fx.order:
+        kind, info = role_of(eid)
+        if kind != "legend":
+            continue
+        el = fx.doc.find_text_el(eid)
+        if el is None:
+            continue
+        hb = _sticks_bbox(fx, f"leghandle-{info['sample']}")
+        if hb is None:
+            continue
+        bb = text_bbox(fx.doc, el)
+        ax, ay = bb["anchor_pt"]
+        offs[eid] = (info["sample"], ax - hb[2], ay - 0.5 * (hb[1] + hb[3]), hb,
+                     bb["fs"] or 7.0)
+    return offs
+
+
+def _home_anchor(fx, ent):
+    """Consensus home anchor for a legend text that drifted away from its handle."""
+    kind = role_of(ent["eid"])[0]
+    if kind != "legend":
+        return None
+    offs = getattr(fx, "_legend_offs", None)
+    if offs is None:
+        offs = _legend_offsets(fx)
+        fx._legend_offs = offs
+    if len(offs) < 2 or ent["eid"] not in offs:
+        return None
+    me = offs[ent["eid"]]
+    others = [v for k, v in offs.items() if k != ent["eid"]]
+    mdx = median([v[1] for v in others]) or 0.0
+    mdy = median([v[2] for v in others]) or 0.0
+    fs = me[4]
+    if abs(me[1] - mdx) <= max(2.0, 0.9 * fs) and abs(me[2] - mdy) <= max(2.0, 0.9 * fs):
+        return None
+    hb = me[3]
+    return (hb[2] + mdx, 0.5 * (hb[1] + hb[3]) + mdy)
 
 
 def geometry_pass(fx):
@@ -2653,6 +2805,23 @@ def geometry_pass(fx):
                 return False
         return True
 
+    def try_home(ent):
+        h = _home_anchor(fx, ent)
+        if h is None:
+            return False
+        bb = ent["bb"]
+        dx = h[0] - bb["anchor_pt"][0]
+        dy = h[1] - bb["anchor_pt"][1]
+        if abs(dx) < 0.5 and abs(dy) < 0.5:
+            return False
+        nb = (ent["box"][0] + dx, ent["box"][1] + dy,
+              ent["box"][2] + dx, ent["box"][3] + dy)
+        if not box_ok(nb, ent["eid"]):
+            return False
+        shift_ent(ent, dx, dy)
+        fx._legend_offs = None
+        return True
+
     def try_shift(ent):
         fs = ent["bb"]["fs"]
         step = max(0.5, 0.35 * fs)
@@ -2674,9 +2843,11 @@ def geometry_pass(fx):
         for ent in ents:
             core = _core(ent["box"])
             if any(pi.hits(core) for pi in obs):
-                moved = try_shift(ent)
+                back = try_home(ent)
+                moved = back or try_shift(ent)
                 fx.flag(ent["eid"], "文字与曲线或线条重叠（压线）",
-                        "微移到最近的无重叠位置" if moved else "调整位置以消除压线")
+                        "移回所属图例旁的规范位置" if back else
+                        ("微移到最近的无重叠位置" if moved else "调整位置以消除压线"))
                 fx.bump(ent["eid"])
                 changed = True
         for a_idx in range(len(ents)):
@@ -2685,9 +2856,11 @@ def geometry_pass(fx):
                 if not boxes_overlap(a["box"], b["box"], 0.28):
                     continue
                 cul, oth = (a, b) if _culprit_score(fx, a) >= _culprit_score(fx, b) else (b, a)
-                moved = try_shift(cul)
+                back = try_home(cul)
+                moved = back or try_shift(cul)
                 fx.flag(cul["eid"], f"文字与 {oth['eid']} 重叠（压字）",
-                        "微移到最近的无重叠位置" if moved else "调整位置以消除重叠")
+                        "移回所属图例旁的规范位置" if back else
+                        ("微移到最近的无重叠位置" if moved else "调整位置以消除重叠"))
                 fx.bump(cul["eid"])
                 changed = True
         if not changed:

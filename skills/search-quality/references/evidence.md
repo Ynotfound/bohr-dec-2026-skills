@@ -11,7 +11,13 @@
 | 文本中行内的 `[p.4]` 或 `[page 4]` | 归一化时转成页码标记 |
 | 空行 | 分段；每段成为一个 block |
 
-候选可用以下任一结构提供正文，优先级从高到低：`passages`（`[{page, section, text}]`）、`sections`（`{章节名: 文本}`，名字里的数字作为页码）、`full_text` / `text` / `content`、`file`（相对输入目录的 `.txt`/`.md`/`.json` 等文本）、`abstract`。二进制文件不会被解析，只记录 `unsupported_binary_source` 并弃权。
+候选可用以下任一结构提供正文，优先级从高到低：`passages`（`[{page, section, text}]`）、`sections`（`{章节名: 文本}`，名字里的数字作为页码）、`full_text` / `fulltext` / `text` / `content` / `body` / `manuscript`、`file` / `pdf_path` 等（相对输入目录的 `.txt`/`.md`/`.json`/`.csv`/`.html`/`.xml` 文本，或 `.pdf`）、`abstract` / `abstractText`。JATS/HTML 标记（`<jats:p>`、`<h4>`、`<jats:title>` 等）在归一化时清洗为纯文本或 `## 标题` 行。Word 等其他二进制文件不解析，只记录 `unsupported_binary_source`，评价时弃权。
+
+**PDF 最佳努力抽取**：`sq_io.extract_pdf_text` 只用标准库：查找 `stream ... endstream`，对 FlateDecode 用 `zlib` 解压（解压失败但流内像文本操作符时保留原文），提取 `(...)` 与 `<...>` 字符串（含 UTF-16BE BOM），拼接后要求长度不少于 200 字符、字母不少于 80 且可打印比例不低于 0.9，否则视为失败。成功时候选得到 `full_text` 并记 `pdf_text_extracted:<文件名>`；失败记 `pdf_text_extraction_failed:<文件名>` 或 `skipped_unparseable_pdf:<文件名>`，候选保留原有 `abstract_only` / `metadata_only` 可得性并弃权。加密、扫描图像、CID 字体编码与图表数值不在能力范围内，不要据此声称已读全文。
+
+**目录扫描**：输入没有候选列表时按文件名排序扫描输入目录：`.txt`/`.md`/`.csv`/`.tsv`/`.html`/`.xml` 作为全文记录；`.json` 尝试抽取记录数组（Crossref `message.items`、EuropePMC `resultList.result`、通用 `records`/`results`/`data`/`candidates` 等），成功记 `json_records_loaded:<文件名>:<条数>`，无数则记 `skipped_non_record_json`；文件名含 `reference`/`query`/`queries`/`rubric`/`import`/`state`/`criteria`/`log`/`history`/`contract`/`manifest`/`timeline` 的 JSON 视为索引/状态文件跳过并记 `skipped_state_or_index_json:<文件名>`；`.pdf` 走上面的抽取；其他文件记 `skipped_non_text_file:<文件名>`；超过 400KB 记 `skipped_large_file:<文件名>`。`task.md`、`case.json`、`readme.md`、`resources.yaml`、`environment.yaml`、`manifest.json` 跳过。
+
+**来源响应归并与字段别名**：候选列表可在 `candidates`、`records`、`documents`、`papers`、`works` 等键下，或嵌套在来源响应对象中（深度不超过 4，跳过 rubric/查询/引用图/导入状态等非候选键，按内容去重后归并，记 `candidate_source:nested_record_scan`）。字段别名：标题 `title`/`name`（列表自动拼接）；年份 `year`/`pubYear`/`issued`/`published`/`published-print`/`published-online`/`date` 等（支持 `{date-parts: [[2021, 5]]}`）；期刊 `venue`/`journalTitle`/`container-title`/`journalInfo.journal` 等；作者 `author`（Crossref `{given, family}`）/`authorList`/`authorString`/`authors`；DOI `doi`/`DOI`/`doi_url`；链接 `url`/`links`/`fullTextUrlList.fullTextUrl`；标识 `pmid`/`pmcid`/`pmc`/`arxiv_id`/`openalex_id` 等存入候选 `identifiers`（`extra` 标量同步保留）；关键词 `keywords`/`keywordList`；摘要 `abstract`/`summary`/`abstractText`。记录内 `reference`/`references`/`referenceList` 解析为 `{ref_key, doi, title, year, venue, authors}`（最多 12 位作者），进入候选 `references` 与引用图。
 
 `availability` 若声明为 `full_text`，但正文仅有 Abstract 段落，会降级为 `abstract_only` 并写入 `full_text_declared_but_only_abstract_available`。
 
@@ -41,6 +47,7 @@
 2. 每个检查点分别扫描正向线索（`evidence`）与风险线索（`risk_evidence`），每类保留最先命中的 1 条（内部最多扫描 2 条）。同一句命中多个线路索时，优先记录 `high:` 严重风险线索。
 3. 有全文时，`reported` / `reported_with_concern` 至少带 1 条 `evidence`；`concern_only` 的 `evidence` 为空、`risk_evidence` 非空；`not_reported` 两者皆空；`insufficient_evidence` 两者皆空。
 4. 不跨块拼接引句，不引用摘要代替正文方法；无法定位的证据不写入。
+5. 输入检查点清单时，正向/风险线索改用该条目的 `cues` / `risk_cues`；`cue_source: derived` 的线索同样按句匹配，但属于词面派生，判定需人工确认。
 
 ## 4. `verify` 做哪些核对
 
@@ -51,6 +58,7 @@
 - 每个引句：`block_id` 存在；`quote` 是该块原文子串；`page`、`section` 与块一致；`char_start/char_end` 切片等于 `quote`；`quote_sha256` 一致；`evidence_index` 数量与各检查点证据数相等。
 - 每个文档：用 `sq_rules.aggregate_overall` 重算总体等级与计数，必须与存储值一致；非全文文档必须为 `insufficient_evidence` 且所有检查点为 `insufficient`；`reported` 类检查点必须带证据。
 - `search_summary.counts` 与候选列表实际计数一致；`contract_fill` 与顶层字段一致。
+- `ranking` 序号为 `1..n`、`doc_id` 顺序与 `candidates` 一致、`decision` 合法；`references` 为列表、`ref_id` 唯一、`source_doc_id` 与 `resolved_doc_id` 都来自输入、各候选 `reference_count` 之和等于引用索引条数；`query_log` 为含 `query_terms` 列表的对象；`tracking` 为对象。
 
 失败的典型原因：手工改写了 `quote` 但未更新定位；把摘要引句标成 `page 2`；删除了某条证据却未同步 `evidence_index`；改动了 `overall.grade` 未重算；契约字段被删除。`verify` 返回 `ok=false` 并给出具体 `issues`，据此修正后重跑。
 
@@ -58,10 +66,13 @@
 
 | 情况 | 脚本行为 | 结果中的位置 |
 | --- | --- | --- |
-| 文件缺失、非 UTF-8、JSON 语法错误 | 抛出带文件名的可读错误，CLI 退出码 2 | 标准输出 `error/message` |
+| 文件缺失、非 UTF-8、JSON 语法错误或其他未预期异常 | `run` 捕获后仍写出如实的空壳结果与校验报告，CLI 退出码 2、输出 `error/message`；`inspect`/`verify` 等直接报错退出 | `<outdir>/result.json`（`status: failed_input`、`self_check.ok=false`、`uncertainty` 含 `input_failed:`） |
 | 候选无标题且无摘要 | 排除，`missing_metadata` | `omissions`、`reason_codes` |
 | 无年份或超出年限 | 排除，`year_out_of_range` | `omissions` |
 | 重复 DOI/标题 | 保留信息更全者，其余 `duplicate_record` | `omissions`、`duplicate_of` |
 | 同 DOI 不同标题/年份 | 保留重复合并决定，另记冲突 | `conflicts` |
 | 全文不可得/受限 | 仍参与排序，但评价全部弃权 | `availability`、`uncertainty` |
-| 空候选集 | 不编造，状态 `empty_no_candidates` | `status_detail` |
+| 空候选集（含目录无可用文本） | 不编造，状态 `empty_no_candidates` | `status_detail`、`notes` |
+| PDF 抽取失败或过短 | 记 `pdf_text_extraction_failed` / `skipped_unparseable_pdf`，弃权 | `notes`、`availability` |
+| 输入含查询日志/迭代/导入状态/引用图 | 原样回显，`executed_iterations=1`，`import_state_applied=false` | `tracking`、`query_log`、`uncertainty` |
+| 输入检查点清单缺关键词 | 从条目文本派生线索并标 `derived` | 检查点 `cue_source`、`rationale`、`uncertainty` |

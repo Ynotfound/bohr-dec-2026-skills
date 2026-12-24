@@ -1,6 +1,7 @@
 '''search-quality command line: inspect, screen, evaluate, run, verify, baseline, demo, rubric.'''
 from __future__ import annotations
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -9,20 +10,24 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from sq_io import SCHEMA, read_json, write_json, normalize_case, compact_case
-from sq_rules import RUBRIC_VERSION, rubric_summary
+from sq_rules import RUBRIC_VERSION, THRESHOLDS, rubric_summary
 from sq_search import screen_case, naive_screen
 from sq_eval import evaluate_case, naive_evaluate_case, compare_methods
 from sq_verify import verify_result
 
 CONTRACT_PATTERNS = [
     ('case_id', ('case_id', 'caseid', 'case id')),
+    ('references', ('reference', 'citation_graph', 'citation graph', 'cited_by', 'cited-by', '参考文献', '引文网络')),
+    ('ranking', ('ranking', 'rank', 'ordering', '排序')),
+    ('tracking', ('iteration', 'round', 'import', 'workflow', 'tracking', 'history', 'provenance', 'incremental', 'state', 'transcript', '迭代', '导入', '追踪', '过程')),
+    ('query_log', ('query_log', 'queries', 'search_log', '检索式', '查询')),
     ('evidence_index', ('evidence', 'quote', 'anchor', 'citation', '证据', '引用')),
     ('evaluations', ('evaluat', 'apprais', 'quality', 'rubric', 'assessment', '评价', '质量')),
     ('omissions', ('omission', 'missing', 'gap', '遗漏', '缺失')),
     ('conflicts', ('conflict', 'duplicate', '冲突', '重复')),
     ('uncertainty', ('uncertain', 'limitation', '不确定', '局限')),
-    ('candidates', ('candidate', 'screening', 'screen', 'search_result', 'papers', 'literature', '候选', '筛选', '文献')),
-    ('search_summary', ('search', 'query', '检索')),
+    ('candidates', ('candidate', 'screening', 'screen', 'search_result', 'papers', 'literature', 'corpus', '候选', '筛选', '文献')),
+    ('search_summary', ('search', 'scope', 'criteria', '检索', '范围')),
     ('status_detail', ('status', '状态')),
 ]
 
@@ -57,9 +62,6 @@ def compute_status(case, screening, evalres):
             unc.append('missing_metadata_in_included_record:' + s['doc_id'] + ' (' + ','.join(s['missing_fields']) + ')')
     for c in screening.get('conflicts', []):
         unc.append('conflict:' + c.get('type', '') + ':' + ','.join(c.get('doc_ids', [])))
-    for o in screening.get('omissions', []):
-        if o.get('reason_code') == 'limited_availability' and o.get('doc_id') not in [p.split(':')[0] for p in partial]:
-            pass
     for n in screening.get('notes', []):
         unc.append('screening_note:' + n)
     for n in notes:
@@ -69,6 +71,18 @@ def compute_status(case, screening, evalres):
     nr = evalres.get('counts', {}).get('checkpoints_not_reported', 0)
     if nr:
         unc.append('not_reported_checkpoints=' + str(nr) + ': cue absence in full text is a reporting gap, not proof of non-performance')
+    wf = case.get('workflow_input') or {}
+    if wf:
+        unc.append('input_workflow_fields_echoed_not_executed:' + ','.join(sorted(wf.keys())))
+    else:
+        unc.append('no_query_iteration_reference_graph_or_import_state_supplied; single-pass deterministic screening and appraisal only')
+    ir = case.get('input_rubric') or []
+    if ir:
+        n_derived = sum(1 for it in ir if it.get('cue_source') != 'explicit')
+        msg = 'checkpoint_rubric_from_input:' + str(len(ir)) + ' items'
+        if n_derived:
+            msg += '; cue_terms_derived_from_item_text_for_' + str(n_derived) + '_items_need_manual_confirmation'
+        unc.append(msg)
     unc.append('deterministic_offline_lexical_method: no live database coverage, citation search or novelty claim')
     if partial:
         return {'status': 'partial', 'detail': 'completed deterministic screening and appraisal; limits: ' + '; '.join(partial),
@@ -78,27 +92,72 @@ def compute_status(case, screening, evalres):
 
 def build_result(case, screening, evalres):
     st = compute_status(case, screening, evalres)
-    search_summary = {k: v for k, v in screening.items() if k != 'screened'}
-    search_summary['screened_count'] = len(screening.get('screened', []))
+    screened = screening.get('screened', [])
+    search_summary = {k: v for k, v in screening.items()
+                      if k not in ('screened', 'references', 'reference_graph', 'tracking_input')}
+    search_summary['screened_count'] = len(screened)
+    ranking = [{'rank': s.get('rank'), 'doc_id': s.get('doc_id'), 'score': s.get('score'),
+                'decision': s.get('decision'), 'reason_codes': s.get('reason_codes', []),
+                'duplicate_of': s.get('duplicate_of')} for s in screened]
+    wf = case.get('workflow_input') or {}
+    q_echo = None
+    for k in ('queries', 'query_log', 'search_log', 'query_history', 'searches'):
+        v = wf.get(k)
+        if isinstance(v, (list, dict, str)) and v not in ('', [], {}):
+            q_echo = v
+            break
+    if q_echo is not None:
+        queries, q_src = q_echo, 'input_workflow'
+    elif case.get('query'):
+        queries, q_src = [case['query']], 'case_query'
+    else:
+        queries, q_src = [], 'none'
+    query_log = {
+        'research_query': case.get('query', ''),
+        'queries': queries, 'queries_source': q_src,
+        'query_terms': screening.get('query_terms', []),
+        'field_weights': screening.get('field_weights'),
+        'thresholds': screening.get('thresholds'),
+        'executed_iterations': 1,
+        'note': 'single deterministic offline pass over supplied records only; any input query or iteration log is echoed verbatim, never expanded or regenerated',
+    }
+    tracking = {
+        'input_workflow_present': sorted(wf.keys()),
+        'input_workflow_echo': wf,
+        'reference_graph': screening.get('reference_graph', {}),
+        'import_state_applied': False,
+        'note': 'no incremental import or state mutation is performed; organizer-local import states are echoed only to avoid fabricating progress',
+    }
     result = {
         'schema': SCHEMA, 'case_id': case['case_id'], 'query': case.get('query', ''),
         'status': st['status'], 'status_detail': st['detail'],
-        'candidates': screening.get('screened', []),
+        'candidates': screened,
+        'ranking': ranking,
         'evaluations': evalres.get('evaluations', []),
         'evidence_index': evalres.get('evidence_index', []),
+        'references': screening.get('references', []),
         'omissions': screening.get('omissions', []),
         'conflicts': screening.get('conflicts', []),
+        'query_log': query_log,
+        'tracking': tracking,
         'uncertainty': st['uncertainty'],
         'search_summary': search_summary,
         'eval_counts': evalres.get('counts', {}),
         'contract_fill': {},
         'run_meta': {
-            'skill': 'search-quality', 'schema': SCHEMA, 'rubric_version': RUBRIC_VERSION,
+            'skill': 'search-quality', 'schema': SCHEMA,
+            'rubric_version': evalres.get('rubric_version') or RUBRIC_VERSION,
+            'rubric_source': evalres.get('counts', {}).get('rubric_source', 'builtin'),
             'methods': {'screening': screening.get('method'), 'evaluation': evalres.get('method')},
             'deterministic': True, 'offline': True, 'stdlib_only': True,
-            'rubric_thresholds': screening.get('thresholds'),
+            'rubric_thresholds': THRESHOLDS,
+            'screening_thresholds': screening.get('thresholds'),
+            'reference_graph_stats': (screening.get('reference_graph') or {}).get('stats'),
         },
-        'change_log': [{'step': 1, 'action': 'deterministic screening, appraisal and verification from input case'}],
+        'change_log': [
+            {'step': 1, 'action': 'deterministic screening, appraisal and verification from input case'},
+            {'step': 2, 'action': 'ranking, query log, reference graph and input workflow echo attached without generating new claims'},
+        ],
     }
     return result
 
@@ -108,6 +167,8 @@ def fill_contract(result, case):
         'evaluations': result.get('evaluations'), 'evidence_index': result.get('evidence_index'),
         'omissions': result.get('omissions'), 'conflicts': result.get('conflicts'),
         'uncertainty': result.get('uncertainty'), 'search_summary': result.get('search_summary'),
+        'ranking': result.get('ranking'), 'references': result.get('references'),
+        'query_log': result.get('query_log'), 'tracking': result.get('tracking'),
         'status_detail': {'status': result.get('status'), 'detail': result.get('status_detail')},
     }
     fill = {}
@@ -140,10 +201,74 @@ def run_case(case_path, input_dir=None):
     evalres = evaluate_case(case)
     return obj, case, screening, evalres
 
+def _guess_case_id(case_path):
+    try:
+        raw = Path(case_path).read_text(encoding='utf8', errors='replace')[:200000]
+        m = re.search(r'"case_id"\s*:\s*"([^"]{1,120})"', raw)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return 'unknown-case'
+
+def build_failure_result(case_path, exc):
+    msg = (type(exc).__name__ + ': ' + str(exc))[:300]
+    return {
+        'schema': SCHEMA, 'case_id': _guess_case_id(case_path), 'query': '', 'status': 'failed_input',
+        'status_detail': 'input could not be loaded or processed: ' + msg,
+        'candidates': [], 'ranking': [], 'evaluations': [], 'evidence_index': [], 'references': [],
+        'omissions': [], 'conflicts': [],
+        'uncertainty': ['input_failed:' + msg,
+                        'no screening, appraisal, evidence or ranking was produced; nothing was fabricated',
+                        'deterministic_offline_lexical_method: no live database coverage, citation search or novelty claim'],
+        'query_log': {'research_query': '', 'queries': [], 'queries_source': 'none', 'query_terms': [],
+                      'executed_iterations': 0,
+                      'note': 'pipeline aborted before query processing; no search was run'},
+        'tracking': {'input_workflow_present': [], 'input_workflow_echo': {}, 'reference_graph': {},
+                     'import_state_applied': False,
+                     'note': 'pipeline aborted before workflow input could be read'},
+        'search_summary': {'counts': {'total': 0, 'include': 0, 'borderline_review': 0, 'exclude': 0},
+                           'screened_count': 0, 'error': 'see status_detail'},
+        'eval_counts': {'documents': 0, 'checkpoints_total': 0, 'checkpoints_reported': 0,
+                        'checkpoints_not_reported': 0, 'checkpoints_abstained': 0, 'evidence_items': 0,
+                        'abstained_documents': 0, 'overall_grades': {}, 'availability': {},
+                        'rubric_source': 'builtin'},
+        'contract_fill': {},
+        'run_meta': {'skill': 'search-quality', 'schema': SCHEMA, 'rubric_version': RUBRIC_VERSION,
+                     'rubric_source': 'builtin', 'deterministic': True, 'offline': True, 'stdlib_only': True,
+                     'methods': {'screening': None, 'evaluation': None},
+                     'rubric_thresholds': THRESHOLDS, 'screening_thresholds': None,
+                     'self_check': {'ok': False, 'skipped': 'pipeline failed before a result could be produced'}},
+        'change_log': [{'step': 1, 'action': 'input could not be processed; honest failed_input result written without fabricated content'}],
+    }
+
+def _failure_run(case_path, outdir, exc):
+    result = build_failure_result(case_path, exc)
+    out = Path(outdir)
+    rep = {'ok': False, 'issues_count': 1, 'issues': ['pipeline_failed_before_verification'],
+           'verified_checks': 0, 'verified_evidence': 0,
+           'checks': [{'name': 'pipeline_completed', 'ok': False, 'detail': result['status_detail']}],
+           'note': 'verification skipped because the input could not be processed; result.json is an honest empty scaffold'}
+    written = False
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        write_json(out / 'result.json', result)
+        write_json(out / 'verify.json', rep)
+        written = True
+    except Exception:
+        written = False
+    return {'ok': False, 'failed': True, 'error': type(exc).__name__, 'message': str(exc),
+            'status': result['status'], 'case_id': result['case_id'], 'outdir': str(out),
+            'result': str(out / 'result.json') if written else None, 'written': written,
+            'self_check': result['run_meta']['self_check'], 'verify_issues': rep['issues']}
+
 def cmd_run(case_path, outdir, input_dir=None):
-    obj, case, screening, evalres = run_case(case_path, input_dir)
-    result = build_result(case, screening, evalres)
-    fill_contract(result, case)
+    try:
+        obj, case, screening, evalres = run_case(case_path, input_dir)
+        result = build_result(case, screening, evalres)
+        fill_contract(result, case)
+    except Exception as e:
+        return _failure_run(case_path, outdir, e)
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
     write_json(out / 'screening.json', screening)
@@ -288,7 +413,9 @@ def main(argv=None):
             _require(rest, 3, 'run <case.json> <outdir>')
             res = cmd_run(rest[1], rest[2], input_dir)
             _emit(res)
-            return 0 if res.get('ok') else 1
+            if res.get('ok'):
+                return 0
+            return 2 if res.get('failed') else 1
         if cmd == 'verify':
             _require(rest, 3, 'verify <case.json> <result.json>')
             rep = cmd_verify(rest[1], rest[2], input_dir)
@@ -305,7 +432,7 @@ def main(argv=None):
             return 0
         print(json.dumps({'error': 'ValueError', 'message': 'unknown command: ' + str(cmd) + '; ' + USAGE}, ensure_ascii=False))
         return 2
-    except (ValueError, OSError, KeyError, TypeError) as e:
+    except Exception as e:
         print(json.dumps({'error': type(e).__name__, 'message': str(e)}, ensure_ascii=False))
         return 2
 

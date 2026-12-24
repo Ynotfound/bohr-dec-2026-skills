@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -442,6 +443,200 @@ class TestCliAndVerification(unittest.TestCase):
             rub = run_cli('rubric')
             self.assertEqual(rub.returncode, 0)
             self.assertEqual(json.loads(rub.stdout)['version'], 'sq-rubric/1.0')
+
+
+def _tiny_pdf(text):
+    stream = ('BT /F1 12 Tf 72 720 Td (' + text + ') Tj ET').encode('latin-1')
+    comp = zlib.compress(stream)
+    nl = bytes([10])
+    return (b'%PDF-1.4' + nl + b'1 0 obj' + nl + b'<< /Length ' + str(len(comp)).encode() +
+            b' /Filter /FlateDecode >>' + nl + b'stream' + nl + comp + nl + b'endstream' + nl +
+            b'endobj' + nl + b'%%EOF' + nl)
+
+
+class TestRobustInputFormats(unittest.TestCase):
+    def _nested_case_obj(self):
+        crossref = {'DOI': '10.1/a', 'title': ['Telemonitoring trial'], 'abstract': '<jats:p>We randomized 100 patients.</jats:p>',
+                    'author': [{'given': 'Ann', 'family': 'Lee'}], 'issued': {'date-parts': [[2021, 5]]},
+                    'container-title': ['J Test'], 'reference': [{'DOI': '10.1/b', 'article-title': 'Background', 'year': '2018'}]}
+        epmc = {'id': '29999999', 'pmcid': 'PMC1234567', 'title': 'Telemonitoring follow-up study',
+                'abstractText': '<h4>Methods</h4>We enrolled 80 patients with hypertension.', 'pubYear': '2022',
+                'journalTitle': 'BMJ Test', 'authorString': 'Wang X, Li Y.', 'doi': '10.1/epmc1',
+                'isOpenAccess': 'Y',
+                'fullTextUrlList': {'fullTextUrl': [{'url': 'https://example.invalid/x', 'availability': 'Open access'}]}}
+        return {'case_id': 'x1', 'question': 'telemonitoring',
+                'sources': {'crossref': {'message': {'items': [crossref, {'DOI': '10.1/b', 'title': ['Background cohort']}]}},
+                            'epmc': {'resultList': {'result': [epmc]}}}}
+
+    def test_crossref_europepmc_markup_and_nested_records(self):
+        case = sq_io.normalize_case(self._nested_case_obj())
+        self.assertEqual(len(case['candidates']), 3)
+        self.assertIn('candidate_source:nested_record_scan', case['notes'])
+        a, b, e = case['candidates']
+        self.assertEqual((a['doc_id'], a['title'], a['year'], a['venue']), ('10.1/a', 'Telemonitoring trial', 2021, 'J Test'))
+        self.assertEqual(a['authors'], ['Ann Lee'])
+        self.assertEqual(a['abstract'], 'We randomized 100 patients.')
+        self.assertEqual(a['availability'], 'abstract_only')
+        self.assertEqual((a['references'][0]['doi'], a['references'][0]['year']), ('10.1/b', 2018))
+        self.assertEqual((b['doc_id'], b['year'], b['availability']), ('10.1/b', None, 'metadata_only'))
+        self.assertEqual((e['doc_id'], e['year'], e['venue']), ('29999999', 2022, 'BMJ Test'))
+        self.assertEqual(e['authors'][0], 'Wang X')
+        self.assertEqual(e['urls'], ['https://example.invalid/x'])
+        self.assertIn('## Methods', e['abstract'])
+        self.assertIn('We enrolled 80 patients with hypertension.', e['abstract'])
+        self.assertEqual(e['availability'], 'abstract_only')
+        self.assertEqual(e['extra'].get('pmcid'), 'PMC1234567')
+        self.assertNotIn('identifier_url', a['missing_fields'])
+        self.assertNotIn('identifier_url', e['missing_fields'])
+        self.assertEqual(b['missing_fields'], ['abstract', 'year', 'venue', 'authors'])
+        flat = sq_io.normalize_case({'case_id': 't', 'works': [{'DOI': '10.1/z', 'title': ['Single top-level work']}]})
+        self.assertEqual(flat['candidates'][0]['doc_id'], '10.1/z')
+        self.assertEqual(sq_io._clean_markup('rate p<0.05 and q>0.3'), 'rate p<0.05 and q>0.3')
+
+    def test_pdf_extraction_and_directory_json_scan(self):
+        body = 'We randomized 240 adults with hypertension to telemonitoring versus usual care. ' * 4
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / 'paper.pdf').write_bytes(_tiny_pdf(body))
+            self.assertIn('We randomized 240 adults', sq_io.extract_pdf_text(t / 'paper.pdf') or '')
+            (t / 'garbage.pdf').write_bytes(b'%PDF-1.4 not really a pdf')
+            (t / 'crossref_works.json').write_text(json.dumps({'message': {'items': [
+                {'DOI': '10.1/a', 'title': ['Scan record'], 'issued': {'date-parts': [[2020]]}}]}}), encoding='utf8')
+            (t / 'reference_graph.json').write_text('{"edges": []}', encoding='utf8')
+            (t / 'import_state.json').write_text('{"batch": 2}', encoding='utf8')
+            notes = []
+            sq_io._scan_input_files(t, notes)
+            joined = ' '.join(notes)
+            self.assertIn('pdf_text_extracted:paper.pdf', joined)
+            self.assertIn('skipped_unparseable_pdf:garbage.pdf', joined)
+            self.assertIn('json_records_loaded:crossref_works.json:1', joined)
+            self.assertIn('skipped_state_or_index_json:reference_graph.json', joined)
+            self.assertIn('skipped_state_or_index_json:import_state.json', joined)
+            case = sq_io.normalize_case({'case_id': 'scan-pdf'}, tmp)
+            by = {c['doc_id']: c for c in case['candidates']}
+            self.assertIn('paper', by)
+            self.assertIn('10.1/a', by)
+            self.assertEqual(by['paper']['availability'], 'full_text')
+            self.assertEqual(by['10.1/a']['year'], 2020)
+            self.assertTrue(any('pdf_text_extracted:paper.pdf' in n for n in by['paper']['notes']))
+            self.assertEqual(by['paper']['blocks'][0]['block_id'], 'paper-b000')
+            self.assertNotIn('garbage', by)
+
+
+class TestInputRubricGraphAndFailure(unittest.TestCase):
+    def _full_text(self):
+        return NL.join([
+            '## Methods',
+            'We randomized 120 adults with hypertension to telemonitoring versus usual care.',
+            'Allocation concealment used a central web system and outcome assessors were blinded.',
+            'The primary outcome was systolic blood pressure at 12 months measured with a validated device.',
+            'Sample size was calculated assuming a 5 mmHg difference and 10% loss to follow-up.',
+        ])
+
+    def _wf_case_obj(self):
+        return {
+            'case_id': 'wf-1', 'research_question': 'telemonitoring hypertension blood pressure',
+            'queries': ['telemonitoring hypertension', 'home blood pressure telemonitoring'],
+            'import_state': {'batch': 2, 'last_imported': '2024-05-01'},
+            'rubric': [
+                {'id': 'Q1', 'question': 'Was allocation concealment adequate?', 'keywords': ['allocation concealment', 'central web']},
+                {'id': 'Q2', 'question': 'Were outcome assessors blinded?', 'keywords': ['blinded', 'outcome assessors']},
+                {'id': 'Q3', 'question': 'Was the sample size justified?', 'keywords': ['sample size', 'power calculation']},
+                {'id': 'Q4', 'question': 'Did the report describe the intervention content?'},
+            ],
+            'output_contract': ['case_id', 'ranked_literature', 'references', 'import_state', 'evidence_records', 'quality_appraisals'],
+            'candidates': [
+                {'id': 't1', 'title': 'Randomized controlled trial of telemonitoring for hypertension', 'year': 2021,
+                 'doi': '10.1/t1', 'venue': 'J Test', 'abstract': 'A randomized trial of telemonitoring in hypertension.',
+                 'full_text': self._full_text(),
+                 'reference': [{'DOI': '10.1/t2', 'title': 'Usual care comparison study', 'year': 2019},
+                               {'DOI': '10.9/ext', 'title': 'External background paper', 'year': 2010}]},
+                {'id': 't2', 'title': 'Usual care comparison study of hypertension', 'year': 2019, 'doi': '10.1/t2',
+                 'venue': 'J Test', 'abstract': 'Usual care cohort in hypertension telemonitoring.'},
+            ],
+        }
+
+    def test_input_rubric_flags_derived_cues(self):
+        case = sq_io.normalize_case(self._wf_case_obj())
+        rub = case['input_rubric']
+        self.assertEqual([r['id'] for r in rub], ['Q1', 'Q2', 'Q3', 'Q4'])
+        self.assertEqual([r['cue_source'] for r in rub], ['explicit', 'explicit', 'explicit', 'derived'])
+        self.assertTrue(rub[3]['cues'])
+        ev = sq_eval.evaluate_case(case)
+        self.assertEqual(ev['rubric_version'], 'input-rubric/1.0')
+        self.assertEqual(ev['counts']['rubric_source'], 'input')
+        by = {e['doc_id']: e for e in ev['evaluations']}
+        t1 = by['t1']
+        cps = {c['id']: c for c in t1['checkpoints']}
+        self.assertEqual((cps['Q1']['status'], cps['Q1']['grade'], cps['Q1']['dimension']), ('reported', 'low_concern', 'design'))
+        self.assertTrue(cps['Q1']['evidence'])
+        self.assertEqual(cps['Q1']['cue_source'], 'explicit')
+        self.assertEqual(cps['Q4']['status'], 'not_reported')
+        self.assertEqual(cps['Q4']['cue_source'], 'derived')
+        self.assertIn('derived', cps['Q4']['rationale'])
+        t2 = by['t2']
+        self.assertEqual(t2['overall']['grade'], 'insufficient_evidence')
+        self.assertTrue(all(c['status'] == 'insufficient_evidence' for c in t2['checkpoints']))
+
+    def test_reference_graph_workflow_echo_and_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cp = write_json(Path(tmp) / 'case.json', self._wf_case_obj())
+            out = str(Path(tmp) / 'out')
+            r = run_cli('run', cp, out, '--input-dir', tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            d = json.loads(r.stdout)
+            self.assertTrue(d['ok'], d['verify_issues'])
+            res = json.loads(Path(out, 'result.json').read_text(encoding='utf8'))
+            self.assertEqual(res['status'], 'partial')
+            self.assertEqual(len(res['references']), 2)
+            stats = res['tracking']['reference_graph']['stats']
+            self.assertEqual((stats['references_total'], stats['resolved_in_corpus'], stats['unresolved_external_or_missing'], stats['edges']), (2, 1, 1, 1))
+            edge = res['tracking']['reference_graph']['edges'][0]
+            self.assertEqual((edge['from'], edge['to'], edge['via']), ('t1', 't2', 'doi'))
+            self.assertEqual([x['rank'] for x in res['ranking']], [1, 2])
+            self.assertEqual([x['doc_id'] for x in res['ranking']], [c['doc_id'] for c in res['candidates']])
+            self.assertEqual(res['tracking']['input_workflow_present'], ['import_state', 'queries'])
+            self.assertEqual(res['tracking']['input_workflow_echo']['import_state']['batch'], 2)
+            self.assertEqual(res['query_log']['queries'], ['telemonitoring hypertension', 'home blood pressure telemonitoring'])
+            self.assertEqual(res['query_log']['queries_source'], 'input_workflow')
+            self.assertEqual(res['run_meta']['rubric_source'], 'input')
+            self.assertIn('not_reported_ratio_some_concerns', res['run_meta']['rubric_thresholds'])
+            self.assertEqual(res['run_meta']['screening_thresholds']['include'], 2.0)
+            self.assertEqual(res['contract_fill']['ranked_literature']['source'], 'ranking')
+            self.assertEqual(res['contract_fill']['references']['status'], 'mapped')
+            self.assertEqual(res['contract_fill']['import_state']['source'], 'tracking')
+            self.assertEqual(res['contract_fill']['evidence_records']['source'], 'evidence_index')
+            self.assertEqual(res['contract_fill']['quality_appraisals']['source'], 'evaluations')
+            self.assertTrue(any('checkpoint_rubric_from_input:4 items' in u for u in res['uncertainty']))
+            self.assertTrue(any('input_workflow_fields_echoed_not_executed' in u for u in res['uncertainty']))
+            v = run_cli('verify', cp, str(Path(out, 'result.json')))
+            self.assertEqual(v.returncode, 0, v.stdout)
+
+    def test_failed_input_writes_honest_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'bad.json'
+            bad.write_text('{"case_id": "broken-case", "candidates": [', encoding='utf8')
+            out = Path(tmp) / 'out'
+            r = run_cli('run', str(bad), str(out))
+            self.assertEqual(r.returncode, 2)
+            d = json.loads(r.stdout)
+            self.assertTrue(d['failed'])
+            self.assertEqual(d['error'], 'ValueError')
+            self.assertTrue((out / 'result.json').is_file())
+            self.assertTrue((out / 'verify.json').is_file())
+            res = json.loads((out / 'result.json').read_text(encoding='utf8'))
+            self.assertEqual((res['status'], res['case_id']), ('failed_input', 'broken-case'))
+            for k in ('candidates', 'ranking', 'evaluations', 'evidence_index', 'references', 'omissions', 'conflicts'):
+                self.assertEqual(res[k], [], k)
+            for k in ('query_log', 'tracking', 'search_summary', 'eval_counts', 'run_meta', 'contract_fill'):
+                self.assertIsInstance(res[k], dict, k)
+            self.assertFalse(res['run_meta']['self_check']['ok'])
+            self.assertTrue(any(u.startswith('input_failed:') for u in res['uncertainty']))
+            self.assertEqual(json.loads((out / 'verify.json').read_text(encoding='utf8'))['ok'], False)
+            missing = run_cli('run', str(Path(tmp) / 'absent.json'), str(Path(tmp) / 'out2'))
+            self.assertEqual(missing.returncode, 2)
+            res2 = json.loads((Path(tmp) / 'out2' / 'result.json').read_text(encoding='utf8'))
+            self.assertEqual((res2['status'], res2['case_id']), ('failed_input', 'unknown-case'))
 
 
 if __name__ == '__main__':

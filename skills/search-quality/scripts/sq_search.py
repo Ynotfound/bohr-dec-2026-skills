@@ -144,6 +144,58 @@ def _detect_conflicts(case):
                               'detail': 'identical title with different DOIs; kept separate, flagged for review'})
     return conflicts
 
+def _reference_graph(case):
+    cands = case.get('candidates', [])
+    doi_map = {}
+    title_map = {}
+    for c in cands:
+        d = _norm_doi(c.get('doi'))
+        if d and d not in doi_map:
+            doi_map[d] = c['doc_id']
+        t = _norm_title(c.get('title'))
+        if len(t) >= 8 and t not in title_map:
+            title_map[t] = c['doc_id']
+    ref_index = []
+    cites = {}
+    cited_by = {}
+    edges = []
+    counter = 0
+    unresolved = 0
+    self_refs = 0
+    for c in cands:
+        src = c['doc_id']
+        for ref in (c.get('references') or []):
+            counter += 1
+            rid = 'R%04d' % counter
+            rd = _norm_doi(ref.get('doi'))
+            rt = _norm_title(ref.get('title'))
+            target = doi_map.get(rd) if rd else None
+            via = 'doi' if target else None
+            if target is None and len(rt) >= 8 and rt in title_map:
+                target = title_map[rt]
+                via = 'title'
+            self_ref = bool(target == src)
+            if self_ref:
+                self_refs += 1
+            entry = {'ref_id': rid, 'source_doc_id': src, 'ref_key': ref.get('ref_key'),
+                     'doi': ref.get('doi', ''), 'title': ref.get('title', ''), 'year': ref.get('year'),
+                     'venue': ref.get('venue', ''), 'authors': list(ref.get('authors', [])),
+                     'resolved_doc_id': target, 'match_by': via, 'self_reference': self_ref}
+            ref_index.append(entry)
+            if target and not self_ref:
+                if target not in cites.setdefault(src, []):
+                    cites[src].append(target)
+                if src not in cited_by.setdefault(target, []):
+                    cited_by[target].append(src)
+                edges.append({'from': src, 'to': target, 'via': via, 'ref_id': rid})
+            elif not target:
+                unresolved += 1
+    stats = {'references_total': counter, 'resolved_in_corpus': counter - unresolved,
+             'unresolved_external_or_missing': unresolved, 'self_references': self_refs,
+             'edges': len(edges),
+             'note': 'only references present in the supplied records were linked; external references are not fetched or verified'}
+    return ref_index, {'cites': cites, 'cited_by': cited_by}, edges, stats
+
 def screen_case(case):
     query = case.get('query', '')
     q_terms = query_terms(query)
@@ -158,6 +210,7 @@ def screen_case(case):
     if not q_terms:
         notes.append('query_empty_or_no_terms; decisions fall back to borderline_review')
     cands = case.get('candidates', [])
+    ref_index, ref_maps, ref_edges, ref_stats = _reference_graph(case)
     prelim = []
     for c in cands:
         score, matched, _ = score_candidate(c, q_terms)
@@ -194,7 +247,7 @@ def screen_case(case):
             decision = 'exclude'
             codes.append('year_out_of_range')
             reasons.append('year ' + str(c.get('year')) + ' above max ' + str(ymax))
-        haystack = (str(c.get('title', '')) + ' ' + str(c.get('abstract', ''))).strip()
+        haystack = (str(c.get('title', '')) + ' ' + str(c.get('abstract', '')) + ' ' + ' '.join(str(k) for k in c.get('keywords', []))).strip()
         for e in excl:
             if _phrase_in_text(e, haystack):
                 decision = 'exclude'
@@ -228,6 +281,11 @@ def screen_case(case):
             'study_type_declared': c.get('study_type_declared', ''), 'missing_fields': list(c.get('missing_fields', [])),
             'score': p['score'], 'matched_terms': p['matched'], 'decision': decision,
             'reason_codes': codes, 'reason': '; '.join(reasons), 'duplicate_of': dup,
+            'urls': list(c.get('urls', [])), 'identifiers': dict(c.get('extra', {})),
+            'keywords': list(c.get('keywords', [])),
+            'reference_count': len(c.get('references') or []),
+            'references_resolved': list(ref_maps['cites'].get(did, [])),
+            'cited_by_in_corpus': list(ref_maps['cited_by'].get(did, [])),
             'source': {'kind': c.get('source_kind'), 'notes': c.get('notes', [])},
         })
     order = {'include': 0, 'borderline_review': 1, 'exclude': 2}
@@ -263,6 +321,9 @@ def screen_case(case):
         'ranking_basis': 'decision group, then weighted lexical score desc, year desc, doc_id asc; dedup by DOI or normalized title keeping fuller text',
         'counts': counts, 'screened': screened,
         'omissions': omissions, 'conflicts': _detect_conflicts(case), 'notes': notes,
+        'references': ref_index,
+        'reference_graph': {'stats': ref_stats, 'edges': ref_edges},
+        'tracking_input': case.get('workflow_input') or {},
     }
 
 def naive_screen(case):

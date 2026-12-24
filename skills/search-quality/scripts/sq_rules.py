@@ -364,7 +364,7 @@ def summarize_bias(cp_results):
     for cp in cp_results:
         if cp.get('status') == 'not_applicable':
             continue
-        dom = DOMAIN_OF.get(cp['id'], 'other')
+        dom = DOMAIN_OF.get(cp['id']) or cp.get('bias_domain') or 'other'
         d = grouped.setdefault(dom, {'levels': [], 'ids': []})
         d['levels'].append(cp.get('grade'))
         d['ids'].append(cp['id'])

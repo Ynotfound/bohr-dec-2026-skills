@@ -4,9 +4,11 @@ from sq_rules import (RUBRIC_VERSION, BY_ID, applicable_checkpoints, detect_doc_
                       aggregate_overall, summarize_bias, GRADE_LABELS, STATUS_LABELS)
 from sq_locate import find_evidence
 
+INPUT_RUBRIC_VERSION = 'input-rubric/1.0'
+
 def evaluate_checkpoint(cand, cp, availability):
     if availability != 'full_text':
-        return {
+        out = {
             'id': cp['id'], 'dimension': cp['dimension'], 'dimension_label': cp['dimension_label'],
             'question': cp['question'], 'status': 'insufficient_evidence',
             'status_label': STATUS_LABELS['insufficient_evidence'],
@@ -14,6 +16,11 @@ def evaluate_checkpoint(cand, cp, availability):
             'rationale': 'only ' + str(availability) + ' available; cannot verify reporting or method quality at full-text level; abstain instead of guessing',
             'evidence': [], 'risk_evidence': [],
         }
+        if cp.get('bias_domain'):
+            out['bias_domain'] = cp['bias_domain']
+        if cp.get('cue_source'):
+            out['cue_source'] = cp['cue_source']
+        return out
     pos = find_evidence(cand, cp['cues'], 'positive', limit=2)
     neg = find_evidence(cand, cp['risk_cues'], 'risk', limit=2)
     severe_neg = [e for e in neg if e.get('severe')]
@@ -38,18 +45,27 @@ def evaluate_checkpoint(cand, cp, availability):
         status = 'insufficient_evidence'
         grade = 'insufficient'
         rationale = 'only ' + str(availability) + ' available; cannot judge; abstain instead of guessing'
-    return {
+    out = {
         'id': cp['id'], 'dimension': cp['dimension'], 'dimension_label': cp['dimension_label'],
         'question': cp['question'], 'status': status, 'status_label': STATUS_LABELS[status],
         'grade': grade, 'grade_label': GRADE_LABELS[grade], 'rationale': rationale,
         'evidence': pos[:1] if status in ('reported', 'reported_with_concern') else [],
         'risk_evidence': neg[:1],
     }
+    if cp.get('bias_domain'):
+        out['bias_domain'] = cp['bias_domain']
+    if cp.get('cue_source'):
+        out['cue_source'] = cp['cue_source']
+        if cp['cue_source'] == 'derived':
+            out['rationale'] = out['rationale'] + ' [cue terms derived from input rubric item text; confirm against source]'
+    return out
 
-def evaluate_candidate(cand):
+def evaluate_candidate(cand, rubric_items=None):
     dtype, dtype_source = detect_doc_type(cand)
     availability = cand.get('availability', 'metadata_only')
-    results = [evaluate_checkpoint(cand, cp, availability) for cp in applicable_checkpoints(dtype)]
+    rubric_items = rubric_items or []
+    cps = rubric_items if rubric_items else applicable_checkpoints(dtype)
+    results = [evaluate_checkpoint(cand, cp, availability) for cp in cps]
     overall = aggregate_overall(results, availability)
     bias = summarize_bias(results)
     evidence = []
@@ -77,11 +93,16 @@ def evaluate_candidate(cand):
             uncertainty.append('input_note:' + n)
     if cand.get('missing_fields'):
         uncertainty.append('missing_metadata:' + ','.join(cand['missing_fields']))
+    if rubric_items:
+        uncertainty.append('checkpoint_rubric_from_input:' + str(len(rubric_items)) + ' items')
+        if any(cp.get('cue_source') == 'derived' for cp in rubric_items):
+            uncertainty.append('rubric_cue_terms_derived_from_item_text; reported/not_reported judgments need manual confirmation')
     return {
         'doc_id': cand['doc_id'], 'title': cand.get('title', ''), 'year': cand.get('year'),
         'study_type': dtype, 'study_type_source': dtype_source,
         'availability': availability, 'preprint': detect_preprint(cand),
-        'rubric_version': RUBRIC_VERSION,
+        'rubric_version': INPUT_RUBRIC_VERSION if rubric_items else RUBRIC_VERSION,
+        'rubric_source': 'input' if rubric_items else 'builtin',
         'missing_fields': list(cand.get('missing_fields', [])),
         'checkpoints': results, 'bias_domains': bias, 'overall': overall,
         'evidence': evidence, 'uncertainty': uncertainty,
@@ -104,7 +125,8 @@ def build_evidence_index(evals):
     return flat
 
 def evaluate_case(case):
-    evals = [evaluate_candidate(c) for c in case.get('candidates', [])]
+    rubric_items = case.get('input_rubric') or []
+    evals = [evaluate_candidate(c, rubric_items) for c in case.get('candidates', [])]
     grades = {}
     avail = {}
     abstained = 0
@@ -125,9 +147,11 @@ def evaluate_case(case):
         'abstained_documents': abstained,
         'overall_grades': grades,
         'availability': avail,
+        'rubric_source': 'input' if rubric_items else 'builtin',
     }
     return {
-        'method': 'rubric_cue_match_with_abstention_v1', 'rubric_version': RUBRIC_VERSION,
+        'method': 'rubric_cue_match_with_abstention_v1',
+        'rubric_version': INPUT_RUBRIC_VERSION if rubric_items else RUBRIC_VERSION,
         'evaluations': evals, 'evidence_index': build_evidence_index(evals), 'counts': counts,
     }
 

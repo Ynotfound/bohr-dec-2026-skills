@@ -5,7 +5,8 @@ from sq_rules import aggregate_overall, DOC_TYPES
 from sq_locate import verify_evidence
 
 REQUIRED_TOP = ['case_id', 'status', 'query', 'candidates', 'evaluations', 'evidence_index',
-                'omissions', 'conflicts', 'uncertainty', 'run_meta', 'contract_fill', 'search_summary']
+                'omissions', 'conflicts', 'uncertainty', 'run_meta', 'contract_fill', 'search_summary',
+                'ranking', 'query_log', 'references', 'tracking']
 VALID_STATUS = ('complete', 'partial', 'empty_no_candidates', 'failed_input')
 VALID_DECISIONS = ('include', 'borderline_review', 'exclude')
 VALID_OVERALL = ('low', 'some_concerns', 'high', 'insufficient_evidence')
@@ -129,6 +130,43 @@ def verify_result(case, result):
     add('counts_consistent', not count_bad, ', '.join(count_bad))
     om_unknown = sorted(set(str(o.get('doc_id')) for o in (result.get('omissions') or []) if o.get('doc_id') not in docs))
     add('omission_ids_from_input', not om_unknown, ', '.join(om_unknown))
+    ranking = result.get('ranking')
+    rk_bad = []
+    if not isinstance(ranking, list):
+        rk_bad.append('not_a_list')
+    else:
+        if [r.get('rank') for r in ranking] != list(range(1, len(screened) + 1)):
+            rk_bad.append('rank_sequence')
+        if [r.get('doc_id') for r in ranking] != screened_ids:
+            rk_bad.append('doc_order_vs_candidates')
+        if any(r.get('decision') not in VALID_DECISIONS for r in ranking):
+            rk_bad.append('decision')
+    add('ranking_consistent', not rk_bad, ', '.join(rk_bad))
+    refs = result.get('references')
+    ref_bad = []
+    if not isinstance(refs, list):
+        ref_bad.append('references_not_a_list')
+        refs = []
+    seen_ref = set()
+    for r in refs:
+        if not isinstance(r, dict):
+            ref_bad.append('reference_entry_not_object')
+            continue
+        rid = r.get('ref_id')
+        if rid in seen_ref:
+            ref_bad.append('duplicate_ref_id:' + str(rid))
+        seen_ref.add(rid)
+        if r.get('source_doc_id') not in docs:
+            ref_bad.append('unknown_source:' + str(rid))
+        tgt = r.get('resolved_doc_id')
+        if tgt is not None and tgt not in docs:
+            ref_bad.append('unknown_target:' + str(rid))
+    if sum(int(s.get('reference_count', 0) or 0) for s in screened) != len(refs):
+        ref_bad.append('reference_count_sum')
+    add('references_index_valid', not ref_bad, '; '.join(ref_bad[:6]))
+    ql = result.get('query_log')
+    add('query_log_present', isinstance(ql, dict) and isinstance(ql.get('query_terms'), list), '')
+    add('tracking_present', isinstance(result.get('tracking'), dict), '')
     cf = result.get('contract_fill')
     cf_bad = []
     if isinstance(cf, dict):

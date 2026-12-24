@@ -6,6 +6,7 @@ Run from the repository root:
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -861,6 +862,89 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertTrue(json.loads(pv.stdout)['ok'])
         self.assertTrue((base / 'README.md').is_file())
         self.assertIn('自造样例，不代表官方评分', (base / 'README.md').read_text(encoding='utf-8'))
+
+    def test_run_explicit_multi_case_directory(self):
+        root = self.tmp / 'env2'
+        c1 = root / 'cases' / 'C01'
+        c2 = root / 'cases' / 'C02'
+        c1.mkdir(parents=True)
+        c2.mkdir(parents=True)
+        dump(c1 / 'input.json', self._mini('run-multi-1', ['多肽（polypeptide）'], [
+            self._src('S1', '多肽（polypeptide）是指由多个氨基酸缩合而成的链。')]))
+        dump(c2 / 'input.json', self._mini('run-multi-2', ['多硫化物（polysulfide）'], [
+            self._src('S1', '多硫化物（polysulfide）是指含多个硫原子的阴离子。')]))
+        out = self.tmp / 'run-multi-out'
+        p = run_cli('run', '--case', root, '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['case_id'], 'run-multi-1')
+        self.assertEqual([(x['label'], x['case_id'], x['out_subdir'], x['ok']) for x in payload['extra_cases']],
+                         [('C02', 'run-multi-2', 'cases/C02', True)])
+        self.assertEqual(load(out / 'result.json')['case_id'], 'run-multi-1')
+        self.assertEqual(load(out / 'cases' / 'C02' / 'result.json')['case_id'], 'run-multi-2')
+
+    def test_sources_descriptor_index_and_card_list(self):
+        d = self.tmp / 'desc'
+        (d / 'source-cards').mkdir(parents=True)
+        dump(d / 'sources.json', [{'id': 'S1', 'title': '虚构文献', 'language': 'zh', 'kind': 'journal',
+                                   'doi': '10.0000/d1', 'access': 'full_text',
+                                   'text': '多肽（polypeptide）是指由多个氨基酸缩合而成的链。'}])
+        dump(d / 'input.json', {'case_id': 'desc-1', 'brief': {'domain': '虚构领域', 'concepts': ['多肽（polypeptide）']},
+                                'sources': {'index': 'sources.json', 'cards_dir': 'source-cards'}})
+        out = self.tmp / 'desc-out'
+        p = run_cli('build', '--case', d / 'input.json', '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        r = load(out / 'result.json')
+        self.assertEqual([(t['zh'], t['en']) for t in r['terms']], [('多肽', 'polypeptide')])
+        self.assertEqual([s['id'] for s in r['sources']], ['S1'])
+        d2 = self.tmp / 'cards-ref'
+        (d2 / 'cards').mkdir(parents=True)
+        lines = {'A': '多肽（polypeptide）是指由多个氨基酸缩合而成的链。', 'B': '另一些说明文字与术语无关。'}
+        for sid, sent in sorted(lines.items()):
+            card = '---\nid: %s\ntitle: 虚构文献%s\nlanguage: zh\nkind: journal\naccess: full_text\n---\n%s\n' % (sid, sid, sent)
+            (d2 / 'cards' / (sid + '.md')).write_text(card, encoding='utf-8', newline='\n')
+        dump(d2 / 'input.json', {'case_id': 'cards-1', 'brief': {'domain': '虚构领域', 'concepts': ['多肽（polypeptide）']},
+                                 'sources': {'cards': ['cards/A.md', 'cards/B.md']}})
+        out2 = self.tmp / 'cards-out'
+        p2 = run_cli('build', '--case', d2 / 'input.json', '--out', out2)
+        self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+        r2 = load(out2 / 'result.json')
+        self.assertEqual([s['id'] for s in r2['sources']], ['A', 'B'])
+        self.assertEqual([(t['zh'], t['en']) for t in r2['terms']], [('多肽', 'polypeptide')])
+        d3 = self.tmp / 'desc-missing'
+        d3.mkdir()
+        dump(d3 / 'input.json', {'case_id': 'desc-miss', 'brief': {'domain': '虚构领域', 'concepts': []},
+                                 'sources': {'index': 'missing-sources.json'}})
+        p3 = run_cli('build', '--case', d3 / 'input.json', '--out', self.tmp / 'desc-missing-out')
+        self.assertEqual(p3.returncode, 0, p3.stderr)
+        r3 = load(self.tmp / 'desc-missing-out' / 'result.json')
+        self.assertEqual(r3['sources'], [])
+        self.assertTrue(any('wrapper descriptor' in d for d in r3['uncertainty']['diagnostics']))
+
+    def test_demo_default_case_and_verify_without_case(self):
+        out = self.tmp / 'demo-default'
+        p = run_cli('demo', '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual((payload['ok'], payload['case_id'], payload['verification']['checks_run']),
+                         (True, 'synthetic-demo-maintain', 15))
+        self.assertTrue((out / 'result.json').is_file())
+        old_roots, old_cwd = UTIL.AUTO_CASE_ROOTS, os.getcwd()
+        UTIL.AUTO_CASE_ROOTS = []
+        os.chdir(str(self.tmp))
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = CLI.main(['verify', '--out', str(out)])
+        finally:
+            UTIL.AUTO_CASE_ROOTS = old_roots
+            os.chdir(old_cwd)
+        rep = json.loads(buf.getvalue())
+        self.assertEqual((rc, rep['ok'], rep['checks_run'], rep['failed']), (0, True, 15, 0))
+        p2 = run_cli('verify', '--case', self.tmp / 'nope.json', '--out', out)
+        self.assertEqual(p2.returncode, 2)
+        self.assertIn('error[case_missing]', p2.stderr)
 
 
 if __name__ == '__main__':

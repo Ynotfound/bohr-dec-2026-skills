@@ -6,6 +6,7 @@ import unicodedata
 from pathlib import Path
 
 SKILL_NAME = 'writing-glossary'
+SKILL_DIR = Path(__file__).resolve().parent.parent
 SKILL_VERSION = '1.0.0'
 
 

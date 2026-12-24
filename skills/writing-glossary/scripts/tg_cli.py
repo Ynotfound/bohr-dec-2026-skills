@@ -242,7 +242,7 @@ def cmd_run(args):
                 task = str(cand)
                 break
     out = args.out or '/app/output'
-    ns = argparse.Namespace(case=str(prime), task=task, out=out, _others=others if args.case is None else [])
+    ns = argparse.Namespace(case=str(prime), task=task, out=out, _others=others)
     return cmd_build(ns)
 
 
@@ -256,7 +256,12 @@ def cmd_verify(args):
     if not args.out:
         sys.stderr.write('error[usage]: verify requires --out <dir>\n')
         return 2
-    cp, _ = U.resolve_case(args.case)
+    try:
+        cp, _ = U.resolve_case(args.case)
+    except U.GlossaryError:
+        if args.case is not None:
+            raise
+        cp = None
     rep = V.verify_output(args.out, cp)
     _print_json(rep)
     return 0 if rep['ok'] else 1
@@ -273,7 +278,8 @@ def cmd_demo(args):
     out_dir = args.out
     if not out_dir:
         out_dir = tempfile.mkdtemp(prefix='tg-demo-')
-    cp, _ = U.resolve_case(args.case)
+    default_case = U.SKILL_DIR / 'assets' / 'synthetic_case.json'
+    cp, _ = U.resolve_case(args.case or default_case)
     out = build(cp, args.task, out_dir)
     rep = V.verify_output(out_dir, cp)
     payload = {'ok': bool(rep['ok']), 'case_id': out['result'].get('case_id'), 'out_dir': out_dir,
@@ -301,7 +307,7 @@ def main(argv=None):
             p.add_argument('--task', default=None, help='optional task markdown (default /input/task.md when present)')
             p.add_argument('--out', default=None, help='output directory (default /app/output)')
         else:
-            p.add_argument('--case', required=True, help='path to a case JSON file or a directory containing input.json/case.json')
+            p.add_argument('--case', default=None, help='path to a case JSON file or a directory containing input.json/case.json (default: auto-discover like run; demo falls back to the bundled assets/synthetic_case.json)')
             p.add_argument('--task', default=None, help='optional task markdown, context only')
             p.add_argument('--out', default=None, help='output directory for artifacts')
     argv2 = list(sys.argv[1:] if argv is None else argv)

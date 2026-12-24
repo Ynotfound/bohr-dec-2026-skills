@@ -180,11 +180,52 @@ INDEX_KEYS = ['sources', 'source_index', 'sourceIndex', 'source-index', 'source_
 WRAP_KEYS = ('items', 'sources', 'entries', 'cards', 'list', 'data', 'records')
 CARD_REF_KEYS = ['card', 'card_ref', 'cardRef', 'card_path', 'cardPath', 'card_file', 'cardFile', 'file', 'file_path',
                  'filePath', 'filename', 'path', 'href', 'ref', 'local_path', 'source']
+DESC_REF_KEYS = ('index', 'sources_file', 'sources_path', 'sourcesFile', 'sourcesPath', 'catalog', 'sources', 'path', 'file')
+DESC_DIR_KEYS = ('cards_dir', 'cardsDir', 'cards_path', 'cardsPath', 'directory', 'dir', 'folder')
+DESC_META_KEYS = {'note', 'notes', 'description', 'label', 'type', 'kind', 'role', 'id', 'name', 'title', 'format',
+                  'source', 'usage', 'count', 'count_expected', 'language'}
 
 
 def _looks_like_card(v):
     low = v.strip().lower()
     return low.endswith(CARD_SUFFIXES)
+
+
+def _load_sources_descriptor(v, base, diagnostics):
+    """Resolve a wrapper dict like {index: 'sources.json', cards_dir: 'source-cards'} or {cards: ['S1.md']}."""
+    keys = set(str(k) for k in v.keys())
+    if not keys or not keys <= (set(DESC_REF_KEYS) | set(DESC_DIR_KEYS) | {'cards'} | DESC_META_KEYS):
+        return None
+    hit = False
+    for k in DESC_REF_KEYS:
+        val = v.get(k)
+        if isinstance(val, str) and val.strip():
+            hit = True
+            p = base / val.strip()
+            if p.is_file():
+                return U.read_json(p, 'sources')
+            if p.is_dir():
+                return _load_cards_dir(p, diagnostics)
+    for k in DESC_DIR_KEYS + ('cards',):
+        val = v.get(k)
+        if isinstance(val, str) and val.strip():
+            hit = True
+            p = base / val.strip()
+            if p.is_dir():
+                return _load_cards_dir(p, diagnostics)
+        elif isinstance(val, list) and val and all(isinstance(x, str) and _looks_like_card(x) for x in val):
+            hit = True
+            items = []
+            for ref in val:
+                card = _load_card(base, Path(ref).stem, ref, diagnostics)
+                row = dict(card)
+                row.setdefault('id', Path(ref).stem)
+                items.append(row)
+            return items
+    if hit:
+        diagnostics.append('sources: wrapper descriptor refers to missing index file or card directory')
+        return []
+    return None
 
 
 def _load_sources_index(case, base, diagnostics):
@@ -193,6 +234,10 @@ def _load_sources_index(case, base, diagnostics):
         ref = U.unwrap_ref(v)
         if ref is not None:
             v = ref
+        else:
+            desc = _load_sources_descriptor(v, base, diagnostics)
+            if desc is not None:
+                v = desc
     raw = None
     if isinstance(v, (dict, list)):
         raw = v

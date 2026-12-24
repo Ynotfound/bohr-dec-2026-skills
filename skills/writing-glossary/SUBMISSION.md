@@ -13,15 +13,15 @@
 
 ## 好作品
 
-- 交付内容：`SKILL.md`（入口与流程规则）、`references/rules.md`（判断规则）、`references/contract.md`（输入输出契约）、8 个仅依赖 Python 3.10+ 标准库的脚本模块（`tg_cli.py` 命令行入口、`tg_engine.py` 主编排、`tg_sources.py` 来源卡与去重、`tg_terms.py` 候选与证据门槛、`tg_audit.py` 旧表审计、`tg_ops.py` 维护请求、`tg_verify.py` V01–V15 自检、`tg_util.py` 路径与解析工具）、完全虚构的自测样例 `assets/synthetic_case.json`、旧表维护样例 `examples/synthetic-demo/`（8 个产物 + `README.md`）、公开建表样例 `examples/public-build/`（`input.json`、`brief.json`、`sources.json`、6 张 Markdown 来源卡、生成产物与 `README.md`）、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`。共 44 个文件、约 410 KB。
+- 交付内容：`SKILL.md`（入口与流程规则）、`references/rules.md`（判断规则）、`references/contract.md`（输入输出契约）、8 个仅依赖 Python 3.10+ 标准库的脚本模块（`tg_cli.py` 命令行入口、`tg_engine.py` 主编排、`tg_sources.py` 来源卡与去重、`tg_terms.py` 候选与证据门槛、`tg_audit.py` 旧表审计、`tg_ops.py` 维护请求、`tg_verify.py` V01–V15 自检、`tg_util.py` 路径与解析工具）、完全虚构的自测样例 `assets/synthetic_case.json`、旧表维护样例 `examples/synthetic-demo/`（8 个产物 + `README.md`）、公开建表样例 `examples/public-build/`（`input.json`、`brief.json`、`sources.json`、6 张 Markdown 来源卡、生成产物与 `README.md`）、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`。共 44 个文件、424,547 字节（约 415 KB）。
 - 主要步骤与判断规则：解析案例（文件/目录发现、嵌套与外部引用展开）→ 读取来源索引与来源卡并去重（work_key 合并、routes/raw_ids 保留、访问级别推断与降级）→ 抽取候选对照写法 → 证据门槛判定（逐字引文 + `read_scope=full_text` + 学术来源三者齐备才收录；否则按 `access_failed`/`missing_source`/`unread_source`/`metadata_only`/`abstract_only`/`no_academic_source`/`gloss_without_definition`/`unpaired_concept` 等进入待补证）→ 旧表逐行复核（保留旧 ID 或移入待补证并保留原 ID）→ 逐条处理维护请求并写入 `changes.json` → 生成 `result.json`（含 `library_info` 原有行快照/摘要/内容区分）与 `summary.md`（含“既有词库资源说明”章节）→ V01–V15 自检并写出 `verification`。
 - 核心设计一句话：以“逐字引文 + 实际阅读范围 + 学术来源”三重证据门槛决定收录或待补证，旧表清洗与维护请求全部落成可追溯变更记录，旧表按资源说明（版次/来源/用途、原表快照与逐行 provenance、内容区分统计）完整保留。
 - 关键实现点：
-  - 案例定位：`--case` 可为文件或目录，目录下按 `input.json`/`case.json` 递归发现；无参数时按 `/input`、`environment/cases` 等常见根目录寻找，支持 `environment/cases/C0X/input.json` 布局；多案例时主案例写输出根，其余写 `out/cases/<标签>/` 并在 `result.json` 的 `extra_cases` 列出。
-  - 资源引用：`sources`、`existing_library`、`existing_evidence`、`change_requests`、`provenance` 均支持 `{path/file: ...}` 外部文件与内联两种写法；`provenance` 逐行记录并入既有词条 `source_note`，`result.json` 输出 `library_info`（版次、来源、用途、`original_rows` 快照与 `rows_digest`、保留/转待补证/合并/新增统计），`summary.md` 单列“既有词库资源说明”章节。
+  - 案例定位：`--case` 可为文件或目录，目录下按 `input.json`/`case.json` 递归发现；无参数时按 `/input`、`environment/cases` 等常见根目录寻找，支持 `environment/cases/C0X/input.json` 布局；`run`/`build` 给目录且发现多个案例（含 `run --case <目录>`）时，主案例写输出根，其余写 `out/cases/<标签>/` 并在 stdout 的 `extra_cases` 列出；`build`/`audit`/`verify`/`baseline` 的 `--case` 均可省略（按 `run` 顺序自动发现），`demo` 省略 `--case` 用包内 `assets/synthetic_case.json`，`verify` 省略 `--case` 且找不到 case 时只做结构与分文件一致性检查、显式坏路径仍报 `case_missing` 退出 2。
+  - 资源引用：`sources`、`existing_library`、`existing_evidence`、`change_requests`、`provenance` 均支持 `{path/file: ...}` 外部文件与内联两种写法；`sources` 另接受包装描述 `{index/sources_file: "sources.json", cards_dir: "source-cards"}` 与 `{cards: ["S1.md", ...]}`（指向缺失时记诊断并视为空来源，不生成伪来源）；`provenance` 逐行记录并入既有词条 `source_note`，`result.json` 输出 `library_info`（版次、来源、用途、`original_rows` 快照与 `rows_digest`、保留/转待补证/合并/新增统计），`summary.md` 单列“既有词库资源说明”章节。
   - 证据与待补证：受限来源（获取失败/缺失/未读/仅元数据）按类型映射为 `access_failed`/`missing_source`/`unread_source`/`metadata_only`；简报或请求仅凭题名命中的受限来源也列为 `access_failed` 待补证并给出 `source_refs`，不引用题名或元数据。
   - 维护请求：`add_term` 支持无结构裸术语文本（如“尝试新增回滞环”），解析后按证据门槛落入已有词条、待补证（`unpaired_concept`/`gloss_without_definition`）或 `unresolved`，变更记录如实写 `pending_only`。
-- 如何调用与复用：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py run`（默认读 `/input/case.json` 或自动发现案例、`/input/task.md` 并写 `/app/output`），亦可 `build`/`audit`/`verify`/`baseline`/`demo` 子命令指定 `--case` 与 `--out`；复用新领域只需按 `references/contract.md` 提供新的 `input.json`、简报、`sources.json` 与来源卡材料，无需改代码。自测：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py demo --case skills/writing-glossary/assets/synthetic_case.json --out /tmp/tg-demo`；公开建表复跑：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py build --case skills/writing-glossary/examples/public-build --out /tmp/tg-public`。
+- 如何调用与复用：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py run`（默认读 `/input/case.json` 或自动发现案例、`/input/task.md` 并写 `/app/output`），亦可 `build`/`audit`/`verify`/`baseline`/`demo` 子命令指定 `--case` 与 `--out`；复用新领域只需按 `references/contract.md` 提供新的 `input.json`、简报、`sources.json` 与来源卡材料，无需改代码。自测：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py demo --out /tmp/tg-demo`（省略 `--case` 默认用包内虚构样例）；公开建表复跑：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py build --case skills/writing-glossary/examples/public-build --out /tmp/tg-public`。
 - 测试命令：`python -B -X utf8 -m unittest discover -s tests -p test_writing_glossary_skill.py -v`
 
 ## 好效果
@@ -60,8 +60,8 @@
   - 旧表 7 行全部有归宿：T-005 中英错配修正为 `discharge plateau`；T-002 合并入 T-001；T-004 失效旧引文替换为可核验全文引文；T-006 自放电因仅来自非学术旧笔记转入待补证（`no_academic_source`）；容量保持率仅有摘要（`abstract_only`）；锚定基团因 S6 获取失败列为待补证（`access_failed`）且不引用任何证据。
   - 6 个维护请求 R1–R6 均有对应变更记录与结果（confirmed / already_merged / merged / confirmed / pending_only / reported）；两个样例的重复构建产物逐字节一致（确定性，测试内校验）。
   - 受限来源的待补证原因按访问状态精确映射（获取失败/缺失/未读/仅元数据），题名仅命中受限来源时不引用任何题名或元数据；维护请求中的裸术语文本会进入待补证或已有词条，不静默丢弃。
-- 实测效率（本机含 Python 启动的子进程计时，中位数）：旧表维护样例整轮构建约 0.47 秒，公开建表样例约 0.46 秒，单次 `run` 含自检在同一量级；全部 36 个测试约 16 秒。耗时仅取决于输入规模，不联网、不调用模型。
-- 测试：`repo/tests/test_writing_glossary_skill.py` 共 36 个用例全部通过，覆盖正常流程、边界（空材料、仅关键词提及、缩写与连字符术语、未知请求、非学术/摘要来源不进入 collected 证据与边界）、嵌套路径/Markdown 来源卡/中文字段别名、请求类型同义词与结构化 pairs、内部异常的诚实 partial 兜底、`run` 一键入口、`examples/synthetic-demo/` 与最新 build 产物逐字节一致，以及本轮新增：受限来源到待补证原因的精确映射、题名命中受限来源的 `access_failed` 待补证、`add_term` 裸术语文本的诚实解析、目录案例发现与多案例输出、`provenance` 读取与 `library_info`/摘要章节、公开建表样例 `input.json` 构建结果与 `verify`。
+- 实测效率（本机含 Python 启动的子进程计时）：旧表维护样例整轮构建约 0.5 秒，公开建表样例约 0.5 秒，单次 `run` 含自检在同一量级；全部 39 个测试约 26 秒（含十余次子进程启动）。耗时仅取决于输入规模，不联网、不调用模型。
+- 测试：`repo/tests/test_writing_glossary_skill.py` 共 39 个用例全部通过，覆盖正常流程、边界（空材料、仅关键词提及、缩写与连字符术语、未知请求、非学术/摘要来源不进入 collected 证据与边界）、嵌套路径/Markdown 来源卡/中文字段别名、请求类型同义词与结构化 pairs、内部异常的诚实 partial 兜底、`run` 一键入口、`examples/synthetic-demo/` 与 `examples/public-build/` 逐字节一致、受限来源到待补证原因的精确映射、题名命中受限来源的 `access_failed` 待补证、`add_term` 裸术语文本的诚实解析、目录案例发现与多案例输出、`provenance` 读取与 `library_info`/摘要章节，以及本轮新增：`run --case <目录>` 多案例输出、`sources` 包装描述（索引文件/卡片目录/卡片列表）解析与缺失诊断、`demo` 省略 `--case` 默认内置样例、`verify` 省略 `--case` 的结构检查与显式坏路径 `case_missing`。
 - 局限与失败条件（诚实声明）：
   - 官方环境包不在本仓库内，未对官方 C01–C03 实际数据运行；全部示例数字均来自虚构样例，且未做相同模型/工具/预算下的基础 Agent 对照。
   - 仅读取给定离线材料，不联网、不调用模型；非学术来源、仅有摘要/元数据、未读或获取失败的来源不能支撑 collected 术语，只能作为线索或待补证。
@@ -82,11 +82,11 @@
 | R05 质量增益 | 见上表两样例对照：误收录 3→0、可核验引文 0→7/4、旧 ID 保留 4→7（简化脚本基线，非 Agent 对照，不声称增益分值） |
 | R06 效率增益 | 单样例整轮构建约 0.5 秒内（含解释器启动），纯离线标准库，无人工逐条查证步骤 |
 | R07 增益可验证性 | 基线由 `baseline` 子命令在同一输入上实算，指标定义与口径写入 `references/contract.md` 与示例 README |
-| R08 新增能力 | 目录/自动案例发现与多案例输出、外部引用材料、provenance/library_info 资源说明、受限来源题名线索、裸术语请求解析 |
+| R08 新增能力 | 目录/自动案例发现与多案例输出（`run --case <目录>` 同样输出 `extra_cases`）、各子命令 `--case` 可省略与 `demo` 默认内置样例、`sources` 包装描述解析、外部引用材料、provenance/library_info 资源说明、受限来源题名线索、裸术语请求解析 |
 | R09 方法改进 | 从“规则硬编码”改为可配置规则+逐条依据：证据门槛、访问级别推断/降级、work_key 路由合并、审计问题代码化 |
 | R10 创新证据 | 旧表原行快照+摘要+逐行 provenance 的 library_info 设计；待补证原因与来源引用绑定；诚实 partial 兜底 |
-| R11 调用与易用性 | `run` 零参数默认路径；`build/audit/verify/baseline/demo` 子命令；`--case` 支持文件或目录；SKILL.md + references 说明 |
-| R12 运行稳定性 | 确定性输出、V01–V15 自检、仅标准库、cwd 无关；36 个测试全部通过 |
+| R11 调用与易用性 | `run` 零参数默认路径；`build/audit/verify/baseline/demo` 子命令；`--case` 支持文件或目录且各子命令可省略；`demo` 无需参数即可跑通；SKILL.md + references 说明 |
+| R12 运行稳定性 | 确定性输出、V01–V15 自检、仅标准库、cwd 无关；39 个测试全部通过 |
 | R13 异常处理 | 空材料、缺失/受限来源、未知请求、内部异常 partial 兜底均写出诚实结果与 `uncertainty` |
 | R14 文档完整性 | `SKILL.md`、`references/rules.md`、`references/contract.md`、两份示例 README、`SUBMISSION.md` 与实现同步 |
 | R15 资源可复用性 | 示例 `input.json` 与材料结构即契约样例；新领域仅换材料无需改代码；8 模块职责分离便于扩展 |

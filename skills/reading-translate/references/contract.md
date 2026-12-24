@@ -22,14 +22,14 @@
 | `uncertainty` | `human_review[]`（`issue_id`、`paragraph`、`code`、`severity`、`heuristic`、`action`）、`heuristic_codes`、`notes`。 |
 | `sources` | 工具名与版本、报告 schema、报告状态。 |
 | `change_log` | 生成方式与合并记录。 |
-| `contract_check` | 当 `output_contract.required_fields` 是列表时给出：`required_fields`（原样）、`present`（输出中存在的字段，支持 `a.b` 点号路径）、`missing`（未满足字段）、`aliased`（由别名自动补齐的字段）。缺失字段同时追加到 `uncertainty.notes` 与 `change_log`。 |
+| `contract_check` | 当 `output_contract` 声明必需字段时给出：`required_fields`（归一化后的字段名列表）、`present`（输出中存在的字段，支持 `a.b` 点号路径）、`missing`（未满足字段）、`aliased`（由别名自动补齐的字段）。必需字段可写在 `output_contract.required_fields`（列表或 `{"字段名": "说明"}` 字典）、`output_contract.fields`（列表）、`output_contract` 本身（列表）或 case 顶层 `required_fields`（列表）。缺失字段同时追加到 `uncertainty.notes` 与 `change_log`。 |
 
 关键指标（`evidence.summary`）：`aligned_pairs`、`anchor_pairs`、`context_pairs`、`untranslated`、`extra_draft`、`errors`、`warnings`、`infos`、`term_requirements`、`term_ok`、`term_consistency`、`protected_spans_source`、`protected_spans_preserved`、`protected_recall`、`protected_by_category`。
 
 ## 3. 与 output_contract 的差异处理
 
-1. 若 `output_contract` 要求的字段名已被上述字段覆盖，`build-result` 会按固定别名表自动补齐并记入 `contract_check.aliased` 与 `change_log`：`paragraphs` / `bilingual` / `bilingual_paragraphs` / `translated_paragraphs` / `paragraph_translations` / `translations` / `aligned_paragraphs` / `paragraph_pairs` → `translation.paragraphs`；`glossary` / `glossary_terms` / `glossary_table` / `term_table` / `terms` → `translation.glossary`；`issue_list` / `problems` → `issues`；`uncertainties` / `human_review` → `uncertainty` / `uncertainty.human_review`；`summary` / `metrics` / `statistics` → `evidence.summary`；`alignment` / `alignment_pairs` → `evidence.alignment`；`source_evidence` → `evidence.source`；`untranslated_paragraphs` → `translation.untranslated`。`output_contract` 的必需字段可写在 `required_fields` 或 `fields`（列表，或顶层同名字段）。别名只在目标字段缺失时生效；若自动口径不符合题意，可在 `extra.json` 中显式提供同名字段覆盖并说明。
-2. 若要求额外字段（如 `translated_title`、`term_table`、`answer_notes`、`page_map`），把值写入 `extra.json`，再执行 `build-result case.json report.json result.json --extra extra.json`；`extra` 中的键会覆盖同名默认键、追加新键，并记入 `change_log`。
+1. 若 `output_contract` 要求的字段名已被上述字段覆盖，`build-result` 会按固定别名表自动补齐并记入 `contract_check.aliased` 与 `change_log`：`paragraphs` / `bilingual` / `bilingual_paragraphs` / `bilingual_pairs` / `translated_paragraphs` / `paragraph_translations` / `translation_paragraphs` / `translations` / `aligned_paragraphs` / `paragraph_pairs` / `parallel_paragraphs` / `translation_pairs` → `translation.paragraphs`；`glossary` / `glossary_terms` / `glossary_table` / `glossary_entries` / `term_table` / `term_glossary` / `terms` → `translation.glossary`；`issue_list` / `problems` → `issues`；`uncertainties` → `uncertainty`；`human_review` / `review_items` → `uncertainty.human_review`；`uncertainty_notes` → `uncertainty.notes`；`summary` / `metrics` / `statistics` / `evidence_summary` → `evidence.summary`；`alignment` / `alignment_pairs` → `evidence.alignment`；`source_evidence` → `evidence.source`；`untranslated` / `untranslated_paragraphs` → `translation.untranslated`。`output_contract` 的必需字段可写在 `required_fields`（列表或字典键）、`fields`（列表）、`output_contract` 列表本身或顶层 `required_fields`；`contract_required()` 统一归一化。别名只在目标字段缺失时生效；若自动口径不符合题意，可在 `extra.json` 中显式提供同名字段覆盖并说明。
+2. 若要求额外字段（如 `translated_title`、`term_table`、`answer_notes`、`page_map`）或题面要求回答问题，把值写入 `extra.json`，再执行 `build-result case.json report.json result.json --extra extra.json`；`extra` 中的键会覆盖同名默认键、追加新键，并记入 `change_log`。问答建议写成 `{"answer_notes": [{"question": "...", "answer": "...", "evidence": ["P003"]}]}`，`evidence` 引用段号或原文短句，无法确认时写明 `uncertain`。
 3. 不在别名表中的必需字段不会被猜测生成：它们出现在 `contract_check.missing` 中并写入 `uncertainty.notes`，必须用 `extra.json` 显式提供，或在 `uncertainty.notes` 说明为何缺失。
 4. `case_id` 必须与 `/input/case.json` 一致（或使用题面指定的编号格式）；报告生成后不要手改 `issues` 与 `summary`，改了会被 `verify` 发现。
 5. 不得删除 `case.json` 原有字段，不得写入账号凭据或密钥。`case.json` 内嵌术语表可直接作为 `check` 的术语表参数；没有术语表时传 `none`（或先用 `suggest-glossary` 建候选表并人工填入 `target`）。
@@ -40,6 +40,8 @@
 - 无法判断处：译文正文保留 `【待核：原文片段】`，并在 `uncertainty.notes` 写明原文位置、两种可能读法与依据缺口；需要人工裁决的问题会进入 `human_review`。
 - 启发式标记（`NEG_*`、`HEDGE_*`、`ACRONYM_*`、`LANG_SUSPECT`）即使人工确认无误，也保留在 `issues` 中并在 `notes` 说明为何接受，不伪装成零问题。
 - 扫描件/无文字层：记录不可读页码到 `uncertainty.notes` 与 `change_log`，只交付可读范围。
+- 问答与依据：题面若要求在翻译之外回答问题或给出依据，回答用 `extra.json` 经 `--extra` 并入 `result.json`；每条回答附可回查依据（段号 `Pxxx`、原文短句或 `=== PAGE n ===` 页码），依据不足时明确标注无法确定并写入 `uncertainty.notes`，不得编造原文没有的结论。
+- 区间翻译：题面只要求翻译摘要、某节或某几页时，只交付该区间段落并在 `uncertainty.notes` 或 `extra.json` 写明范围，不擅自补全未要求的段落。
 - `build-result` 自动写入的 `uncertainty.notes`：漏译段号与“未编造内容”说明、多余译文块、剩余 error 数、术语表为空或条目错误；这些内容来自报告本身，不得手改报告后直接交付。
 - `selfcheck result.json [--case case.json]`：退出码 0 表示 `case_id` 匹配、契约字段齐全、状态与段落/问题计数自洽；退出码 3 时按 `checks` 逐条修正（例如 `status=ok` 却有空译文段或 error 问题）。
 
@@ -76,4 +78,5 @@ python3 -B "$S/scripts/rt_cli.py" demo /tmp/rt-demo
 - [ ] 若使用了 `suggest-glossary` 候选，所有保留条目的 `target` 已人工填写、噪声已删除。
 - [ ] `translation.untranslated` 与 `issues` 中的 `UNTRANSLATED` 一致；未译段没有编造内容。
 - [ ] `human_review` 中的启发式条目已逐条回读原文并在 `notes` 给出结论。
+- [ ] 题面要求的问答/摘要/抽取等额外字段已通过 `--extra` 合并进 `result.json`，每条回答附段号或原文依据；只译指定区间时未越界补全。
 - [ ] 临时文件在 `/app/work`，提交目录不含缓存（`__pycache__`、`.pyc`）或二进制文件。

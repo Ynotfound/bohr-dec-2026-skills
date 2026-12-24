@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 SCHEMA = 'reading-translate.report/1'
-TOOL_VERSION = '1.3.0'
+TOOL_VERSION = '1.4.0'
 MAX_PARAGRAPHS = 4000
 
 
@@ -117,6 +117,33 @@ def _join_lines(lines, words):
     return out, dehy
 
 
+SHORT_LINE_RE = re.compile(r'[.!?。！？]$')
+NEXT_START_RE = re.compile(r'^["“(\[]?[A-Z]')
+
+
+def _split_body_lines(lines):
+    # split a no-blank-line wrapped block into paragraphs at short sentence-ending lines
+    n = len(lines)
+    if n < 4:
+        return [(0, n)]
+    ref = max(len(ln.strip()) for ln in lines)
+    if ref < 30:
+        return [(0, n)]
+    cuts = [0]
+    for i in range(n - 1):
+        cur = lines[i].strip()
+        nxt = lines[i + 1].strip()
+        if len(cur) < 8 or len(cur) > 0.65 * ref:
+            continue
+        if not SHORT_LINE_RE.search(cur):
+            continue
+        if not NEXT_START_RE.match(nxt):
+            continue
+        cuts.append(i + 1)
+    cuts.append(n)
+    return [(cuts[k], cuts[k + 1]) for k in range(len(cuts) - 1) if cuts[k + 1] > cuts[k]]
+
+
 def segment(text):
     if not text.strip():
         raise RTError('source text is empty')
@@ -177,40 +204,45 @@ def segment(text):
             hm = HEADING_MD_RE.match(s)
             if hm:
                 flush()
-                blocks.append({'kind': 'heading', 'lines': [hm.group(2)], 'page_start': pno, 'page_end': pno})
+                blocks.append({'kind': 'heading', 'lines': [hm.group(2)], 'line_pages': [pno], 'page_start': pno, 'page_end': pno})
                 continue
             if CAPTION_RE.match(s):
                 flush()
-                cur_block = {'kind': 'caption', 'lines': [s], 'page_start': pno, 'page_end': pno}
+                cur_block = {'kind': 'caption', 'lines': [s], 'line_pages': [pno], 'page_start': pno, 'page_end': pno}
                 continue
             if cur_block is None and HEADING_NUM_RE.match(s):
-                blocks.append({'kind': 'heading', 'lines': [s], 'page_start': pno, 'page_end': pno})
+                blocks.append({'kind': 'heading', 'lines': [s], 'line_pages': [pno], 'page_start': pno, 'page_end': pno})
                 continue
             if cur_block is None:
-                cur_block = {'kind': 'body', 'lines': [], 'page_start': pno, 'page_end': pno}
+                cur_block = {'kind': 'body', 'lines': [], 'line_pages': [], 'page_start': pno, 'page_end': pno}
             cur_block['lines'].append(s)
+            cur_block['line_pages'].append(pno)
             cur_block['page_end'] = pno
     flush()
     paras = []
     section = ''
     dehy_total = 0
     for b in blocks:
-        if len(paras) >= MAX_PARAGRAPHS:
-            raise RTError('source has more than %d paragraphs; split the document first' % MAX_PARAGRAPHS)
-        body, dehy = _join_lines(b['lines'], words)
-        dehy_total += dehy
-        if not body:
-            continue
-        if b['kind'] == 'heading':
-            section = body
-        paras.append({
-            'id': 'P%03d' % (len(paras) + 1),
-            'kind': b['kind'],
-            'section': body if b['kind'] == 'heading' else section,
-            'page': b['page_start'],
-            'pages': [b['page_start'], b['page_end']],
-            'text': body,
-        })
+        lines = b['lines']
+        line_pages = b.get('line_pages') or [b['page_start']] * len(lines)
+        ranges = _split_body_lines(lines) if b['kind'] == 'body' else [(0, len(lines))]
+        for a, z in ranges:
+            if len(paras) >= MAX_PARAGRAPHS:
+                raise RTError('source has more than %d paragraphs; split the document first' % MAX_PARAGRAPHS)
+            body, dehy = _join_lines(lines[a:z], words)
+            dehy_total += dehy
+            if not body:
+                continue
+            if b['kind'] == 'heading':
+                section = body
+            paras.append({
+                'id': 'P%03d' % (len(paras) + 1),
+                'kind': b['kind'],
+                'section': body if b['kind'] == 'heading' else section,
+                'page': line_pages[a],
+                'pages': [line_pages[a], line_pages[z - 1]],
+                'text': body,
+            })
     if not paras:
         raise RTError('no paragraphs found in source text')
     content_pages = sorted({pno for pno, plines in pages if any(x.strip() for x in plines)})
@@ -403,7 +435,7 @@ FULLWIDTH = str.maketrans('０１２３４５６７８９％＋－．，（）�
 MATH_RE = re.compile(r'\$\$[^$]+\$\$|\$[^$]+\$|\\\([^)]{1,200}\\\)|\\\[[^\]]{1,200}\\\]')
 CITE_BRACKET_RE = re.compile(r'[\[［]\s*\d+(?:\s*[-–—,，]\s*\d+)*\s*[\]］]')
 CITE_ETAL_RE = re.compile(r'\b([A-Z][A-Za-z-]+)\s*(?:et\s+al\.?|等人?)\s*[（(]?\s*(\d{4})\s*[）)]?|\b([A-Z][A-Za-z-]+)\s*[（(]\s*(\d{4})\s*[）)]')
-NUM_REF = r'\(?\s*(\d+(?:\.\d+)?[A-Za-z]?)\s*\)?'
+NUM_REF = r'[（(]?\s*([A-Z](?:\d+[A-Za-z]?)?(?![A-Za-z0-9])|\d+(?:\.\d+)?[A-Za-z]?)\s*[）)]?'
 TABLE_STOP = ''.join('(?<!%s)' % c for c in '代列发外仪报表课电水间程')
 EQ_STOP = ''.join('(?<!%s)' % c for c in '方模正形仪试格样')
 FIG_STOP = ''.join('(?<!%s)' % c for c in '意试地')
@@ -418,7 +450,7 @@ REF_RE = re.compile(
     r'|第\s*(\d+(?:\.\d+)?)\s*节'
 )
 ACRONYM_RE = re.compile(r'\b[A-Z]{2,}[A-Za-z0-9]*(?:[-/][A-Z0-9]+)*\b')
-NUMBER_RE = re.compile(r'(?:^|(?<=[\s(（,;:–—~\-。；：、，]))([-−+]?\d+(?:[.,]\d+)*)(?:\s*([%‰]))?')
+NUMBER_RE = re.compile(r'(?:^|(?<=[\s(（,;:–—~\-。；：、，]))([-−+＋－]?\d+(?:(?:[.,．]\d+)|(?:，\d{3}(?!\d)))*)(?:\s*([%％‰]))?')
 ROMAN = {'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX'}
 REF_KIND = {'fig': 'fig', 'figs': 'fig', 'figure': 'fig', 'figures': 'fig', 'table': 'table', 'tables': 'table', 'tab': 'table', 'tabs': 'table', 'eq': 'eq', 'eqs': 'eq', 'equation': 'eq', 'equations': 'eq', 'section': 'sec', 'sections': 'sec', 'sec': 'sec', 'secs': 'sec', 'appendix': 'app', 'appendices': 'app', '图': 'fig', '表': 'table', '式': 'eq', '方程': 'eq', '公式': 'eq', '附录': 'app'}
 
@@ -577,7 +609,8 @@ def suggest_terms(text, min_count=2, max_terms=60):
         expansion, acr = m.group(1).strip(), m.group(2).strip()
         if _acronym_matches(expansion, acr):
             expansions.setdefault(acr, expansion)
-    spans = extract_spans(text)
+    clean_text = '\n'.join(ln for ln in text.split('\n') if not PAGE_RE.match(ln))
+    spans = extract_spans(clean_text)
     for acr, cnt in spans['acronyms'].items():
         key = acr.lower()
         if key in candidates:
@@ -589,7 +622,12 @@ def suggest_terms(text, min_count=2, max_terms=60):
         if note:
             candidates[key]['note'] = 'source expansion: %s' % note
     terms = []
-    for key in sorted(candidates, key=lambda k: (-len(k.split(' ')), -candidates[k]['occurrences'], k)):
+    def _rank(key):
+        size = len(key.split(' '))
+        score = candidates[key]['occurrences'] * (1.0 + 0.4 * (size - 1))
+        return (-score, -size, key)
+
+    for key in sorted(candidates, key=_rank):
         rec = dict(candidates[key])
         rec['target'] = ''
         rec['aliases'] = []
@@ -1146,11 +1184,17 @@ CONTRACT_ALIASES = {
     'translations': ('translation', 'paragraphs'),
     'aligned_paragraphs': ('translation', 'paragraphs'),
     'paragraph_pairs': ('translation', 'paragraphs'),
+    'translation_paragraphs': ('translation', 'paragraphs'),
+    'bilingual_pairs': ('translation', 'paragraphs'),
+    'parallel_paragraphs': ('translation', 'paragraphs'),
+    'translation_pairs': ('translation', 'paragraphs'),
     'glossary': ('translation', 'glossary'),
     'glossary_terms': ('translation', 'glossary'),
     'glossary_table': ('translation', 'glossary'),
     'term_table': ('translation', 'glossary'),
     'terms': ('translation', 'glossary'),
+    'glossary_entries': ('translation', 'glossary'),
+    'term_glossary': ('translation', 'glossary'),
     'issue_list': ('issues',),
     'problems': ('issues',),
     'uncertainties': ('uncertainty',),
@@ -1162,6 +1206,10 @@ CONTRACT_ALIASES = {
     'alignment_pairs': ('evidence', 'alignment'),
     'source_evidence': ('evidence', 'source'),
     'untranslated_paragraphs': ('translation', 'untranslated'),
+    'untranslated': ('translation', 'untranslated'),
+    'uncertainty_notes': ('uncertainty', 'notes'),
+    'evidence_summary': ('evidence', 'summary'),
+    'review_items': ('uncertainty', 'human_review'),
 }
 REPORT_REQUIRED = ('status', 'status_reason', 'paragraphs', 'issues', 'glossary', 'source', 'draft', 'alignment', 'summary', 'human_review')
 
@@ -1182,6 +1230,25 @@ def _copy_path(obj, parts):
             return None, False
         cur = cur[part]
     return json.loads(json.dumps(cur)), True
+
+
+def contract_required(obj):
+    # normalized list of required output fields declared by a case/result, or None
+    contract = obj.get('output_contract') if isinstance(obj, dict) else None
+    required = None
+    if isinstance(contract, dict):
+        required = contract.get('required_fields')
+        if required is None:
+            required = contract.get('fields')
+    elif isinstance(contract, list):
+        required = contract
+    if required is None and isinstance(obj, dict) and isinstance(obj.get('required_fields'), list):
+        required = obj['required_fields']
+    if isinstance(required, dict):
+        required = list(required.keys())
+    if isinstance(required, list):
+        return [str(f).strip() for f in required if isinstance(f, str) and f.strip()]
+    return None
 
 
 def build_result(case_obj, report, extra=None):
@@ -1238,18 +1305,8 @@ def build_result(case_obj, report, extra=None):
         for k, v in extra.items():
             out[k] = v
         out['change_log'].append('merged %d extra field(s) from agent-provided JSON' % len(extra))
-    contract = out.get('output_contract')
-    required = None
-    if isinstance(contract, dict):
-        required = contract.get('required_fields')
-        if required is None:
-            required = contract.get('fields')
-    elif isinstance(contract, list):
-        required = contract
-    if required is None and isinstance(out.get('required_fields'), list):
-        required = out['required_fields']
-    if isinstance(required, list):
-        required = [str(f).strip() for f in required if isinstance(f, str) and f.strip()]
+    required = contract_required(out)
+    if required is not None:
         aliased = []
         for field in required:
             if _field_present(out, field):
@@ -1323,16 +1380,8 @@ def selfcheck_result(result, case_obj=None):
             bad('translation.untranslated does not match paragraphs with an empty target')
     elif paras:
         warnings.append('translation.untranslated is missing')
-    contract = result.get('output_contract')
-    required = None
-    if isinstance(contract, dict):
-        required = contract.get('required_fields')
-        if required is None:
-            required = contract.get('fields')
-    elif isinstance(contract, list):
-        required = contract
-    if isinstance(required, list):
-        req = [str(f).strip() for f in required if isinstance(f, str) and f.strip()]
+    req = contract_required(result)
+    if req is not None:
         miss = [f for f in req if not _field_present(result, f)]
         if miss:
             bad('output_contract field(s) missing from result: %s' % ', '.join(miss))

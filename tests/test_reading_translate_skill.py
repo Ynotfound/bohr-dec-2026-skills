@@ -775,5 +775,104 @@ class RefAndBasisTests(unittest.TestCase):
         self.assertEqual(len(tsv.splitlines()[0].split('\t')), 10)
 
 
+class ParagraphGapAndSpanTests(unittest.TestCase):
+    def _pdf_text(self, content):
+        from rt_extract import extract_material
+        with tempfile.TemporaryDirectory() as td:
+            pdf = Path(td) / 'gap.pdf'
+            pdf.write_bytes(make_test_pdf([content]))
+            return extract_material(pdf)['text']
+
+    def test_pdf_tm_and_td_line_gaps_form_paragraphs(self):
+        tm = self._pdf_text(
+            b'BT /F1 12 Tf 1 0 0 1 72 720 Tm (1. Introduction) Tj ET '
+            b'BT /F1 12 Tf 1 0 0 1 72 700 Tm (Layered membrane sensors detect lead ions in water at low levels.) Tj ET '
+            b'BT /F1 12 Tf 1 0 0 1 72 688 Tm (They show a linear response from 0.05 to 5 mg/L in tests.) Tj ET '
+            b'BT /F1 12 Tf 1 0 0 1 72 666 Tm (The second paragraph begins here with more details about the sensor.) Tj ET '
+            b'BT /F1 12 Tf 1 0 0 1 72 654 Tm (It also covers calibration steps and field validation results.) Tj ET')
+        self.assertIn('\n\n', tm)
+        doc = R.segment(tm)
+        self.assertEqual(len(doc['paragraphs']), 3)
+        self.assertEqual(doc['paragraphs'][0]['kind'], 'heading')
+        self.assertTrue(doc['paragraphs'][2]['text'].startswith('The second paragraph begins here'))
+        td = self._pdf_text(
+            b'BT /F1 12 Tf 72 720 Td (First line of text here.) Tj ET '
+            b'BT /F1 12 Tf 72 706 Td (Second line of text here.) Tj ET '
+            b'BT /F1 12 Tf 72 692 Td (Third line of text here.) Tj ET '
+            b'BT /F1 12 Tf 72 670 Td (Fourth line is a new paragraph.) Tj ET '
+            b'BT /F1 12 Tf 72 656 Td (Fifth line finishes the paragraph.) Tj ET')
+        self.assertIn('\n\n', td)
+        doc2 = R.segment(td)
+        self.assertEqual(len(doc2['paragraphs']), 2)
+        self.assertTrue(doc2['paragraphs'][1]['text'].startswith('Fourth line is a new paragraph.'))
+
+    def test_pdf_tl_leading_paragraph_break(self):
+        tl = self._pdf_text(
+            b'BT /F1 12 Tf 14 TL 72 720 Td (Line one of the first paragraph.) Tj T* '
+            b'(Line two of the first paragraph.) Tj T* (Line three of the first paragraph.) Tj '
+            b'0 -24 Td (Line one of the second paragraph.) Tj T* (Line two of the second paragraph.) Tj ET')
+        self.assertIn('\n\n', tl)
+        doc = R.segment(tl)
+        self.assertEqual(len(doc['paragraphs']), 2)
+        self.assertTrue(doc['paragraphs'][1]['text'].startswith('Line one of the second paragraph.'))
+
+    def test_no_blank_wrapped_block_splits_at_short_sentence_line(self):
+        src = ('1. Introduction\n'
+               'Layered membrane sensors detect lead ions in water at very low levels and they respond linearly across the tested range of 0.05 to 5 mg/L [1].\n'
+               'They show a stable baseline in all experiments and the calibration curve remains nearly flat between measurements.\n'
+               'These results are briefly summarised here.\n'
+               'The next paragraph explains how the calibration curve was obtained in the laboratory using standard solutions.\n'
+               'It also describes the validation steps and the measured error bounds observed for each tested concentration.\n'
+               'Finally we compare the sensor with a commercial reference device under identical conditions.\n')
+        doc = R.segment(src)
+        self.assertEqual(len(doc['paragraphs']), 3)
+        self.assertTrue(doc['paragraphs'][1]['text'].endswith('These results are briefly summarised here.'))
+        self.assertTrue(doc['paragraphs'][2]['text'].startswith('The next paragraph explains'))
+        self.assertTrue(doc['paragraphs'][2]['text'].endswith('under identical conditions.'))
+        short = R.segment('Alpha one.\nBeta two.\nGamma three.\nDelta four.\n')
+        self.assertEqual(len(short['paragraphs']), 1)
+
+    def test_fullwidth_refs_and_letter_labels(self):
+        sp = R.extract_spans('\u5982\u5f0f\uff081\uff09\u4e0e\u8868 S1 \u53ca\u9644\u5f55 A \u6240\u793a\uff0c\u89c1 Appendix B \u4e0e Fig. S2\u3002')
+        self.assertEqual(dict(sp['refs']), {'eq:1': 1, 'table:s1': 1, 'app:a': 1, 'app:b': 1, 'fig:s2': 1})
+
+    def test_fullwidth_and_grouped_numbers(self):
+        sp = R.extract_spans('\u6570\u503c\u4e3a \uff11\uff0c\uff10\uff10\uff10 \u4e0e \uff10\uff0e\uff15\uff0c\u53e6\u89c1 \uff15\uff10\uff05 \u548c \uff0d\uff14\u3002')
+        self.assertEqual(dict(sp['numbers']), {'1000': 1, '0.5': 1, '50%': 1, '-4': 1})
+
+    def test_suggest_terms_skips_page_markers_and_weights_phrases(self):
+        src, _, _, _, _ = sample_bundle()
+        payload = R.suggest_terms(src, min_count=2, max_terms=60)
+        keys = [t['source'].lower() for t in payload['terms']]
+        self.assertNotIn('page', keys)
+        self.assertIn('layered membrane sensor', keys)
+        scores = [round(t['occurrences'] * (1.0 + 0.4 * (len(t['source'].split(' ')) - 1)), 6) for t in payload['terms']]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertLess(keys.index('layered membrane sensor'), keys.index('detection'))
+
+    def test_contract_required_dict_and_extra_aliases(self):
+        src, draft, gl, case, _ = sample_bundle()
+        rep = R.audit(src, draft, gl, case['case_id'])
+        self.assertEqual(R.contract_required({'output_contract': ['case_id', ' answer ']}), ['case_id', 'answer'])
+        self.assertEqual(R.contract_required({'required_fields': ['a', {'bad': 1}, ' b ']}), ['a', 'b'])
+        self.assertIsNone(R.contract_required({'output_contract': {'fields': 'x'}}))
+        self.assertIsNone(R.contract_required([]))
+        stubbed = copy.deepcopy(case)
+        stubbed['output_contract'] = {'required_fields': {'case_id': 'case id', 'bilingual_pairs': 'pairs', 'answer_notes': 'answers'}}
+        res = R.build_result(stubbed, rep)
+        cc = res['contract_check']
+        self.assertEqual(cc['required_fields'], ['case_id', 'bilingual_pairs', 'answer_notes'])
+        self.assertEqual(cc['aliased'], ['bilingual_pairs'])
+        self.assertEqual(cc['missing'], ['answer_notes'])
+        sc = R.selfcheck_result(res, stubbed)
+        self.assertFalse(sc['ok'])
+        self.assertTrue(any('answer_notes' in c for c in sc['checks']))
+        res2 = R.build_result(stubbed, rep, {'answer_notes': [{'question': 'What is the limit of detection?', 'answer': 'P003 reports 0.42 ug/L.', 'evidence': ['P003']}]})
+        self.assertEqual(res2['contract_check']['missing'], [])
+        self.assertEqual(res2['contract_check']['aliased'], ['bilingual_pairs'])
+        self.assertEqual(res2['answer_notes'][0]['evidence'], ['P003'])
+        self.assertTrue(R.selfcheck_result(res2, stubbed)['ok'])
+
+
 if __name__ == '__main__':
     unittest.main()

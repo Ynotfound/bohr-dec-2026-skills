@@ -511,10 +511,32 @@ def _last_string(stack, cmap):
 
 def _content_text(data, cmap, fonts=None):
     out = []
+    breaks = []
     stack = []
     last_x = None
     last_y = None
     cur = None
+    leading = 0.0
+    fresh = False
+
+    def newline(kind, gap=0.0):
+        try:
+            gap = abs(float(gap))
+        except (TypeError, ValueError):
+            gap = 0.0
+        if not out:
+            return
+        if out[-1].endswith('\n'):
+            if kind != 'bt' and breaks and breaks[-1][0] == len(out) - 1 and breaks[-1][1] == 'bt':
+                breaks[-1] = (len(out) - 1, kind, gap)
+            return
+        out.append('\n')
+        breaks.append((len(out) - 1, kind, gap))
+
+    def put(s):
+        if s:
+            out.append(s)
+
     for kind, val, is_hex in _tokens(data):
         if kind != 'op':
             stack.append((kind, val, is_hex))
@@ -530,46 +552,83 @@ def _content_text(data, cmap, fonts=None):
                     break
             cur = (fonts or {}).get(name)
         elif op == 'BT':
-            if out and not out[-1].endswith('\n'):
-                out.append('\n')
+            fresh = True
+            newline('bt')
         elif op == 'Tj':
             for item in reversed(stack):
                 if item[0] == 'str':
-                    out.append(_show_item(item, cur, cmap))
+                    put(_show_item(item, cur, cmap))
                     break
         elif op == 'TJ':
             for item in stack:
                 if item[0] == 'str':
-                    out.append(_show_item(item, cur, cmap))
+                    put(_show_item(item, cur, cmap))
                 elif item[0] == 'num' and item[1] <= -120:
                     out.append(' ')
         elif op in ("'", '"'):
-            out.append('\n')
+            newline('lead', leading)
+            fresh = False
+            if last_y is not None:
+                last_y -= leading
             for item in reversed(stack):
                 if item[0] == 'str':
-                    out.append(_show_item(item, cur, cmap))
+                    put(_show_item(item, cur, cmap))
                     break
+        elif op == 'TL':
+            nums = [item[1] for item in stack if item[0] == 'num']
+            if nums:
+                leading = nums[-1]
         elif op in ('Td', 'TD'):
             nums = [item[1] for item in stack if item[0] == 'num']
             if len(nums) >= 2:
                 tx, ty = nums[-2], nums[-1]
-                if abs(ty) > 0.01:
-                    out.append('\n')
-                elif tx > 0.01:
+                if op == 'TD':
+                    leading = -ty
+                if fresh:
+                    fresh = False
+                    if last_y is not None and abs(ty - last_y) > 0.01:
+                        newline('td', ty - last_y)
+                    last_y = ty
+                elif abs(ty) > 0.01:
+                    newline('td', ty)
+                    if last_y is not None:
+                        last_y += ty
+                elif tx > 0.01 and out:
                     out.append(' ')
         elif op == 'Tm':
             nums = [item[1] for item in stack if item[0] == 'num']
             if len(nums) >= 6:
                 x, y = nums[-2], nums[-1]
+                fresh = False
                 if last_y is not None and abs(y - last_y) > 1.0:
-                    out.append('\n')
-                elif last_x is not None and abs(x - last_x) > 1.0:
+                    newline('tm', y - last_y)
+                elif last_x is not None and abs(x - last_x) > 1.0 and out:
                     out.append(' ')
                 last_x, last_y = x, y
         elif op == 'T*':
-            out.append('\n')
+            newline('lead', leading)
+            fresh = False
+            if last_y is not None:
+                last_y -= leading
         stack = []
-    return ''.join(out)
+    text = ''.join(out)
+    if breaks:
+        group = {'td': 'text', 'lead': 'text', 'tm': 'tm'}
+        limits = {}
+        for grp in ('text', 'tm'):
+            vals = sorted(g for _, k, g in breaks if group.get(k) == grp and g > 0.001)
+            if len(vals) >= 3:
+                limits[grp] = vals[(len(vals) - 1) // 2] * 1.25
+        if limits:
+            marks = {idx: (bk, g) for idx, bk, g in breaks}
+            parts = []
+            for i, chunk in enumerate(out):
+                parts.append(chunk)
+                info = marks.get(i)
+                if info and group.get(info[0]) in limits and info[1] > limits[group[info[0]]]:
+                    parts.append('\n')
+            text = ''.join(parts)
+    return text
 
 
 def _clean_page_text(text):

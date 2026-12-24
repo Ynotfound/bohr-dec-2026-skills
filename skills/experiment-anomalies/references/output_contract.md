@@ -17,6 +17,7 @@
 ```text
 python3 -B analyze.py                                   # 默认：/input/case.json -> /app/output/result.json
 python3 -B analyze.py auto [--case CASE.json] [--outdir DIR] [--workdir DIR] [--extra-dir DIR ...] [--supplement FILE]
+                           [--max-bytes N] [--max-report-bytes N]
 python3 -B analyze.py check [RESULT.json] [--case CASE.json] [--extra-dir DIR ...]
 python3 -B analyze.py help
 ```
@@ -89,11 +90,12 @@ python3 -B anomaly_audit.py demo OUTDIR
 - 顶层别名副本（`setdefault`）：`possible_causes = cause_candidates`、`follow_up_experiments = next_experiments`、`change_records = change_log`、`sources = evidence`、`factor_comparison = factor_analysis`、`annotation = annotation_links`（若契约已声明同名键则使用契约回显的值）。
 - `options_used`：包含自适应性能收紧后的最终值（`max_change_points`、`max_mk_points`、`max_slope_points` 等）；触发条件：`cp_cost = Σ 指标数 × n³/4`，`>1.5e6` 时 `max_change_points≤12, max_slope_points≤150`，`>6e6` 时 `≤8`，`>25e6` 时 `≤6`；`est_points>5e4` 时 `max_mk_points≤250`，`>1.5e5` 时 `≤150` 且 `max_slope_points≤80`。
 - `runtime`：`{python, dependencies, deterministic: true}`。
+- `output_budget`（v4）：`{result_budget_bytes, report_budget_bytes, evidence_budget_bytes, result_bytes, truncated, steps[], omitted{...}, alias_compactions[], note}`；`result_bytes` 为写出前按 `indent=2` 计算的 `json.dumps` 字节数；`steps` 记录触发的压缩阶段（`evidence/trends/factor/inventory/quality/causes/anomalies/narratives/strings/nuclear*`）；`omitted` 记录被截断列表的原始数量与省略数；`truncated=true` 时 `limitations` 追加预算说明、`uncertainties` 追加 `{topic: "output_truncation"}`，`change_log` 记录 `step: "budget"`。
 
 ## 5. `check` 与 `verify` 检查项
 
 - 旧 `verify` 检查全部保留：`json_parse`、`result_is_object`、`required_keys`、`status_value`、`case_id_present`、`case_id_matches_case`、`case_json_readable`、`summary_counts`、`gaps_count`、`anomaly_ids_unique`、`anomaly_attribution_present`、`anomaly_traceability_fields`、`cause_strength_range`、`cause_sorted_desc`、`cause_target_refs`、`cause_evidence_shape`、`review_steps_executable`、`every_cause_has_step`、`next_experiments_linked`、`plan_sections`、`basis_and_risks_sections`、`confirmation_items_present`、`uncertainties_present`、`limitations_present`、`change_log_present`、`evidence_rows_resolvable`、`evidence_value_match`（仅不一致时追加失败项）。
-- `check` 追加：`result_file_exists`、`output_contract_fields_present`、`output_contract_echo_present`、`five_sections_present`、`result_trends_present`、`result_anomalies_present`、`evidence_index_present`、`materials_inventory_present`、`no_placeholder_markers`、`honest_empty_status`（0 点分析时必须为 `partial/insufficient_data`）、`unparsed_materials_disclosed`（有未解析材料时必须在 `conversion_hints` 或 `limitations/uncertainties` 披露）。`agent_claims` 中引用了清单外来源时写入 `warnings`。
+- `check` 追加：`result_file_exists`、`output_contract_fields_present`、`output_contract_echo_present`、`five_sections_present`、`result_trends_present`、`result_anomalies_present`、`evidence_index_present`、`materials_inventory_present`、`no_placeholder_markers`、`honest_empty_status`（0 点分析时必须为 `partial/insufficient_data`）、`unparsed_materials_disclosed`（有未解析材料时必须在 `conversion_hints` 或 `limitations/uncertainties` 披露）。`agent_claims` 中引用了清单外来源时写入 `warnings`。v4 另加 `output_within_budget`：`result.json` 实际字节数必须 ≤ `output_budget.result_budget_bytes`（旧结果无 `output_budget` 时视为通过）；`stats` 增加 `truncated` 与 `omitted_keys`。
 - 证据回读：在 result 目录、其上级、case 目录、`--extra-dir`、`/input`、`/app/work` 中按文件名查找异常 `source`（先按给定相对路径，再按 basename 递归查找，跳过 `output` 目录）；用 `sources.read_material` 重读该文件得表格，按 `(source, sheet)` 定位，找不到 sheet 时退回该文件第一张表；逐行比较 `y_raw` 与原始单元格解析值（相对容差 1e-6）。全部找不到时记 warning 并跳过行级核对（`evidence_rows_resolvable` 记 skipped 通过）。
 
 ## 6. 与旧版相同的 demo / baseline 产物
@@ -151,3 +153,21 @@ python3 -B anomaly_audit.py demo OUTDIR
 - 别名映射（归一化后仍不命中时）：`case_id`（含 `case_no/input_id/案例编号/任务编号/输入标识/任务标识`）、`status`（`运行状态/状态`）、`execution_status`、`summary`、`trends`、`anomalies`、`possible_causes → cause_candidates`、`review_steps`、`follow_up_experiments / next_steps / recommendations → next_experiments`、`risks_and_basis → basis_and_risks`、`五段/主结果/final_answer → five_sections`、`实验方案/experimental_plan/study_design/experimental_design → experiment_plan`、`factor/factor_comparison/因子对比/对比分析/对比结果/anova → factor_analysis`、`factor_comparisons → factor_analysis.comparisons`、`annotation/metadata/元数据/注释表/协变量 → annotation_links`、`材料/文件清单 → materials_inventory`、`数据清单 → data_inventory`、`数据质量/缺失 → data_quality`、`effort_note` 等走通用回退。
 - 未知字段通用回退对象包含：`note`、`summary`、`five_sections`、`evidence_ids`、`factor_highlights`（最多 8 条）、`result_trends`（最多 12 条）、`result_anomalies`（最多 12 条）、`cause_candidates`（最多 8 条精简）、`annotation_linked_series`；`filled_fields[field] = "generic_fallback"`。
 - `missing_fields` 始终为空（每个声明字段都有对应输出）；`fields_present[req]` 记录实际命中的顶层字段名或别名目标名。
+
+## 9. v4 输出预算（确定性压缩）
+
+大案例原样输出可达数 MB（197 条曲线样例在 v3 曾为 4.4 MB），会超出下游评审输入上限；`scripts/budget.py` 在 `finalize_result` 之后、写文件之前执行确定性压缩（无时间戳/随机数，同输入重跑字节一致），预算与记录均写入结果：
+
+| 产物 | 默认上限 | 调整方式 | 超限行为 |
+| --- | --- | --- | --- |
+| `result.json` | 120,000 字节（`MAX_RESULT_BYTES`） | `--max-bytes N` / `apply_output_budget(result, max_bytes=...)` | 分阶段裁剪明细列表 → 最多 4 级整体压缩 `nuclear`/`nuclear2..4`；`summary` 计数随输出列表重新同步 |
+| `report.md` | 70,000 字节（`MAX_REPORT_BYTES`） | `--max-report-bytes N` | 按 UTF-8 字符边界截断并附加“报告超过输出预算”说明 |
+| `evidence.json` | 40,000 字节（`MAX_EVIDENCE_BYTES`） | `evidence_payload(result, max_bytes=...)` | 逐条保留直到超限，记录 `truncated`、`note` 与保留数 |
+| stdout 摘要 | ~1–2 KB | 固定 | `auto` 只打印摘要 JSON（`output_budget{result_bytes, result_budget_bytes, truncated, omitted, report_bytes, evidence_bytes}`），不打印完整结果 |
+
+压缩顺序（仅在 `json_bytes(result) > max_bytes - 1200` 时启动；先无条件做别名去重）：
+
+1. **别名去重**（`_pre_slim`）：`sources == evidence` → 证据索引（前 40 条 `id/kind/source/row/metric`）；`factor_comparison == factor_analysis` → `{alias_of, n_factors, n_comparisons, n_notable, verdict_counts, comparisons_notable(≤6 条精简), levels(≤6)}`；`factor_comparisons == factor_analysis.comparisons` → 前 12 条精简投影；`task_context.task_text`→3000 字符、`task_md_excerpt`→1200 字符、`document_evidence[].excerpt`→240 字符；其他与规范字段完全重复且 >1200 字符的顶层副本 → `{alias_of, note, content_preview}`。
+2. **分阶段裁剪**（每阶段后 `_resync`，达标即停）：`evidence`≤30（按 `anomaly_row/factor_comparison/metadata_link/cause/agent_claim/trend` 优先级取舍，写 `evidence_summary.original_n_evidence`）；`trends` 8 条明细 + 24 条精简 + 其余聚合到 `trends_group_summary`；`factor_analysis` 比较 10 / notable 6 / 水平 8（`truncated` 记录原始数，`n_comparisons/n_notable/verdict_counts` 仍覆盖全体）；`annotation_links` 6；`column_mapping` 8、`data_inventory` 16、`materials_inventory` 24、`text_sources_summary` 16、`document_evidence` 10、`group_summaries` 12、`conversion_hints` 8、`no_control_scopes` 6、`unit_normalization.conversions` 16；`data_quality.flags` 16、`gaps` 12、`clusters`/`shared_timepoints`/`control_scopes` 各 6；`cause_candidates` 8、`review_steps` 12（优先每原因保留一条）、`next_experiments` 6；`anomalies` 12（保留 `attribution.label/dimension/value/cluster_size/share`、`source/row/metric` 等）；`five_sections` 每段 8 行×360 字符、`result_trends/result_anomalies` 8、`cause_narrative` 6、`limitations/uncertainties/confirmation_items` 10、`change_log` 12；全文字符串≤320、列表≤30。
+3. **整体压缩**（`nuclear`，最多 4 级逐级收紧）：恒等字段（`schema/skill/case_id/status/summary/output_contract/options_used/runtime/warnings` 等）原样保留，列表按级别降为 8/5/3/2（趋势 4/2/1/1），字符串 140/110/90/70 字符；`cause_candidates`/`review_steps`/`next_experiments` 用精简投影并补齐必需形状（`support/against/confound_risk/requires_expert_confirmation`、`targets{files,rows,fields}`、`instruction/pass_criterion/fail_action`），`experiment_plan` 与 `basis_and_risks` 缺失的必需小节约以占位说明补齐；异常始终保留 `attribution.label`（压缩丢失时从原始副本恢复）与 `source/row/metric`。
+4. **不变式维护**（`_resync`）：`summary.n_anomalies/n_clusters/n_cause_candidates/n_review_steps/n_next_experiments` = 实际输出列表长度；`cause.target_anomalies` 只保留仍输出的异常 id；保留的 `review_steps` 若 `cause_id` 已被裁剪则置 `null`，每个保留原因至少有一条复核步骤（缺失时补 `RS-AUTO-<cid>`）；`possible_causes = cause_candidates`、`follow_up_experiments = next_experiments`、`change_records = change_log` 保持完全一致。

@@ -1411,3 +1411,149 @@ class ZeroArgFactorTests(SkillTestBase):
         self.assertTrue(json.loads(chk.stdout)['ok'])
 
 # === end appended tests batch 122 ===
+
+
+class OutputBudgetTests(SkillTestBase):
+    def _stress_inputs(self, base):
+        inp = base / 'inputs'
+        inp.mkdir(parents=True, exist_ok=True)
+        for k in range(36):
+            lines = ['time_s,sample,batch,channel,signal_mV,strain_ue']
+            for t in range(16):
+                sig = 10.0 + 0.8 * t + 0.4 * math.sin(1.3 * t + k)
+                strain = 5.0 + 0.3 * t + 0.2 * math.cos(0.9 * t + k)
+                if k % 3 == 0 and t == 6:
+                    sig += 45.0
+                if k % 5 == 0 and t == 11:
+                    strain += 18.0
+                lines.append('%d,S%d,B%d,CH%02d,%.3f,%.3f' % (t, k % 4 + 1, k % 2 + 1, k, sig, strain))
+            (inp / ('channel_%02d.csv' % k)).write_text(NL.join(lines) + NL, encoding='utf-8')
+        obj = {'description': 'Fictional calibration stress input for output-budget tests.', 'results': {}}
+        for e in range(4):
+            vals = [round(1.0 + 0.05 * e + 0.01 * s, 3) for s in range(9)]
+            if e == 1:
+                vals[-1] = 2.4
+            obj['results']['est_%d' % e] = {'rmse': vals}
+        (inp / 'results.json').write_text(json.dumps(obj), encoding='utf-8')
+        case = {'case_id': 'budget-stress-fictional-901',
+                'title': 'Fictional multi-file stress case for output budget',
+                'task': 'Explain the fictional channel traces in the 36 CSV files and the nested results.json; five sections required.',
+                'inputs': ['channel_%02d.csv' % k for k in range(36)] + ['results.json'],
+                'output_contract': {'fields': ['case_id', 'status', 'trends', 'anomalies', 'possible_causes', 'review_steps',
+                                                'follow_up_experiments', 'experiment_plan', 'basis_and_risks',
+                                                'confirmation_items', 'five_sections', 'factor_comparison']}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False, indent=2), encoding='utf-8')
+        return cp, inp
+
+    def _assert_budget_invariants(self, r, out, budget):
+        self.assertLessEqual((out / 'result.json').stat().st_size, budget)
+        self.assertLessEqual((out / 'report.md').stat().st_size, 70000)
+        self.assertLessEqual((out / 'evidence.json').stat().st_size, 40000)
+        ob = r['output_budget']
+        self.assertEqual(ob['result_budget_bytes'], budget)
+        self.assertEqual(ob['report_budget_bytes'], 70000)
+        self.assertEqual(ob['evidence_budget_bytes'], 40000)
+        self.assertTrue(ob['truncated'])
+        self.assertTrue(ob['steps'])
+        self.assertTrue(ob['omitted'])
+        s = r['summary']
+        self.assertEqual(s['n_anomalies'], len(r['anomalies']))
+        self.assertEqual(s['n_clusters'], len(r['clusters']))
+        self.assertEqual(s['n_cause_candidates'], len(r['cause_candidates']))
+        self.assertEqual(s['n_review_steps'], len(r['review_steps']))
+        self.assertEqual(s['n_next_experiments'], len(r['next_experiments']))
+        self.assertEqual(r['possible_causes'], r['cause_candidates'])
+        self.assertEqual(r['follow_up_experiments'], r['next_experiments'])
+        self.assertEqual(r['change_records'], r['change_log'])
+        aids = {a['id'] for a in r['anomalies']}
+        for a in r['anomalies']:
+            self.assertIsInstance(a.get('attribution'), dict)
+            self.assertTrue(a['attribution'].get('label'))
+            self.assertTrue(a.get('source'))
+            self.assertNotIn(a.get('row'), (None, ''))
+            self.assertTrue(a.get('metric'))
+        cids = {c['id'] for c in r['cause_candidates']}
+        stepped = {st.get('cause_id') for st in r['review_steps']}
+        self.assertTrue(cids <= stepped)
+        for c in r['cause_candidates']:
+            self.assertTrue(c.get('support'))
+            self.assertIsInstance(c.get('against'), list)
+            self.assertTrue(c.get('confound_risk'))
+            self.assertTrue(c.get('requires_expert_confirmation'))
+            for ref in c.get('target_anomalies') or []:
+                self.assertIn(ref, aids)
+        self.assertTrue(any('预算' in str(x) or 'budget' in str(x).lower() for x in r['limitations']))
+        self.assertTrue(any(isinstance(u, dict) and u.get('topic') == 'output_truncation' for u in r['uncertainties']))
+
+    def test_multi_file_stress_stays_within_budget(self):
+        base = self.make_tmp()
+        cp, inp = self._stress_inputs(base)
+        out = base / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-600:])
+        self.assertLessEqual(len(res.stdout.encode('utf-8')), 4000)
+        summ = json.loads(res.stdout)
+        self.assertTrue(summ['ok'])
+        self.assertTrue(summ['output_budget']['truncated'])
+        self.assertEqual(summ['output_budget']['result_budget_bytes'], 120000)
+        self.assertLessEqual(summ['output_budget']['result_bytes'], 120000)
+        r = read_json(out / 'result.json')
+        self.assertEqual(r['output_contract']['missing_fields'], [])
+        self.assertTrue(all(r['five_sections'].get(sec) for sec in FIVE))
+        self._assert_budget_invariants(r, out, 120000)
+        chk = run_analyze('check', out / 'result.json', cp, '--extra-dir', inp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-600:])
+        cj = json.loads(chk.stdout)
+        self.assertTrue(cj['ok'])
+        self.assertTrue(cj['stats']['truncated'])
+        self.assertTrue(any(c['name'] == 'output_within_budget' and c['ok'] for c in cj['checks']))
+        # deterministic bytes on rerun
+        out2 = base / 'out2'
+        res2 = run_analyze('auto', '--case', cp, '--outdir', out2, '--workdir', base / 'work2')
+        self.assertEqual(res2.returncode, 0, msg=(res2.stdout + res2.stderr)[-400:])
+        for rel in ('result.json', 'report.md', 'evidence.json'):
+            self.assertEqual((out / rel).read_bytes(), (out2 / rel).read_bytes(), msg=rel)
+        # a tighter custom budget is honored and the result still verifies
+        out3 = base / 'out3'
+        res3 = run_analyze('auto', '--case', cp, '--outdir', out3, '--workdir', base / 'work3', '--max-bytes', '60000')
+        self.assertEqual(res3.returncode, 0, msg=(res3.stdout + res3.stderr)[-400:])
+        r3 = read_json(out3 / 'result.json')
+        self._assert_budget_invariants(r3, out3, 60000)
+        chk3 = run_analyze('check', out3 / 'result.json', cp)
+        self.assertEqual(chk3.returncode, 0, msg=chk3.stdout[-600:])
+        self.assertTrue(json.loads(chk3.stdout)['ok'])
+
+    def test_small_case_not_truncated_and_report_cap(self):
+        base = self.make_tmp()
+        vals = [round(1.0 + 0.2 * t + (2.5 if t == 5 else 0.0), 2) for t in range(10)]
+        (base / 'data.csv').write_text('time_s,sample,signal\n' + NL.join('%d,S1,%.2f' % (t, v) for t, v in enumerate(vals)) + NL, encoding='utf-8')
+        cp = base / 'case.json'
+        cp.write_text(json.dumps({'case_id': 'budget-small-fictional-902', 'inputs': ['data.csv'],
+                                  'output_contract': {'fields': ['case_id', 'status', 'five_sections']}}), encoding='utf-8')
+        out = base / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        self.assertLessEqual(len(res.stdout.encode('utf-8')), 3000)
+        r = read_json(out / 'result.json')
+        ob = r['output_budget']
+        self.assertFalse(ob['truncated'])
+        self.assertEqual(ob['steps'], [])
+        self.assertEqual(ob['omitted'], {})
+        self.assertLessEqual((out / 'result.json').stat().st_size, 120000)
+        self.assertEqual(r['possible_causes'], r['cause_candidates'])
+        self.assertEqual(r['follow_up_experiments'], r['next_experiments'])
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+        out2 = base / 'out_cap'
+        res2 = run_analyze('auto', '--case', cp, '--outdir', out2, '--workdir', base / 'work_cap', '--max-report-bytes', '3000')
+        self.assertEqual(res2.returncode, 0, msg=(res2.stdout + res2.stderr)[-400:])
+        rep = (out2 / 'report.md').read_text('utf-8')
+        self.assertLessEqual((out2 / 'report.md').stat().st_size, 3000)
+        self.assertIn('报告超过输出预算', rep)
+        r2 = read_json(out2 / 'result.json')
+        self.assertEqual(r2['output_budget']['report_budget_bytes'], 3000)
+        self.assertFalse(r2['output_budget']['truncated'])
+
+# === end appended tests batch 131 ===

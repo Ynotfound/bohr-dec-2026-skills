@@ -1,6 +1,6 @@
 ---
 name: experiment-anomalies
-description: "实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线、光谱或计算实验输出（如多 split、多 estimator 的指标汇总），或附带元数据/样本说明工作表，并要求判断趋势、定位异常点、比较因子与设计水平差异、排查可能原因、给出复核步骤、实验方案或下一轮实验建议时触发。技能离线运行、只用 Python 标准库、确定性可复现：先清点 /input 材料并做数据质量/单位口径（含按列语义区分的 % 与应变百分比）筛查，再读取宽表/堆叠工作表/嵌套 JSON 长表并识别注释表（元数据）及其字段链接，然后做 Theil-Sen + Mann-Kendall 趋势、两段稳健直线拐点检验、去趋势残差 modified z 与留一局部偏离的异常判定，按批次/通道/样本/组别/时间点聚类归因，并用共享区组/配对区组做因子-设计对比（水平差异、区组特异离群、无可检测差异）；输出五段内容（结果趋势、异常点、可能原因、复核步骤、后续实验建议）以及实验方案、依据与风险、确认项，回显任意形态的 output_contract 字段，并保留 case_id、诚实状态、来源引用、不确定性与变更记录。English keywords: experimental results interpretation, anomaly investigation, root cause triage, trend test, change point, saturation, data quality, factor comparison, paired blocks, metadata annotation linking, review steps, follow-up experiments, offline deterministic, stdlib only."
+description: "实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线、光谱或计算实验输出（如多 split、多 estimator 的指标汇总），或附带元数据/样本说明工作表，并要求判断趋势、定位异常点、比较因子与设计水平差异、排查可能原因、给出复核步骤、实验方案或下一轮实验建议时触发。技能离线运行、只用 Python 标准库、确定性可复现：先清点 /input 材料并做数据质量/单位口径（含按列语义区分的 % 与应变百分比）筛查，再读取宽表/堆叠工作表/嵌套 JSON 长表并识别注释表（元数据）及其字段链接，然后做 Theil-Sen + Mann-Kendall 趋势、两段稳健直线拐点检验、去趋势残差 modified z 与留一局部偏离的异常判定，按批次/通道/样本/组别/时间点聚类归因，并用共享区组/配对区组做因子-设计对比（水平差异、区组特异离群、无可检测差异）；输出五段内容（结果趋势、异常点、可能原因、复核步骤、后续实验建议）以及实验方案、依据与风险、确认项，回显任意形态的 output_contract 字段，并保留 case_id、诚实状态、来源引用、不确定性与变更记录。输出受确定性预算约束（result.json 默认 ≤120KB、report.md ≤70KB、evidence.json ≤40KB，截断与原始数量记录在 output_budget，stdout 仅打印摘要）。English keywords: experimental results interpretation, anomaly investigation, root cause triage, trend test, change point, saturation, data quality, factor comparison, paired blocks, metadata annotation linking, review steps, follow-up experiments, offline deterministic, stdlib only."
 ---
 
 # 实验结果解读与异常排查（experiment-anomalies）
@@ -18,7 +18,7 @@ python3 -B /skills/weekly-skill/scripts/analyze.py
 
 - 自动读取 `/input/case.json`（缺失时回退到 `/app/work/case.json`），以及 `/input`、case 同目录、`/app/work`（含 `extracted/`）下的全部材料，最多发现 800 个文件。
 - 自动写出：`/app/output/result.json`（最终提交）、`/app/output/report.md`（中文报告）、`/app/output/evidence.json`（证据索引）。
-3. **确认成功**：退出码 0；stdout 摘要 JSON 中 `ok=true`、`contract_missing=[]`；记下 `status`、`n_tables`、`n_rows`、`n_series_analysed`、`n_anomalies`、`n_factors`、`n_factor_comparisons`、`n_factor_notable`、`n_metadata_linked`；`result_path` 指向 `/app/output/result.json`，且 `result.json` 里 `case_id` 保留、`five_sections` 五键齐全。
+3. **确认成功**：退出码 0；stdout 摘要 JSON 中 `ok=true`、`contract_missing=[]`；记下 `status`、`n_tables`、`n_rows`、`n_series_analysed`、`n_anomalies`、`n_factors`、`n_factor_comparisons`、`n_factor_notable`、`n_metadata_linked`；`result_path` 指向 `/app/output/result.json`，且 `result.json` 里 `case_id` 保留、`five_sections` 五键齐全。stdout 摘要还含 `output_budget`（`result_bytes`、`result_budget_bytes`、`report_bytes`、`evidence_bytes`、`truncated`、`omitted` 键名列表）；**不要把完整 `result.json` 打印到对话/日志**，需要引用时只看 `five_sections` 或 stdout 摘要（大案例输出已由预算自动压缩，见「输出预算」一节）。
 4. **可选自检**：`python3 -B /skills/weekly-skill/scripts/analyze.py check /app/output/result.json /input/case.json`（`ok=true` 退出码 0；失败时按 `errors` 修正后重跑）。
 
 - **永不静默退出**：即使 `/input/case.json` 缺失、损坏或内部异常，也会写出诚实的 `result.json`（`status=insufficient_data`/`partial`、`status_reasons`、`input_errors`、`five_sections`），退出码 0。
@@ -30,6 +30,7 @@ python3 -B /skills/weekly-skill/scripts/analyze.py
 python3 -B /skills/weekly-skill/scripts/analyze.py auto \
   --case /input/case.json --outdir /app/output --workdir /app/work \
   --extra-dir /app/work/extracted --supplement /app/work/agent_notes.json
+python3 -B /skills/weekly-skill/scripts/analyze.py auto --max-bytes 120000 --max-report-bytes 70000
 python3 -B /skills/weekly-skill/scripts/analyze.py check /app/output/result.json /input/case.json
 ```
 
@@ -66,6 +67,22 @@ python3 -B /skills/weekly-skill/scripts/analyze.py check /app/output/result.json
 | 诚实与可核验 | `case_id`、`status/status_reasons`、`summary`、`data_inventory`（含 `annotation` 标记）、`materials_inventory`、`input_errors`、`evidence`、`evidence_summary`、`document_evidence`、`conversion_hints`、`task_context`、`options_used`、`uncertainties`、`limitations`、`change_log`、`output_contract`、`five_sections`、`skill` |
 
 完整字段定义见 `references/output_contract.md`；统计规则与阈值见 `references/rules.md`；R01–R12 原因规则见 `references/cause_rules.md`。
+
+## 输出预算（防止下游输入过大）
+
+大案例（几百条曲线、多文件、多工作表）若原样输出，`result.json` 可达数 MB，会撑爆下游评审/模型输入（v3 即因输出过大被判 0 分）。因此 `analyze.py` 在写出前执行**确定性**预算压缩（无时间戳/随机数，同输入重跑字节一致）：
+
+| 产物 | 默认上限 | 说明 |
+| --- | --- | --- |
+| `result.json` | 120,000 字节（`--max-bytes N` 可调） | 先别名去重（`sources`→索引、重复副本/`factor_comparison`→`alias_of` 精简投影），再按阶段收紧：证据 ≤30、趋势 8 明细 + 24 精简 + 其余聚合到 `trends_group_summary`、因子对比 10/notable 6/水平 8、`column_mapping` 8、`data_inventory` 16、`materials_inventory` 24、原因 8、复核步骤 12、下一轮实验 6、异常 12、五段每段 8 行×360 字符；仍超预算时进入最多 4 级整体压缩（`nuclear`/`nuclear2..4`）。 |
+| `report.md` | 70,000 字节（`--max-report-bytes N` 可调） | 超限按 UTF-8 安全截断并附“报告超过输出预算”说明。 |
+| `evidence.json` | 40,000 字节 | 超限按条目截断并记录保留数与 `truncated`。 |
+| stdout 摘要 | ~1–2 KB | 只打印摘要 JSON（含 `output_budget`）；`auto` 不打印完整结果。 |
+
+- 预算与截断记录在 `result.json` 的 `output_budget`：`result_budget_bytes`、`report_budget_bytes`、`evidence_budget_bytes`、`result_bytes`、`truncated`、`steps`（触发的阶段）、`omitted`（被截断列表与原数量）、`alias_compactions`；截断时 `limitations` 追加预算说明、`uncertainties` 追加 `{topic: "output_truncation"}`，`change_log` 记录 `step: "budget"`。
+- 压缩只裁剪明细列表与长文本，不改变统计口径：`_resync` 让 `summary` 计数等于实际输出列表长度、过滤失效的原因目标引用、清理失效的 `cause_id`、为保留原因补齐复核步骤，并保持 `possible_causes / follow_up_experiments / change_records` 与规范字段完全一致；`output_contract` 与 `summary` 不裁剪；`check` 新增 `output_within_budget` 检查（文件字节 ≤ 记录预算）并在 `stats` 输出 `truncated`/`omitted_keys`。
+- 典型规模（自造虚构样例）：单表小案例 ~109 KB、`truncated=false`；36 文件×2 指标压力样例 ~93 KB、`truncated=true`；197 条曲线 + 工作簿样例 ~87 KB（v3 原样 4.4 MB）；12 表工作簿 + 长论文样例 ~99 KB；`--max-bytes 60000` 时压力样例 ~54 KB 且 `check` 仍通过。
+- 预算低于 ~40,000 字节时最小诚实结果可能仍略超（`check` 会如实报 `output_within_budget` 失败）；请保持默认 120,000 或 ≥40,000。需要更小输出时优先 `--max-bytes 60000`，并只看 `five_sections`/摘要，不要在对话里粘贴完整 JSON。
 
 ## 结合运行环境工具（可选，用于未解析材料）
 
@@ -117,6 +134,7 @@ python3 -B /skills/weekly-skill/scripts/analyze.py check /app/output/result.json
 - 拐点只定位到采样点；极平滑序列可能出现可疑跳跃，只作待确认假设。
 - 缺测不插补；饱和段排除出统计但不删除原始行号。
 - 大表自适应性能：总点数很大时自动收紧 `max_change_points`（超过则跳过拐点并记录原因）、`max_mk_points`（Mann–Kendall 等步长抽样并在 `trend.method` 注明）与 `max_slope_points`，生效值见 `options_used`；文件发现上限 800 个（超限时只解析先发现的材料并保留清单）。
+- 输出预算：大案例的 `result.json`（默认 ≤120,000 字节）、`report.md`（≤70,000 字节）、`evidence.json`（≤40,000 字节）会被确定性压缩，明细列表条数有上限（见「输出预算」），压缩与省略数量记录在 `output_budget`；若把 `--max-bytes` 设得低于 ~40,000，最小诚实结果仍可能略超，`check` 会如实报 `output_within_budget` 失败。
 - 全程离线、确定性、仅 Python 3.10+ 标准库（可选依赖 pandas/scipy/pypdf/fitz 仅在环境中已安装且有用时尝试，不要求）。
 - 本仓库 `assets/` 全部是**虚构合成样例**，不代表任何真实实验或官方评分答案。
 

@@ -26,8 +26,12 @@ import anomaly_audit as A  # noqa: E402
 import engine  # noqa: E402
 import sources as S  # noqa: E402
 import tables as T  # noqa: E402
+try:
+    import budget as B  # noqa: E402
+except Exception:  # pragma: no cover - budget pass is best effort
+    B = None
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 DEFAULT_OUTDIR = '/app/output'
 DEFAULT_WORKDIR = '/app/work'
 DEFAULT_CASE_CANDIDATES = ('/input/case.json', '/app/work/case.json', '/input/input.json',
@@ -1129,7 +1133,7 @@ def _skeleton_result(ctx, opts, reason):
             'confirmation_items': [], 'uncertainties': [], 'limitations': [reason], 'change_log': []}
 
 
-def run_auto(case_path=None, outdir=None, workdir=None, extra_dirs=None, supplement=None):
+def run_auto(case_path=None, outdir=None, workdir=None, extra_dirs=None, supplement=None, max_bytes=None, max_report_bytes=None):
     outdir = Path(outdir or DEFAULT_OUTDIR)
     workdir = Path(workdir or DEFAULT_WORKDIR)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -1252,14 +1256,39 @@ def run_auto(case_path=None, outdir=None, workdir=None, extra_dirs=None, supplem
             except OSError:
                 continue
     result = finalize_result(result, case_info, sup)
+    if B is not None:
+        try:
+            result = B.apply_output_budget(result, max_bytes=max_bytes, max_report_bytes=max_report_bytes)
+        except Exception as exc:
+            result.setdefault('warnings', []).append('output budget pass failed: %s' % str(exc)[:140])
+    ob = result.get('output_budget') or {}
+    result['change_log'].append({'step': 'budget', 'detail': 'result.json bytes=%s budget=%s truncated=%s omitted=%s' % (
+        B.finalize_budget(result) if B is not None else '-', ob.get('result_budget_bytes'),
+        ob.get('truncated'), ','.join(sorted(ob.get('omitted') or {}))[:140] or 'none')})
     result['change_log'].append({'step': 'write', 'detail': 'wrote result.json, report.md, evidence.json; top-level keys=%d; status=%s' % (len(result), result.get('status'))})
-    A.write_json(outdir / 'result.json', result)
-    (outdir / 'evidence.json').write_text(json.dumps({'case_id': result['case_id'], 'n_evidence': len(result.get('evidence') or []),
-                                                      'evidence': result.get('evidence') or []}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+    try:
+        A.write_json(outdir / 'result.json', result)
+    except Exception as exc:
+        (outdir / 'result.json').write_text(json.dumps(result, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8', newline='\n')
+        result.setdefault('warnings', []).append('indented write failed, compact JSON written: %s' % str(exc)[:120])
+    try:
+        if B is not None:
+            ev_payload = B.evidence_payload(result)
+        else:
+            ev_payload = {'case_id': result['case_id'], 'n_evidence': len(result.get('evidence') or []),
+                          'evidence': result.get('evidence') or []}
+        (outdir / 'evidence.json').write_text(json.dumps(ev_payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+    except Exception:
+        pass
     try:
         report = render_full_report(result)
     except Exception as exc:
         report = '# experiment-anomalies report (fallback)\n\n- case_id: %s\n- status: %s\n- report render error: %s\n' % (result.get('case_id'), result.get('status'), str(exc)[:160])
+    if B is not None:
+        try:
+            report = B.cap_report(report, max_report_bytes)
+        except Exception:
+            pass
     (outdir / 'report.md').write_text(report, encoding='utf-8', newline='\n')
     return result
 
@@ -1307,6 +1336,19 @@ def check_result(result_path, case_path=None, extra_dirs=None):
     chk('evidence_index_present', isinstance(ev, list) and (len(ev) >= 1 or npts == 0), 'n=%s' % (len(ev) if isinstance(ev, list) else None))
     mi = r.get('materials_inventory')
     chk('materials_inventory_present', isinstance(mi, list), 'n=%s' % (len(mi) if isinstance(mi, list) else 'None'))
+    stats_note = {}
+    ob = r.get('output_budget')
+    if isinstance(ob, dict):
+        lim = ob.get('result_budget_bytes') or 0
+        try:
+            actual = result_path.stat().st_size
+        except OSError:
+            actual = 0
+        chk('output_within_budget', (not lim) or actual <= lim,
+            'bytes=%s budget=%s truncated=%s omitted=%d' % (actual, lim, ob.get('truncated'), len(ob.get('omitted') or {})))
+        stats_note = {'truncated': bool(ob.get('truncated')), 'omitted_keys': sorted((ob.get('omitted') or {}).keys())}
+    else:
+        checks.append({'name': 'output_within_budget', 'ok': True, 'detail': 'output_budget not recorded (older result)'})
     txt = json.dumps(r, ensure_ascii=False).lower()
     bad_ph = [w for w in ('analysis in progress', 'placeholder text', 'lorem ipsum', 'todo: fill', 'fixme') if w in txt]
     chk('no_placeholder_markers', not bad_ph, 'found=%s' % bad_ph)
@@ -1332,6 +1374,7 @@ def check_result(result_path, case_path=None, extra_dirs=None):
                   'n_next_experiments': len(r.get('next_experiments') or []), 'n_evidence': len(r.get('evidence') or []),
                   'n_materials': len(r.get('materials_inventory') or []), 'status': r.get('status'),
                   'contract_missing': oc.get('missing_fields', [])})
+    stats.update(stats_note)
     return {'ok': not errors, 'checks': checks, 'errors': errors, 'warnings': warnings, 'stats': stats}
 
 
@@ -1426,6 +1469,7 @@ USAGE = '''experiment-anomalies analyze.py (v%s)
   python3 -B analyze.py
       auto mode with defaults: case=/input/case.json, outdir=/app/output, workdir=/app/work
   python3 -B analyze.py auto [--case CASE.json] [--outdir DIR] [--workdir DIR] [--extra-dir DIR ...] [--supplement FILE]
+                             [--max-bytes N] [--max-report-bytes N]
   python3 -B analyze.py check [RESULT.json] [--case CASE.json] [--extra-dir DIR ...]
 
 auto always writes result.json/report.md/evidence.json (honest skeleton on failure).
@@ -1475,12 +1519,17 @@ def main(argv=None):
         ap.add_argument('--workdir', default=DEFAULT_WORKDIR)
         ap.add_argument('--extra-dir', action='append', default=[])
         ap.add_argument('--supplement', default=None)
+        ap.add_argument('--max-bytes', dest='max_bytes', type=int, default=None,
+                        help='result.json output budget in bytes (default 120000)')
+        ap.add_argument('--max-report-bytes', dest='max_report_bytes', type=int, default=None,
+                        help='report.md output budget in bytes (default 70000)')
         try:
             a = ap.parse_args(argv)
         except SystemExit as exc:
             return int(exc.code or 0)
         try:
-            result = run_auto(case_path=a.case, outdir=a.outdir, workdir=a.workdir, extra_dirs=a.extra_dir, supplement=a.supplement)
+            result = run_auto(case_path=a.case, outdir=a.outdir, workdir=a.workdir, extra_dirs=a.extra_dir,
+                              supplement=a.supplement, max_bytes=a.max_bytes, max_report_bytes=a.max_report_bytes)
         except Exception as exc:
             _print_json({'ok': False, 'error': '%s: %s' % (type(exc).__name__, str(exc)[:200])})
             return 2
@@ -1499,6 +1548,14 @@ def main(argv=None):
                    'n_metadata_linked': (result.get('summary') or {}).get('n_metadata_linked'),
                    'evidence_path': str(Path(a.outdir) / 'evidence.json'),
                    'five_sections': list((result.get('five_sections') or {}).keys())}
+        ob = result.get('output_budget') or {}
+        summary['output_budget'] = {'result_bytes': ob.get('result_bytes'), 'result_budget_bytes': ob.get('result_budget_bytes'),
+                                    'truncated': bool(ob.get('truncated')), 'omitted': sorted((ob.get('omitted') or {}).keys())}
+        try:
+            summary['output_budget']['report_bytes'] = (Path(a.outdir) / 'report.md').stat().st_size
+            summary['output_budget']['evidence_bytes'] = (Path(a.outdir) / 'evidence.json').stat().st_size
+        except OSError:
+            pass
         _print_json(summary)
         return 0
     if cmd == 'check':

@@ -977,6 +977,8 @@ def build_writing_report(project_root, audit, spec=None, constraints=None, mater
                 for b in info.get("bib_entries") or [] if b.get("key")}
     citation_map = []
     for key in cite_keys:
+        if len(citation_map) >= 100:
+            break
         citation_map.append({"key": key, "defined": (key in defined) if defined else None,
                              "defined_in": bib_locs.get(key) or ({"source": "bibitem"} if key in bibitems else None),
                              "occurrences": cite_locs.get(key, [])})

@@ -329,7 +329,8 @@ def auto_fill(name, ctx):
                              "draft", "main", "final", "fixed", "repaired", "revised",
                              "authored", "delivered", "output"):
         return value("tex")
-    if n.endswith("tex") and not has("report", "check", "spec", "log", "path", "file", "dir"):
+    if n.endswith("tex") and not has("report", "check", "spec", "log", "path", "file", "dir",
+                                  "bib", "cite", "ref", "pdf"):
         return value("tex")
     if has("artifact", "deliverable", "outputfile", "filelist", "produced", "generatedfile",
            "outputpath", "targetfile", "createdfile", "writtenfile") or n in (

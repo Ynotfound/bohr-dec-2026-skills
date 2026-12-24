@@ -798,6 +798,8 @@ class RunFlowTests(_Base):
         self.assertEqual(res["inputs"]["main"], "main.tex")
         self.assertEqual(res["status"], "complete")
         self.assertEqual([c["rule"] for c in res["changes"]], ["escape_text_special"])
+        self.assertIn("materials/main.tex", res["inputs"]["materials"])
+        self.assertIsInstance(res["writing"]["source_mapping"]["number_map"], list)
         self.assertFalse((out / "repaired" / "resources.yaml").exists())
         # explicit --project override
         other = self.tmp / "explicit"
@@ -1093,6 +1095,9 @@ class IncrementalTests(_Base):
         self.assertEqual(auto_fill("title", bare), (None, False))
         self.assertEqual(auto_fill("word_count_limit", bare), (None, False))
         self.assertEqual(auto_fill("document_class", bare), ("article", True))
+        self.assertEqual(auto_fill("bibtex", ctx), (None, False))
+        self.assertEqual(auto_fill("pdflatex", ctx), (None, False))
+        self.assertEqual(auto_fill("engine_version", bare), ("pdfTeX, Version 3.14", True))
 
     def test_constraint_extraction_nested_list_range_and_chinese(self):
         nested = extract_constraints({"limits": {"words": {"max": 120, "min": 80}}}, "", None)

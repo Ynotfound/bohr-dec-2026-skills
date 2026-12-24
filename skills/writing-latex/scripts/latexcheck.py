@@ -913,13 +913,6 @@ def _run_pipeline(args, case, out, case_path, case_error):
             continue
     exclude_paths = [q for q in [case_path if case_path.is_file() else None,
                                  task_path if task_path.is_file() else None, out, work] if q]
-    if disc.get("project_root"):
-        for rel in disc.get("project_files") or []:
-            if str(rel).lower().endswith((".tex", ".bib", ".sty", ".cls", ".bst", ".def", ".clo")):
-                try:
-                    exclude_paths.append(Path(disc["project_root"]) / rel)
-                except (TypeError, ValueError):
-                    continue
     materials = gather_materials(material_roots, exclude_paths=exclude_paths, case=case,
                                  task_text=disc.get("task_text") or "", warnings=disc_warnings)
     constraints = extract_constraints(case, disc.get("task_text") or "", spec)
@@ -1144,7 +1137,7 @@ def cmd_writing(args):
         mp = Path(args.materials)
         if mp.is_dir():
             try:
-                mats = gather_materials([mp], exclude_paths=[Path(args.project)], case=case,
+                mats = gather_materials([mp], exclude_paths=[], case=case,
                                         task_text=task_text)
             except Exception as exc:
                 raise ValueError("materials could not be collected: " + type(exc).__name__) from None

@@ -931,3 +931,228 @@ class RobustnessTest(TmpCase):
         self.assertEqual(res["preview"], res["render_record"]["previews"][0])
         self.assertGreaterEqual(res["evidence_count"], 5)
         self.assertTrue(res["verification_ok"])
+
+
+def make_structural_case(root):
+    """Synthetic template/starting deck with Section Header slides that own no body placeholder."""
+    tpl = {
+        "theme": {"name": "T", "major": "Calibri Light", "minor": "Calibri", "accent": "1F4E79", "text": "1F1F1F"},
+        "slides": [],
+        "layouts": [
+            {"name": "Title Slide", "type": "title", "placeholders": [
+                {"type": "ctrTitle", "x": 0.85, "y": 1.55, "cx": 11.65, "cy": 1.5, "sz": 3600},
+                {"type": "subTitle", "x": 0.85, "y": 3.35, "cx": 11.65, "cy": 1.3, "sz": 2200},
+                {"type": "ftr", "x": 0.85, "y": 6.95, "cx": 9.5, "cy": 0.35, "sz": 1000, "text": "SYNTH FOOTER"},
+                {"type": "sldNum", "x": 11.15, "y": 6.95, "cx": 1.35, "cy": 0.35, "sz": 1000}]},
+            {"name": "Title and Content", "type": "obj", "placeholders": [
+                {"type": "title", "x": 0.85, "y": 0.45, "cx": 11.65, "cy": 1.35, "sz": 3200},
+                {"type": "body", "x": 0.85, "y": 1.95, "cx": 11.65, "cy": 4.4, "sz": 2000},
+                {"type": "ftr", "x": 0.85, "y": 6.95, "cx": 9.5, "cy": 0.35, "sz": 1000, "text": "SYNTH FOOTER"},
+                {"type": "sldNum", "x": 11.15, "y": 6.95, "cx": 1.35, "cy": 0.35, "sz": 1000}]},
+            {"name": "Section Header", "type": "secHead", "placeholders": [
+                {"type": "title", "x": 0.85, "y": 2.2, "cx": 11.65, "cy": 1.5, "sz": 3200},
+                {"type": "ftr", "x": 0.85, "y": 6.95, "cx": 9.5, "cy": 0.35, "sz": 1000, "text": "SYNTH FOOTER"},
+                {"type": "sldNum", "x": 11.15, "y": 6.95, "cx": 1.35, "cy": 0.35, "sz": 1000}]}]}
+    start = {
+        "theme": {"name": "O", "major": "Times New Roman", "minor": "Arial", "accent": "7F3F00", "text": "222222"},
+        "layouts": tpl["layouts"],
+        "slides": [
+            {"layout": "Title Slide", "title": "Lab meeting draft", "body": ["Weekly seminar draft"],
+             "title_style": {"font": "Arial", "sz": 3600}, "body_style": {"font": "Arial", "sz": 2400}},
+            {"layout": "Section Header", "title": "Background", "title_style": {"font": "Arial", "sz": 3200}},
+            {"layout": "Title and Content", "title": "Rate performance",
+             "body": ["Sample A delivered 312 mAh g-1 at 0.2 A g-1 in the rate test.",
+                      "Sample B retained 87.3% after 1200 cycles at 1.0 A g-1."],
+             "title_style": {"font": "Arial", "sz": 3200}, "body_style": {"font": "Arial", "sz": 2400}},
+            {"layout": "Section Header", "title": "Methods overview", "title_style": {"font": "Arial", "sz": 3200}}]}
+    case_dir = Path(root) / "case"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    S.build_deck_from_spec(tpl).write(str(case_dir / "template.pptx"))
+    S.build_deck_from_spec(start).write(str(case_dir / "starting_deck.pptx"))
+    shutil.copyfile(str(ASSETS / "sample_source.md"), str(case_dir / "sample_source.md"))
+    jdump(case_dir / "case.json", {
+        "case_id": "struct-1", "source": "sample_source.md", "starting_deck": "starting_deck.pptx",
+        "template_pptx": "template.pptx",
+        "constraints": {"slide_count": 4, "max_bullets": 4, "max_bullet_chars": 100,
+                        "max_title_chars": 60, "notes_min_chars": 60}})
+    return case_dir
+
+
+class InspectAndStructuralTest(TmpCase):
+    def test_inspect_reports_charts_and_fails_soft_on_bad_deck(self):
+        case_dir = make_case(self.tmp)
+        rc, out, err = run_cli("inspect", case_dir / "starting.pptx")
+        self.assertEqual(rc, 0, err)
+        info = json.loads(out)
+        self.assertTrue(all("charts" in s for s in info["slides"]))
+        bad = self.tmp / "broken.pptx"
+        bad.write_bytes(b"this is not a pptx archive")
+        rc2, out2, _err2 = run_cli("inspect", bad)
+        self.assertEqual(rc2, 2)
+        j2 = json.loads(out2)
+        self.assertFalse(j2["ok"])
+        self.assertIn("could not open", j2["error"])
+        rc3, out3, _err3 = run_cli("inspect", self.tmp / "missing_deck.pptx")
+        self.assertEqual(rc3, 2)
+        self.assertFalse(json.loads(out3)["ok"])
+
+    def test_structural_slides_keep_layout_and_completeness_block(self):
+        case_dir = make_structural_case(self.tmp)
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out, "--auto")
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["verification"]["errors"], 0)
+        v04 = check_by_id(res["verification"], "V04")
+        self.assertEqual(v04["errors"], 0)
+        self.assertGreaterEqual(v04["warnings"], 1)
+        sev_codes = [(i.get("severity"), i.get("code")) for i in res["verification"]["issues"]]
+        self.assertIn(("warn", "body_slot_absent"), sev_codes)
+        outline = jload(out / "outline.json")
+        sec = [o for o in outline["slides"] if o["layout"] == "Section Header"]
+        self.assertTrue(sec)
+        for o in sec:
+            self.assertEqual(o["bullets"], [])
+            self.assertGreaterEqual(len(o["notes"]), 60)
+            self.assertGreaterEqual(o["evidence_count"], 1)
+        deck = S.Deck.from_file(str(out / "deck.pptx"))
+        for sl in S.summary(deck)["slides"]:
+            phs = {sh["ph"] for sh in sl["placeholders"]}
+            if sl["layout_name"] == "Section Header":
+                self.assertIn("title", phs)
+                self.assertNotIn("body", phs)
+        ev = jload(out / "evidence_map.json")
+        self.assertTrue(any(it["supports"] == "speaker note" for it in ev["items"]))
+        comp = res["completeness"]
+        for key in ("paper_mainline", "page_structure", "figure_citations", "narrative_logic",
+                    "template_constraints", "export_rendering"):
+            self.assertTrue(comp[key]["covered"], key)
+            self.assertTrue(comp[key]["artifacts"], key)
+        self.assertIn("render_record.json", comp["export_rendering"]["artifacts"])
+        self.assertIn("template_input.pptx", comp["template_constraints"]["artifacts"])
+        self.assertGreaterEqual(comp["paper_mainline"]["artifacts"].count("evidence_map.json"), 1)
+        self.assertIn(">", comp["narrative_logic"]["detail"])
+        self.assertEqual(res["task_md"], {"file": None, "inferred": {}})
+
+    def test_manual_plan_density_trim_is_disclosed(self):
+        long_b = ("Electrode processing details improve cycling stability and rate capability "
+                  "at low cost ")
+        def edits(plan):
+            for sl in plan["slides"]:
+                if sl.get("slide") == 2 and sl.get("action") != "keep":
+                    sl["bullets"] = [("Variant %s: " % chr(65 + i)) + long_b + "for scale."
+                                     for i in range(6)]
+        case_dir = make_case(self.tmp, plan_edits=edits, overrides={"constraints": {
+            "slide_count": 5, "max_bullets": 6, "max_bullet_chars": 200,
+            "max_title_chars": 120, "notes_min_chars": 60}})
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["plan_source"], "manual")
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["verification"]["ok"])
+        trims = [u for u in res["uncertainty"] if u.get("kind") == "auto_density_trim"]
+        self.assertTrue(any(u.get("slide") == 2 and u.get("plan_source") == "manual" for u in trims))
+        deck = S.Deck.from_file(str(out / "deck.pptx"))
+        recs = S.summary(deck)["slides"]
+        self.assertLess(len(recs[1]["body"]), 6)
+        self.assertEqual(jload(out / "page_standard.json")["slides"][1]["bullets"], recs[1]["body"])
+        steps = {st["step"]: st for st in jload(out / "run_log.json")["steps"]}
+        self.assertGreaterEqual(steps["build"]["density_fixes"], 1)
+        ep = jload(out / "edit_plan.json")
+        self.assertTrue(any("Density-trimmed" in (s.get("reason") or "") for s in ep["slides"]))
+
+
+class PlanningAndEvidenceTest(TmpCase):
+    def test_fig_keys_and_keep_allowed_figure_coverage(self):
+        self.assertEqual(PL.fig_keys("See Fig. 2, Figure 3b, Table 1 and 图4"),
+                         {"Fig. 2", "Fig. 3b", "Table 1", "图 4"})
+        src = ("HPC-2 retained 87.3% after 1200 cycles. See Fig. 2 for the cycling data. "
+               "Rate reached 312 mAh g-1 at 0.2 A g-1.")
+        pool = PL._pool_from_source(src)
+        flat = PL.norm_ws(src)
+        con = dict(PL.DEFAULT_CONSTRAINTS)
+        con.update({"slide_count": 1, "notes_min_chars": 10})
+        bs = {"title": "Cycling stability", "body": ["HPC-2 retained 87.3% after 1200 cycles."],
+              "notes": "See Fig. 2 for the 1200-cycle data and the rate result.",
+              "placeholders": [{"ph": "title"}, {"ph": "body"}]}
+        ok, quotes = PL._keep_allowed(bs, pool, con, flat)
+        self.assertTrue(ok)
+        self.assertEqual(len(quotes), 2)
+        self.assertTrue(any("Fig. 2" in q["text"] for q in quotes))
+        src2 = "Five batches (5 total) were tested. The cell retained 87.3% after 1200 cycles in Fig. 2."
+        bs2 = {"title": "Cycling", "body": ["The cell retained 87.3% after 1200 cycles in Fig. 2."],
+               "notes": "Compare Table 5 values before closing this slide.",
+               "placeholders": [{"ph": "title"}, {"ph": "body"}]}
+        ok2, _q2 = PL._keep_allowed(bs2, PL._pool_from_source(src2), con, PL.norm_ws(src2))
+        self.assertFalse(ok2)
+
+    def test_notes_dedup_variants_never_add_digits(self):
+        seen = set()
+        zh = [PL._dedup_notes("同一段讲解文字。", "zh", i, "同一标题", seen) for i in (1, 2, 3, 4)]
+        self.assertEqual(len(set(zh)), 4)
+        for t in zh[1:]:
+            self.assertFalse(any(ch.isdigit() for ch in t), t)
+        self.assertIn("本页主题", zh[1])
+        seen2 = set()
+        en = [PL._dedup_notes("same note text", "en", i, "Same title", seen2) for i in (1, 2, 3, 4)]
+        self.assertEqual(len(set(en)), 4)
+        for t in en[1:]:
+            self.assertFalse(any(ch.isdigit() for ch in t), t)
+        self.assertIn("focus: Same title", en[1])
+
+    def test_task_md_constraints_fallback_and_precedence(self):
+        d = self.tmp / "taskcase"
+        d.mkdir()
+        (d / "src.md").write_text(
+            "# Topic\n\nThe cell retained 87.3% capacity after 1200 cycles.\n\n"
+            "Rate capability reached 41 mAh g-1 at 5 A g-1.\n\n"
+            "Electrode B showed 61.4% initial efficiency.\n", encoding="utf8")
+        (d / "task.md").write_text("# Brief\n\n请制作共 3 页幻灯片，面向听众：实验室组会。时长：5 分钟。\n",
+                                   encoding="utf8")
+        jdump(d / "case.json", {"case_id": "task-1", "source": "src.md"})
+        lc = PL.load_case(str(d))
+        self.assertEqual(lc["constraints"]["slide_count"], 3)
+        self.assertEqual(lc["constraints"]["minutes"], 5)
+        self.assertEqual(lc["constraints"]["audience"], "实验室组会")
+        self.assertEqual(lc["task_md"]["inferred"], {"slide_count": 3, "minutes": 5, "audience": "实验室组会"})
+        self.assertIn("task_md_constraint_inferred", [i.get("code") for i in lc["issues"]])
+        out = self.tmp / "taskout"
+        rc, stdout, err = run_cli("run", "--case", d, "--out", out, "--auto")
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(len(res["slide_outline"]["slides"]), 3)
+        self.assertEqual(res["task_md"]["inferred"]["slide_count"], 3)
+        self.assertIn("case_task_md_constraint_inferred", [u.get("kind") for u in res["uncertainty"]])
+        steps = {st["step"]: st for st in jload(out / "run_log.json")["steps"]}
+        self.assertEqual(steps["discover_input"]["task_md_inferred"]["slide_count"], 3)
+        jdump(d / "case.json", {"case_id": "task-1", "source": "src.md",
+                                "constraints": {"slide_count": 2}})
+        lc2 = PL.load_case(str(d))
+        self.assertEqual(lc2["constraints"]["slide_count"], 2)
+        self.assertNotIn("slide_count", lc2["task_md"]["inferred"])
+        self.assertEqual(PL.parse_task_constraints(
+            "Create a 6-slide deck. Audience: undergraduate seminar. Duration: 7 minutes."),
+            {"slide_count": 6, "minutes": 7, "audience": "undergraduate seminar"})
+
+    def test_naive_compare_efficiency_counters(self):
+        case_dir = make_case(self.tmp)
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        nc = jload(out / "naive_compare.json")
+        eff = nc["efficiency"]
+        self.assertEqual(eff["edited_cli_runs"], 1)
+        self.assertEqual(eff["automated_checks_in_verify"], 17)
+        self.assertTrue(eff["deterministic_serialization"])
+        self.assertGreater(eff["naive_passes"], eff["edited_cli_runs"])
+        self.assertEqual(eff["naive_constraint_violations"], len(nc["naive"]["constraint_violations"]))
+        self.assertEqual(eff["edited_constraint_violations"], len(nc["edited"]["constraint_violations"]))
+        self.assertEqual(eff["edited_constraint_violations"], 0)
+        self.assertEqual(eff["naive_evidence_quotes"], 0)
+        self.assertEqual(eff["edited_evidence_quotes"], nc["edited"]["evidence_quotes"])
+        self.assertEqual(eff["naive_overflow_slides"], nc["naive"]["overflow_slides"])
+        self.assertEqual(eff["edited_overflow_slides"], nc["edited"]["overflow_slides"])

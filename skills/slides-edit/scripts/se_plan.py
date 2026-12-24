@@ -543,7 +543,7 @@ def _resolve_paths(base, val):
     return found, missing
 
 
-def _find_input(base, case, keys, exts, patterns, exclude):
+def _find_input(base, case, keys, exts, patterns, exclude, avoid=(), rescue=()):
     val = _pick(case, keys)
     if val:
         found, missing = _resolve_paths(base, val)
@@ -561,6 +561,8 @@ def _find_input(base, case, keys, exts, patterns, exclude):
             if low == 'case.json':
                 continue
             if os.path.splitext(low)[1] not in exts:
+                continue
+            if avoid and any(a in low for a in avoid) and not any(r in low for r in rescue):
                 continue
             p = os.path.join(base, fn)
             if p in exclude:
@@ -635,6 +637,76 @@ def sanitize_constraints(raw):
     return c, notes
 
 
+TASK_INFER_KEYS = ('slide_count', 'minutes', 'audience', 'language')
+
+
+def parse_task_constraints(text):
+    r'''Conservatively read fixed constraints stated only in task.md prose.
+
+    Called only when case.json did not provide the key; ambiguous sentences are left out so a
+    misread line can never override structured case input. Returns a dict of canonical keys.
+    '''
+    t = str(text or '')
+    out = {}
+
+    def first_int(patterns):
+        for rx in patterns:
+            m = re.search(rx, t, re.I)
+            if m:
+                try:
+                    return int(m.group(1))
+                except (TypeError, ValueError):
+                    continue
+        return None
+
+    sc = first_int([
+        r'slide[_\s-]?count\s*["\x60]?\s*[:=：]\s*(\d{1,2})\b',
+        r'(?:页数|总页数|幻灯片数|页数限制|页数要求)\s*(?:[:=：]|为|是|固定为?|限制为?)\s*(\d{1,2})\b',
+        r'(?:固定|共|总共|总计|合计|恰好|正好|不超过|最多|限制为?|限定为?)\s*(\d{1,2})\s*(?:页|张)(?:幻灯片|PPT|slides?)?',
+        r'(?:包含|包括|需要有?|要有|一共|共计)\s*(\d{1,2})\s*(?:页|张)',
+        r'(?:fixed|exactly|total(?:\s+of)?|no\s+more\s+than|at\s+most|limited\s+to)\s+(\d{1,2})[\s-]*(?:slides?|pages?)\b',
+        r'(?:must\s+have|should\s+have|needs?\s+to\s+have|have|has|with|contains?|containing)\s+(\d{1,2})\s+slides?\b',
+        r'(\d{1,2})[\s-]*slides?\s+(?:deck|presentation)',
+        r'(\d{1,2})\s*(?:页|张)\s*(?:幻灯片|slides?|PPT)',
+    ])
+    if sc is not None and 2 <= sc <= 40:
+        out['slide_count'] = sc
+    mins = first_int([
+        r'(?:时长|演讲时间|汇报时间|讲解时间|限时|时间限制)\s*(?:[:=：]|为|是|约)?\s*(\d{1,3})\s*(?:分钟|min)',
+        r'(?:duration|time\s*limit|talk\s*length|time\s*budget)\s*[:=：]?\s*(\d{1,3})\s*(?:min|minute)',
+    ])
+    if mins is not None and 1 <= mins <= 600:
+        out['minutes'] = mins
+    m = re.search(r'(?:听众|受众|面向对象|面向|audience)\s*(?:[:=：]|为|是)\s*([^\n。.;；:：，,]{2,40})', t, re.I)
+    if m:
+        aud = re.sub(r'\s+', ' ', m.group(1)).strip(' 。.;；')
+        if aud:
+            out['audience'] = aud[:60]
+    m = re.search(r'(?:输出语言|讲解语言|汇报语言|语言|language)\s*(?:[:=：]|为|是)\s*(中文|汉语|简体中文|英文|英语|zh|en|chinese|english)', t, re.I)
+    if m:
+        lv = m.group(1).lower()
+        out['language'] = 'zh' if lv.startswith(('zh', '中', '汉', '简')) else 'en'
+    return out
+
+
+def _provided_constraint_keys(raw):
+    r'''Canonical constraint keys explicitly given in case.json (top level or nested nodes).'''
+    provided = set()
+    if not isinstance(raw, dict):
+        return provided
+    nodes = [raw]
+    for k in ('constraints', 'requirements', 'limits', 'settings', 'rules'):
+        node = raw.get(k)
+        if isinstance(node, dict):
+            nodes.append(node)
+    for canon, names in CONSTRAINT_ALIASES.items():
+        for node in nodes:
+            if _pick(node, names) is not None:
+                provided.add(canon)
+                break
+    return provided
+
+
 def load_case(input_dir):
     raw_dir = os.path.abspath(str(input_dir or '/input'))
     issues = []
@@ -665,8 +737,11 @@ def load_case(input_dir):
                              ('source', 'paper', 'abstract', 'manuscript', 'draft', 'brief', 'material', 'article'), set())
         issues.extend(e)
         src_list = src if isinstance(src, list) else [src]
-        deck, e = _find_input(base, case, DECK_KEYS, ('.pptx',), ('starting', 'deck', 'draft', 'input'),
-                              set(p for p in src_list if p))
+        deck, e = _find_input(base, case, DECK_KEYS, ('.pptx',),
+                              ('starting', 'deck', 'draft', 'input', 'original', 'current', 'slides', 'presentation'),
+                              set(p for p in src_list if p),
+                              avoid=('template', 'brand', 'theme', 'master'),
+                              rescue=('starting', 'deck', 'draft', 'input', 'original', 'current'))
         issues.extend(e)
         deck_list = deck if isinstance(deck, list) else [deck]
         tpl, e = _find_input(base, case, TPL_KEYS, ('.pptx',), ('template', 'master', 'theme', 'brand'),
@@ -685,6 +760,34 @@ def load_case(input_dir):
             if os.path.isfile(cand):
                 plan_path = cand
     constraints, cnotes = sanitize_constraints(case)
+    task_md = {'file': None, 'inferred': {}}
+    if os.path.isdir(base):
+        for tn in ('task.md', 'task.txt', 'task.markdown'):
+            tp = os.path.join(base, tn)
+            if not os.path.isfile(tp):
+                continue
+            task_md['file'] = tn
+            try:
+                with open(tp, 'r', encoding='utf8', errors='replace') as fh:
+                    inferred = parse_task_constraints(fh.read())
+            except Exception:
+                inferred = {}
+            provided = _provided_constraint_keys(case)
+            for k in TASK_INFER_KEYS:
+                if k not in inferred or k in provided:
+                    continue
+                v = inferred[k]
+                if k == 'language' and v not in ('zh', 'en'):
+                    continue
+                if k == 'slide_count' and not (isinstance(v, int) and 2 <= v <= 40):
+                    continue
+                if k == 'minutes' and not (isinstance(v, int) and 1 <= v <= 600):
+                    continue
+                constraints[k] = v
+                task_md['inferred'][k] = v
+                cnotes.append({'code': 'task_md_constraint_inferred', 'key': k, 'value': str(v)[:60],
+                               'message': 'constraint %s was inferred from %s because case.json did not state it' % (k, tn)})
+            break
     issues = cnotes + issues
     case_id = _pick(case, ('case_id', 'caseId', 'case-id', 'id')) or os.path.basename(base.rstrip('/\\')) or 'case'
     oc = case.get('output_contract')
@@ -702,7 +805,8 @@ def load_case(input_dir):
         plan_path = plan_path[0] if plan_path else None
     return {'dir': base, 'case': case, 'case_id': str(case_id), 'source': src,
             'starting_deck': deck, 'template_pptx': tpl, 'plan': plan_path,
-            'constraints': constraints, 'output_contract': oc, 'issues': issues}
+            'constraints': constraints, 'output_contract': oc, 'issues': issues,
+            'task_md': task_md}
 
 
 HEADING_RE = re.compile(r'^(#{1,6})\s+(.*)$')
@@ -856,6 +960,17 @@ def extract_fig_table(text):
     if m:
         tab = ('\u8868 ' if '\u8868' in m.group(0) else 'Table ') + m.group(1)
     return fig, tab
+
+
+def fig_keys(text):
+    """Figure/table citation keys such as 'Fig. 2', 'Table 1', '\u56fe 3'; shared with se_check V08."""
+    keys = set()
+    for m in re.finditer(r'(?i)\b(Fig\.?|Figure|Table)\s*(\d+[a-z]?)\b', text or ''):
+        kind = 'Table' if m.group(1).lower() == 'table' else 'Fig.'
+        keys.add(kind + ' ' + m.group(2).lower())
+    for m in re.finditer(r'(\u56fe|\u8868)\s*(\d+)', text or ''):
+        keys.add(('\u56fe ' if m.group(1) == '\u56fe' else '\u8868 ') + m.group(2))
+    return keys
 
 
 def make_notes(lang, claim, bullets, notes_min):
@@ -1076,6 +1191,17 @@ def complete_plan(plan, baseline_slides, constraints, source_text, source_flat=N
     return out, filled
 
 
+TITLE_PH = ('title', 'ctrTitle')
+BODY_PH = ('body', 'subTitle', 'obj')
+
+
+def _has_slot(bs, types):
+    if not isinstance(bs, dict):
+        return True
+    phs = set(sh.get('ph') for sh in (bs.get('placeholders') or []) if isinstance(sh, dict))
+    return bool(phs & set(types))
+
+
 def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slides=None):
     issues = []
 
@@ -1144,8 +1270,13 @@ def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slide
                 err('insert_has_source_slide', label, 'insert entry must not reuse a baseline slide')
         final.append((label, action, item))
         bs = None
-        if action == 'keep' and baseline_slides and isinstance(src_i, int) and 1 <= src_i <= len(baseline_slides):
-            bs = baseline_slides[src_i - 1]
+        bs_ref = None
+        if baseline_slides and isinstance(src_i, int) and 1 <= src_i <= len(baseline_slides):
+            bs_ref = baseline_slides[src_i - 1]
+        if action == 'keep' and bs_ref is not None:
+            bs = bs_ref
+        title_absent = action in ('keep', 'edit') and bs_ref is not None and not _has_slot(bs_ref, TITLE_PH)
+        body_absent = action in ('keep', 'edit') and bs_ref is not None and not _has_slot(bs_ref, BODY_PH)
         raw_title = item.get('title')
         if action == 'keep' and (raw_title is None or not norm_ws(raw_title)) and bs:
             raw_title = bs.get('title') or ''
@@ -1157,12 +1288,18 @@ def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slide
             raw_notes = bs.get('notes') or ''
         title = norm_ws(raw_title or '')
         if not title:
-            err('missing_title', label, 'title is empty')
+            if title_absent:
+                warn('title_slot_absent', label, 'title is empty because baseline slide %s has no title placeholder' % src_i)
+            else:
+                err('missing_title', label, 'title is empty')
         elif len(title) > max_title_chars:
             err('title_too_long', label, 'title is %d chars > max_title_chars %d' % (len(title), max_title_chars))
         bullets_raw = raw_bullets
         if not isinstance(bullets_raw, list) or not bullets_raw:
-            err('missing_bullets', label, 'bullets must be a non-empty list')
+            if body_absent:
+                warn('body_slot_absent', label, 'bullets are empty because baseline slide %s has no body placeholder' % src_i)
+            else:
+                err('missing_bullets', label, 'bullets must be a non-empty list')
             bullets_raw = []
         if len(bullets_raw) > max_bullets:
             err('too_many_bullets', label, '%d bullets > max_bullets %d' % (len(bullets_raw), max_bullets))
@@ -1255,11 +1392,12 @@ def _evidence_from_quotes(pairs, slide_no):
         if not p:
             continue
         key = p['text']
+        label = ('bullet %d' % bi) if isinstance(bi, int) else str(bi)
         if key in by_key:
-            by_key[key]['supports'] = by_key[key]['supports'] + '; bullet %d' % bi
+            by_key[key]['supports'] = by_key[key]['supports'] + '; ' + label
             continue
         fig, tab = extract_fig_table(key)
-        item = {'slide': slide_no, 'quote': key, 'supports': 'bullet %d' % bi}
+        item = {'slide': slide_no, 'quote': key, 'supports': label}
         if fig:
             item['figure'] = fig
         if tab:
@@ -1295,18 +1433,43 @@ def _keep_allowed(bs, pool, constraints, source_flat):
         if m is None:
             return False, []
         quotes.append(m)
+    need = fig_keys(' '.join([title] + body + [notes]))
+    if need - fig_keys(source_flat):
+        return False, []
+    have = set()
+    for q in quotes:
+        have |= fig_keys(q['text'])
+    for key in sorted(need - have):
+        extra = next((p for p in pool if key in fig_keys(p['text'])), None)
+        if extra is None:
+            return False, []
+        if extra not in quotes:
+            quotes.append(extra)
+        have |= fig_keys(extra['text'])
     return True, quotes
 
 
 def _dedup_notes(notes, lang, final_no, title, seen):
-    """Avoid identical speaker notes across slides when a tiny source pool forces reuse."""
+    """Avoid identical speaker notes across slides when a tiny source pool forces reuse.
+
+    Variants use the slide title and a letter suffix only: page numbers would be digits absent
+    from the source and would be flagged as unsupported numbers by the numeric-fidelity check.
+    """
     if notes not in seen:
         seen.add(notes)
         return notes
     if lang == 'zh':
-        alt = '%s\uff08\u7b2c %d \u9875\u4e3b\u9898\uff1a%s\uff09' % (notes, final_no, title)
+        alt = '%s\uff08\u672c\u9875\u4e3b\u9898\uff1a%s\uff09' % (notes, title)
     else:
-        alt = '%s (slide %d focus: %s)' % (notes, final_no, title)
+        alt = '%s (focus: %s)' % (notes, title)
+    k = 0
+    while alt in seen and k < 26:
+        letter = chr(ord('a') + k)
+        if lang == 'zh':
+            alt = '%s\uff08\u672c\u9875\u4e3b\u9898\uff1a%s\uff1b\u5907\u6ce8 %s\uff09' % (notes, title, letter)
+        else:
+            alt = '%s (focus: %s; note %s)' % (notes, title, letter)
+        k += 1
     seen.add(alt)
     return alt
 
@@ -1369,9 +1532,11 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         bt = tokens(' '.join([title] + body + [notes]))
         overlap = _coverage(bt, all_src_tokens) if bt else 0.0
         boiler = bool(_BOILER_RE.search(title)) or bool(body and _BOILER_RE.search(body[0]))
+        phs = set(sh.get('ph') for sh in (bs.get('placeholders') or []) if isinstance(sh, dict))
         base.append({'index': i + 1, 'title': title, 'body': body, 'notes': notes,
                      'layout': bs.get('layout_name') or '', 'bt': bt, 'title_tokens': tokens(title),
                      'overlap': overlap, 'boiler': boiler, 'empty': not title and not body,
+                     'has_title_slot': bool(phs & set(TITLE_PH)), 'has_body_slot': bool(phs & set(BODY_PH)),
                      'notes_short': notes_min > 0 and len(notes) < notes_min})
     n_base = len(base)
     deleted = set()
@@ -1398,6 +1563,39 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
     layout_default = ''
     for b in kept:
         final_no += 1
+        if not b.get('has_title_slot', True) or not b.get('has_body_slot', True):
+            avail = [p for p in pool if p['idx'] not in used]
+            chosen_p = None
+            if b.get('has_title_slot', True):
+                best_ov = 0
+                for p in avail:
+                    ov = len(tokens(p['text']) & b['title_tokens'])
+                    if ov > best_ov:
+                        best_ov = ov
+                        chosen_p = p
+            if chosen_p is None:
+                chosen_p = avail[0] if avail else pool[(final_no - 1) % len(pool)]
+            used.add(chosen_p['idx'])
+            title = b['title'] if b.get('has_title_slot', True) else ''
+            if b.get('has_title_slot', True) and (not title or len(title) > max_title_chars
+                                                  or _coverage(tokens(title), all_src_tokens) < 0.34):
+                title = compress_text(chosen_p['text'], max_title_chars)
+            claim = compress_text(chosen_p['text'], 200)
+            notes = _dedup_notes(make_notes(lang, claim, [], notes_min), lang, final_no, title or b['title'], seen_notes)
+            bits = []
+            if not b.get('has_title_slot', True):
+                bits.append('layout has no title placeholder, title left empty')
+            if not b.get('has_body_slot', True):
+                bits.append('layout has no body placeholder, bullets left empty')
+            result_slides.append({'action': 'edit', 'source_slide': b['index'],
+                                  'title': title, 'bullets': [], 'claim': claim, 'notes': notes,
+                                  'evidence': _evidence_from_quotes([('speaker note', chosen_p)], final_no),
+                                  'reason': 'Kept as a structural slide (%s); speaker note and evidence still point to the source.' % '; '.join(bits),
+                                  'layout': b['layout']})
+            last_src = b['index']
+            if b['layout']:
+                layout_default = b['layout']
+            continue
         keep_ok, keep_quotes = _keep_allowed(b, pool, sc, source_flat)
         if keep_ok:
             result_slides.append({'action': 'keep', 'source_slide': b['index'],

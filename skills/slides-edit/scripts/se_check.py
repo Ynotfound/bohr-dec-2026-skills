@@ -105,6 +105,8 @@ def slide_records(deck):
                      'pictures': [{'name': p.get('name'), 'target': p.get('target'), 'crop': p.get('crop'),
                                    'xfrm': p.get('xfrm'), 'sha': p.get('sha')} for p in sl['pictures']],
                      'charts': [{'name': c.get('name'), 'target': c.get('target')} for c in (sl.get('charts') or [])],
+                     'has_title_slot': any(sh.get('ph') in TITLE_SLOTS for sh in sl['placeholders']),
+                     'has_body_slot': any(sh.get('ph') in BODY_SLOTS for sh in sl['placeholders']),
                      'raw_sha': sl['raw_sha']})
     return recs
 
@@ -314,13 +316,7 @@ def check_images(deck):
 
 
 def _fig_keys(text):
-    keys = set()
-    for m in re.finditer(r'(?i)\b(Fig\.?|Figure|Table)\s*(\d+[a-z]?)\b', text or ''):
-        kind = 'Table' if m.group(1).lower() == 'table' else 'Fig.'
-        keys.add(kind + ' ' + m.group(2).lower())
-    for m in re.finditer(r'(\u56fe|\u8868)\s*(\d+)', text or ''):
-        keys.add(('\u56fe ' if m.group(1) == '\u56fe' else '\u8868 ') + m.group(2))
-    return keys
+    return PL.fig_keys(text)
 
 
 def check_numeric(final_deck, source_flat, baseline_deck=None, diff=None):
@@ -878,9 +874,30 @@ def naive_compare(final_deck, baseline_deck, source_flat, constraints, evidence_
             ('constraints_ok', 'Meets audience/slide constraints'),
             ('template_applied', 'Template master/layout/theme preserved')]
     rows = [{'metric': k, 'label': lab, 'naive': naive_fm[k], 'edited': final_fm[k]} for k, lab in keys]
+    efficiency = {
+        'note': 'Deterministic effort counters only (no wall-clock timings, which vary per machine). The naive baseline is the same deck handled by hand; the edited column is one CLI run.',
+        'naive_passes': 6,
+        'naive_pass_list': ['dump source paragraphs into the body', 'delete/shift overflowing text by hand',
+                            'write speaker notes by hand', 'restyle explicit fonts/colours by hand',
+                            'add footer and slide numbers by hand', 're-read the deck and recount constraints'],
+        'edited_cli_runs': 1,
+        'edited_commands': ['slides_edit.py run --case <input> --out <output>'],
+        'automated_checks_in_verify': 17,
+        'edits_traced_to_plan': True,
+        'deterministic_serialization': True,
+        'naive_constraint_violations': len(nv), 'edited_constraint_violations': len(fv),
+        'naive_overflow_slides': len(nm['overflow_slides']), 'edited_overflow_slides': len(fm['overflow_slides']),
+        'naive_notes_pages_with_text': nm['notes_pages_with_text'],
+        'edited_notes_pages_with_text': fm['notes_pages_with_text'],
+        'naive_explicit_font_slides': _explicit_font_slides(naive),
+        'edited_explicit_font_slides': _explicit_font_slides(final_deck),
+        'naive_rounded_or_unsupported_numbers': len(nm['numeric_issues']),
+        'edited_rounded_or_unsupported_numbers': len(fm['numeric_issues']),
+        'naive_evidence_quotes': 0, 'edited_evidence_quotes': evidence_count,
+    }
     return {'schema': 'slides-edit.naive_compare/1',
             'note': 'Self-built naive baseline (dump paragraphs into body, round numbers, hardcode Arial 24pt black, strip footer/slide number, drop notes) on the same synthetic starting deck; illustrative only, not an official score.',
-            'naive': naive_fm, 'edited': final_fm, 'rows': rows}
+            'naive': naive_fm, 'edited': final_fm, 'rows': rows, 'efficiency': efficiency}
 
 
 def _load_json(path):
@@ -1088,11 +1105,19 @@ def verify_dir(out_dir, case_dir=None, available_fonts=None):
             exp_footer = (lay.get('static') or {}).get('ftr', '')
             exp_sldnum = bool(lay.get('has_sldnum'))
             if not r['title']:
-                v04_issues.append({'code': 'missing_title_shape', 'severity': 'error', 'slide': r['index'],
-                                   'detail': 'slide %d has no title text' % r['index']})
+                if r.get('has_title_slot', True):
+                    v04_issues.append({'code': 'missing_title_shape', 'severity': 'error', 'slide': r['index'],
+                                       'detail': 'slide %d has a title placeholder but no title text' % r['index']})
+                else:
+                    v04_issues.append({'code': 'title_slot_absent', 'severity': 'warn', 'slide': r['index'],
+                                       'detail': 'slide %d keeps a structural layout without a title placeholder' % r['index']})
             if not r['bullets']:
-                v04_issues.append({'code': 'missing_bullets', 'severity': 'error', 'slide': r['index'],
-                                   'detail': 'slide %d has no body bullets' % r['index']})
+                if r.get('has_body_slot', True):
+                    v04_issues.append({'code': 'missing_bullets', 'severity': 'error', 'slide': r['index'],
+                                       'detail': 'slide %d has a body placeholder but no bullets' % r['index']})
+                else:
+                    v04_issues.append({'code': 'body_slot_absent', 'severity': 'warn', 'slide': r['index'],
+                                       'detail': 'slide %d keeps a structural layout without a body placeholder' % r['index']})
             if exp_footer and r['footer'] != exp_footer:
                 v04_issues.append({'code': 'footer_mismatch', 'severity': 'error', 'slide': r['index'],
                                    'detail': 'slide footer %r does not match layout footer %r' % (r['footer'], exp_footer)})

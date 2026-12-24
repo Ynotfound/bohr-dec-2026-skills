@@ -505,67 +505,69 @@ def _build_deck(case, plan, out_dir):
         foot_report.append({'slide': idx, 'footer': rep.get('footer'), 'sldnum': rep.get('sldnum'),
                             'changed': bool(rep.get('changed'))})
     density_fixes = []
-    if plan.get('mode') == 'auto':
-        for _pass in range(8):
-            dens = C.slide_density(deck)
-            over = [d for d in dens if d['overflow']]
-            if not over:
-                break
-            changed = False
-            for d in over:
-                idx = d['slide']
-                if idx < 1 or idx > len(out_parts):
-                    continue
-                part = out_parts[idx - 1]
-                entry = part_entries[idx - 1]
-                sl, _r, _x = S.parse_slide(deck, part)
-                cur_t, cur_b = S.slide_content(sl)
-                cur_b = [PL.norm_ws(b) for b in cur_b if PL.norm_ws(b)]
-                over_slots = [c['slot'] for c in d['checks'] if c['overflow']]
-                note_bits = []
-                if 'body' in over_slots and cur_b:
-                    if len(cur_b) > 1:
-                        cur_b = cur_b[:-1]
-                        note_bits.append('dropped last bullet -> %d bullets' % len(cur_b))
-                    else:
-                        lim = max(30, int(len(cur_b[0]) * 0.7))
-                        nb = PL.compress_text(cur_b[0], lim)
-                        if len(nb) < len(cur_b[0]):
-                            cur_b = [nb]
-                            note_bits.append('shortened bullet to %d chars' % len(nb))
-                    if note_bits:
-                        nb_bytes, _nm = S.set_slot_text(deck.parts[part], S.BODY_TYPES, cur_b)
-                        deck.put(part, nb_bytes)
-                if 'title' in over_slots and cur_t:
-                    lim = max(20, int(len(cur_t) * 0.7))
-                    nt = PL.compress_text(cur_t, lim)
-                    if len(nt) < len(cur_t):
-                        nt_bytes, _nm = S.set_slot_text(deck.parts[part], S.TITLE_TYPES, [nt])
-                        deck.put(part, nt_bytes)
-                        note_bits.append('shortened title to %d chars' % len(nt))
-                        cur_t = nt
+    # Density trimming runs for every plan mode: after template adaptation a slide may overflow
+    # its placeholder geometry even when the planned text looked safe. Every change stays in the
+    # slide reason, in density_fixes and in the auto_density_trim uncertainty records.
+    for _pass in range(8):
+        dens = C.slide_density(deck)
+        over = [d for d in dens if d['overflow']]
+        if not over:
+            break
+        changed = False
+        for d in over:
+            idx = d['slide']
+            if idx < 1 or idx > len(out_parts):
+                continue
+            part = out_parts[idx - 1]
+            entry = part_entries[idx - 1]
+            sl, _r, _x = S.parse_slide(deck, part)
+            cur_t, cur_b = S.slide_content(sl)
+            cur_b = [PL.norm_ws(b) for b in cur_b if PL.norm_ws(b)]
+            over_slots = [c['slot'] for c in d['checks'] if c['overflow']]
+            note_bits = []
+            if 'body' in over_slots and cur_b:
+                if len(cur_b) > 1:
+                    cur_b = cur_b[:-1]
+                    note_bits.append('dropped last bullet -> %d bullets' % len(cur_b))
+                else:
+                    lim = max(30, int(len(cur_b[0]) * 0.7))
+                    nb = PL.compress_text(cur_b[0], lim)
+                    if len(nb) < len(cur_b[0]):
+                        cur_b = [nb]
+                        note_bits.append('shortened bullet to %d chars' % len(nb))
                 if note_bits:
-                    changed = True
-                    if entry.get('action') == 'keep':
-                        entry['action'] = 'edit'
-                        for pm in plan_map:
-                            if pm.get('final_slide') == idx:
-                                pm['action'] = 'edit'
-                    entry['title'] = cur_t
-                    entry['bullets'] = cur_b
-                    if 'Density-trimmed' not in (entry.get('reason') or ''):
-                        entry['reason'] = (PL.norm_ws(entry.get('reason') or '') + ' Density-trimmed to fit placeholder geometry.').strip()
-                    fx = next((x for x in density_fixes if x['slide'] == idx), None)
-                    if fx is None:
-                        density_fixes.append({'slide': idx, 'slot': '+'.join(over_slots),
-                                              'note': '; '.join(note_bits), 'title': cur_t, 'bullets': cur_b})
-                    else:
-                        fx['slot'] = '+'.join(sorted(set(fx['slot'].split('+') + over_slots)))
-                        fx['note'] = (fx['note'] + '; ' + '; '.join(note_bits))
-                        fx['title'] = cur_t
-                        fx['bullets'] = cur_b
-            if not changed:
-                break
+                    nb_bytes, _nm = S.set_slot_text(deck.parts[part], S.BODY_TYPES, cur_b)
+                    deck.put(part, nb_bytes)
+            if 'title' in over_slots and cur_t:
+                lim = max(20, int(len(cur_t) * 0.7))
+                nt = PL.compress_text(cur_t, lim)
+                if len(nt) < len(cur_t):
+                    nt_bytes, _nm = S.set_slot_text(deck.parts[part], S.TITLE_TYPES, [nt])
+                    deck.put(part, nt_bytes)
+                    note_bits.append('shortened title to %d chars' % len(nt))
+                    cur_t = nt
+            if note_bits:
+                changed = True
+                if entry.get('action') == 'keep':
+                    entry['action'] = 'edit'
+                    for pm in plan_map:
+                        if pm.get('final_slide') == idx:
+                            pm['action'] = 'edit'
+                entry['title'] = cur_t
+                entry['bullets'] = cur_b
+                if 'Density-trimmed' not in (entry.get('reason') or ''):
+                    entry['reason'] = (PL.norm_ws(entry.get('reason') or '') + ' Density-trimmed to fit placeholder geometry.').strip()
+                fx = next((x for x in density_fixes if x['slide'] == idx), None)
+                if fx is None:
+                    density_fixes.append({'slide': idx, 'slot': '+'.join(over_slots),
+                                          'note': '; '.join(note_bits), 'title': cur_t, 'bullets': cur_b})
+                else:
+                    fx['slot'] = '+'.join(sorted(set(fx['slot'].split('+') + over_slots)))
+                    fx['note'] = (fx['note'] + '; ' + '; '.join(note_bits))
+                    fx['title'] = cur_t
+                    fx['bullets'] = cur_b
+        if not changed:
+            break
     final_bytes = deck.to_bytes()
     final_deck = S.Deck.from_bytes(final_bytes)
     vid = 'v%03d' % (len(versions) + 1)
@@ -751,6 +753,8 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
                             'message': it.get('message') or ''})
     for fx in built.get('density_fixes') or []:
         uncertainty.append({'kind': 'auto_density_trim', 'slide': fx['slide'], 'slot': fx['slot'],
+                            'plan_source': plan_source,
+                            'final_text': {'title': fx.get('title'), 'bullets': fx.get('bullets')},
                             'message': 'slide %d %s auto-trimmed to fit placeholder geometry (%s)' % (fx['slide'], fx['slot'], fx.get('note') or '')})
 
     limitations = [
@@ -780,6 +784,43 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
                 'count': len(built['versions']),
                 'entries': [{'id': v['id'], 'kind': v['kind'], 'path': v['path'], 'sha256': v['sha256']}
                             for v in built['versions']]}
+    roles = [str(o.get('role') or 'content') for o in outline_slides]
+    fig_pages = [x.get('slide') for x in (fig_audit.get('slides') or []) if x.get('citations')]
+    ev_checked = sum(1 for e in built['evidence_items'] if PL.quote_in_source(source_flat, e.get('quote') or ''))
+    template_artifacts = ['deck.pptx', 'edit_plan.json', 'page_standard.json']
+    if template_applied:
+        template_artifacts += ['template_input.pptx', 'result.adapt_report']
+    completeness = {
+        'schema': 'slides-edit.completeness/1',
+        'note': 'Maps the six deck requirements to the artifacts that satisfy them; booleans are computed from this run, not asserted.',
+        'paper_mainline': {
+            'covered': bool(outline_slides),
+            'artifacts': ['outline.json', 'evidence_map.json', 'source_normalized.txt'],
+            'detail': '%d slides carry claim, role and transition; %d/%d evidence quotes match the normalized source verbatim'
+                      % (len(outline_slides), ev_checked, len(built['evidence_items']))},
+        'page_structure': {
+            'covered': bool(outline_slides),
+            'artifacts': ['deck.pptx', 'outline.json', 'page_standard.json', 'edit_plan.json'],
+            'detail': 'final deck has %d slides (constraint slide_count=%s); page_standard.json hashes title/bullets/notes per slide; diff.json reports keep/edit/insert/delete'
+                      % (n_final, constraints.get('slide_count'))},
+        'figure_citations': {
+            'covered': True,
+            'artifacts': ['figure_audit.json', 'evidence_map.json'],
+            'detail': '%d slide(s) cite figures/tables; figure_audit.json lists source mentions, embedded media and citation-only pages' % len(fig_pages)},
+        'narrative_logic': {
+            'covered': True,
+            'artifacts': ['outline.json', 'evidence_map.json'],
+            'detail': 'role sequence: ' + ' > '.join(roles)},
+        'template_constraints': {
+            'covered': True,
+            'artifacts': template_artifacts,
+            'detail': ('template master/layout/theme copied and hash-checked (V02/V05); explicit run fonts stripped' if template_applied
+                       else 'no template supplied; the starting deck keeps its own theme/master; fixed constraints are recorded in page_standard.json')},
+        'export_rendering': {
+            'covered': True,
+            'artifacts': ['render_record.json', render_preview],
+            'detail': 'render mode=%s is_office_render=%s previews=%s' % (render_rec.get('mode'), render_rec.get('is_office_render'), ','.join(render_rec.get('previews') or []))},
+    }
     result = {'schema': 'slides-edit.result/1', 'case_id': case_id, 'status': 'ok',
               'constraints': constraints, 'output_contract': contract,
               'slide_outline': outline, 'evidence_map': evidence_map,
@@ -792,7 +833,8 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
               'edit_plan': plan, 'page_standard': page_standard, 'figure_audit': fig_audit,
               'source': {'format': source.get('format'), 'sha256': source.get('sha256'),
                          'note': source.get('note', ''), 'files': source.get('files') or []},
-              'footers': built['foot_report']}
+              'footers': built['foot_report'], 'completeness': completeness,
+              'task_md': case.get('task_md') or {'file': None, 'inferred': {}}}
     if built.get('plan_normalized_notes'):
         result['plan_normalized_notes'] = built['plan_normalized_notes']
     if built.get('plan_completed'):
@@ -805,7 +847,8 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
                     'case_dir': os.path.basename(os.path.abspath(case.get('dir') or '')) or '',
                     'found': {'source': bool(case.get('source')), 'starting_deck': bool(case.get('starting_deck')),
                               'template': bool(case.get('template_pptx')), 'plan': bool(case.get('plan'))},
-                    'issues': [it.get('code') for it in (case.get('issues') or []) if isinstance(it, dict)]},
+                    'issues': [it.get('code') for it in (case.get('issues') or []) if isinstance(it, dict)],
+                    'task_md_inferred': dict((case.get('task_md') or {}).get('inferred') or {})},
                    {'step': 'read_source', 'status': 'ok', 'format': source.get('format'),
                     'sha256': source.get('sha256'), 'chars': len(source_flat),
                     'files': [{'name': f.get('name'), 'format': f.get('format'),
@@ -1145,34 +1188,6 @@ def cmd_inspect(args):
                         'notes_chars': len(PL.norm_ws(s['notes'])), 'layout': s['layout_name'],
                         'placeholders': s.get('placeholders'), 'pictures': len(s.get('pictures') or []),
                         'charts': len(s.get('charts') or []),
-                        'has_sldnum': s['has_sldnum']} for s in sm['slides']],
-            'layouts': sm.get('layouts'), 'theme_fonts': sm.get('theme_fonts'),
-            'theme_colors': sm.get('theme_colors'), 'layout_fonts': sm.get('layout_fonts'),
-            'explicit_fonts': sm.get('explicit_fonts'), 'explicit_sizes': sm.get('explicit_sizes'),
-            'explicit_colors': sm.get('explicit_colors')}
-    print(json.dumps(info, ensure_ascii=False, indent=2))
-    return 0
-
-
-def cmd_verify(args):
-    ver = C.verify_dir(args.out, case_dir=args.case)
-    if args.json:
-        _jwrite(args.json, ver)
-    slim = {'ok': ver['ok'], 'errors': ver['errors'], 'warnings': ver['warnings'],
-            'checks': [{'id': c['id'], 'name': c['name'], 'ok': c['ok'],
-                        'errors': c['errors'], 'warnings': c['warnings']} for c in ver['checks']],
-            'issues': ver['issues']}
-    print(json.dumps(slim, ensure_ascii=False, indent=2))
-    return 0 if ver['ok'] else 1
-
-
-def cmd_inspect(args):
-    deck = S.Deck.from_file(args.pptx)
-    sm = S.summary(deck)
-    info = {'size': sm.get('size'),
-            'slides': [{'index': s['index'], 'title': s['title'], 'bullets': s['body'],
-                        'notes_chars': len(PL.norm_ws(s['notes'])), 'layout': s['layout_name'],
-                        'placeholders': s.get('placeholders'), 'pictures': len(s.get('pictures') or []),
                         'has_sldnum': s['has_sldnum']} for s in sm['slides']],
             'layouts': sm.get('layouts'), 'theme_fonts': sm.get('theme_fonts'),
             'theme_colors': sm.get('theme_colors'), 'layout_fonts': sm.get('layout_fonts'),

@@ -7,7 +7,8 @@
 - `case.json`（可选但推荐）：`case_id`、`source`（.md/.txt/.pdf/.docx/.markdown/.html/.htm，可为单个文件或文件列表）、`starting_deck`（.pptx）、`template_pptx`（.pptx，可选）、`plan`（.json，可选）、`constraints`、`output_contract`。`--case` 也可直接传单个 JSON 文件路径（其所在目录作为输入基线）。
 - 兼容嵌套（`inputs`/`files`/`resources`/`materials`/`assets`/`artifacts`/`attachments`）、常见别名（`source_file/source_path/paper/manuscript/material/input_text/document`；`starting_pptx/deck/deck_pptx/draft_deck/initial_deck/input_deck`；`template/template_file/master/master_pptx/brand_template`；`edit_plan/plan_file`；`caseId/case-id/id`；`limits/requirements/settings/rules` 内约束别名如 `max_points/slides/target_slides`）。路径可为相对路径（相对 case 目录）。
 - 约束会被校验：非数字/越界回退默认值并记 `constraint_invalid` 到 `case_issues`；`output_contract` 可为列表或 `{"required_fields": [...]}`。
-- 缺省发现：未声明时按文件名模式查找（如 `source`/`paper`/`abstract`；`starting`/`deck`/`draft`；`template`/`master`/`theme`；`edit_plan.json`）。`case_issues` 记录 `input_dir_missing/case_json_missing/case_json_invalid/declared_file_missing/input_not_found` 等发现问题。
+- `task.md` 兜底：`case.json` 缺 `slide_count/minutes/audience/language` 时，从同目录 `task.md`（或 `task.txt`/`task.markdown`）用 `se_plan.parse_task_constraints` 保守推断缺失键，写入 `issues`（`task_md_constraint_inferred`）与 `load_case()["task_md"]`；已由 `case.json` 声明的键不覆盖，无法确定的句子忽略。
+- 缺省发现：未声明时按文件名模式查找（如 `source`/`paper`/`abstract`；`starting`/`deck`/`draft`/`original`/`current`/`slides`/`presentation`，且跳过含 `template`/`brand`/`theme`/`master` 而又不含 deck 关键词的 .pptx；`template`/`master`/`theme`；`edit_plan.json`）。`case_issues` 记录 `input_dir_missing/case_json_missing/case_json_invalid/declared_file_missing/input_not_found` 等发现问题。
 - 缺少 source 时 `run` 返回 `status=blocked`（退出码 2）并写 `result.json`；起始 deck 缺失或不可读时：有可用模板则以模板为基线（`uncertainty.generated_from_template_only`，模板副本写为 `template_input.pptx`），否则生成确定性 16:9 空白基线 deck（`uncertainty.generated_without_starting_deck`）；模板不可读/无可用母版分别记 `template_unreadable`/`template_unusable` 并继续无模板流程；计划不可读记 `plan_unreadable` 回退自动计划。
 - `.pptx` 只用标准库 `zipfile` + `xml.etree.ElementTree` 解析；PDF 文本回退链：`pdftotext -layout`（外部）→ 可选 Python 库（pypdf/PyPDF2/pdfminer/fitz）→ 内置标准库启发式解析（Flate/ToUnicode/CMap 子集，`source.note` 说明）；全部失败报 `pdf_text_tool_missing`/`pdf_text_extract_failed`。HTML 去 script/style 与标签并反转义；多来源按声明顺序拼接并写入 `source.files[]`（`name/format/sha256/chars`）。DOCX 读取 `word/document.xml` 段落。
 
@@ -21,13 +22,13 @@
 | `evidence_map.json` | `slides-edit.evidence_map/1`：`items[]`（`slide/quote/supports/figure/table/figure_or_table/section/locator`） |
 | `page_standard.json` | `slides-edit.page_standard/1`：逐页标准 `slides[]`（`slide/source_slide/action/role/layout/title/bullets/notes/claim/transition/evidence_count/evidence_quotes/text_sha256`）与 `case_id`；`text_sha256` 由 `se_check.page_standard_sha` 计算，V16 逐页比对 deck |
 | `figure_audit.json` | `slides-edit.figure_audit/1`：`source_mentions`、`media_parts`、`cited_without_embed`、`bitmap_data_policy`、`slides[]`（逐页 `citations/pictures/charts/embedded/note`）；未嵌入引用记 `uncertainty.figure_not_embedded` |
-| `run_log.json` | `slides-edit.run_log/1`：`case_id/tool_version/tool_schema/source_sha256/final_sha256/plan_source/versions/steps[]/artifacts{}`；`steps` 覆盖 discover_input/read_source/plan/template/build/outputs/verification（rollback 后附加 `rollback`），`artifacts` 绑定 9 个交付物 SHA-256 |
+| `run_log.json` | `slides-edit.run_log/1`：`case_id/tool_version/tool_schema/source_sha256/final_sha256/plan_source/versions/steps[]/artifacts{}`；`steps` 覆盖 discover_input/read_source/plan/template/build/outputs/verification（rollback 后附加 `rollback`），`artifacts` 绑定 9 个交付物 SHA-256；`discover_input.task_md_inferred` 记录从 `task.md` 推断到的约束 |
 | `diff.json` | `slides-edit.diff/1`：`baseline_sha256`、`final_sha256`、`summary`（pages/changed/text_changed/slide_xml_identical/restyled_only/edited/inserted/deleted/untouched_slides_preserved）与 `pages[]` |
 | `versions.json` | `slides-edit.versions/1`：`baseline`、`current`、`versions[]`（`id/kind/path/sha256/label`） |
 | `versions/vNNN/deck.pptx` | 各版本快照（v001 起始稿原样，有模板时 v002 模板适配态，其后为最终稿/回滚版本） |
 | `render_record.json` | `slides-edit.render/1`：`mode`（`office_pdf`/`html_fallback`）、`is_office_render`、`office_available`、`renderer`、`previews`、`banner`、`slides`、`notes`、`density_estimated` |
 | `preview.pdf` 或 `preview.html` | 预览；HTML 回退带横幅 `非 Office 渲染 · HTML fallback` |
-| `naive_compare.json` | `slides-edit.naive_compare/1`：朴素基线 vs 本方法自测对比指标 |
+| `naive_compare.json` | `slides-edit.naive_compare/1`：朴素基线 vs 本方法自测对比指标（`naive/edited/rows`），另含 `efficiency`（`naive_passes/edited_cli_runs/automated_checks_in_verify` 与约束违规、溢出页、显式字体、数值问题等确定性对比计数，无时间戳） |
 | `source_normalized.txt` | 归一化空白后的来源全文（证据引言比对基准） |
 | `template_input.pptx` | 输入模板副本（若实际提供或模板作为基线） |
 | `result.json` | 最终结果，字段见 §3 |
@@ -43,13 +44,16 @@
 - `revision`：`versions_file/current/count/entries[]`（id/kind/path/sha256）。
 - `render_record`：同 `render_record.json` 内容。
 - `deliverables`：键到输出相对路径的映射（deck/plan/outline/evidence_map/page_standard/figure_audit/run_log/diff/versions/render_record/preview/naive_compare/source_normalized/result，模板副本存在时含 template_input）。
-- `uncertainty`：对象数组，常见 `kind`：`heuristic_plan`、`plan_normalized`、`plan_auto_completed`、`plan_validation_failed`、`plan_unreadable`、`plan_warning`、`template_layout_fallback`、`template_unreadable`、`template_unusable`、`title_slot_missing`、`body_slot_missing`、`generated_from_template_only`、`generated_without_starting_deck`、`starting_deck_unreadable`、`auto_density_trim`、`figure_not_embedded`、`naive_compare_failed`、`contract_field_unmapped`、`verification_failed`、`rollback`、`missing_input`、`runtime_error`。
+- `uncertainty`：对象数组，常见 `kind`：`heuristic_plan`、`plan_normalized`、`plan_auto_completed`、`plan_validation_failed`、`plan_unreadable`、`plan_warning`、`template_layout_fallback`、`template_unreadable`、`template_unusable`、`title_slot_missing`、`body_slot_missing`、`generated_from_template_only`、`generated_without_starting_deck`、`starting_deck_unreadable`、`auto_density_trim`（含 `plan_source/final_text`，auto 与 manual 计划都可能出现）、`figure_not_embedded`、`naive_compare_failed`、`contract_field_unmapped`、`verification_failed`、`rollback`、`missing_input`、`runtime_error`，以及 `case_*` 前缀的输入问题（如 `case_task_md_constraint_inferred`）。
 - `limitations`：限制说明字符串数组（含渲染回退与估算说明）。
 - `changes`：按页变更列表（slide/action/title/text_changed/restyled_only/footer_changed/layout_changed/reason；删除条目带 `source_slide`）。
 - `verification`：`{schema, ok, errors, warnings, checks:[{id,name,ok,errors,warnings}], issues:[...]}`，即 V01–V17 摘要（见 rules.md；含 V16 `page_standard_consistency`、V17 `run_log_integrity`）。
 - `edit_plan`：实际执行的 `slides-edit.plan/1` 计划；`page_standard`：同 `page_standard.json`；`figure_audit`：同 `figure_audit.json`；`run_log`：同 `run_log.json`（含验证步骤最终状态）。这四项使契约字段 `plan/page_standard/figure_audit/run_log` 可直接解析。
 
-附加字段：`constraints`、`output_contract`、`plan_source`（manual/auto）、`plan_validation`（含 `plan_completed`）、`plan_normalized_notes`、`plan_completed`（仅外部计划触发归一化/补全时出现）、`template_applied`、`adapt_report`、`source`（format/sha256/note/files）、`footers`（每页 footer/sldnum 同步结果）、`contract_field_map`、`contract_field_unmapped`。
+附加字段：`constraints`、`output_contract`、`plan_source`（manual/auto）、`plan_validation`（含 `plan_completed`）、`plan_normalized_notes`、`plan_completed`（仅外部计划触发归一化/补全时出现）、`template_applied`、`adapt_report`、`source`（format/sha256/note/files）、`footers`（每页 footer/sldnum 同步结果）、`contract_field_map`、`contract_field_unmapped`、`completeness`、`task_md`。
+
+- `completeness`（`slides-edit.completeness/1`）：固定六键 `paper_mainline/page_structure/figure_citations/narrative_logic/template_constraints/export_rendering`，每项 `{covered, artifacts, detail}`；`covered` 由本次运行数据计算（outline、证据逐字命中计数、图表引用页数、角色序列、模板是否应用、渲染模式/预览），`artifacts` 只列真实交付文件或 `result.adapt_report` 字段路径。
+- `task_md`：`{file: "task.md"|null, inferred: {...}}`，记录 `task.md` 推断出的约束键值；无推断为空对象。
 
 ## 4. output_contract 适配
 
@@ -63,7 +67,7 @@
 ## 5. 运行时 Python API
 
 - `scripts/se_pptx.py`：`Deck`（from_file/from_bytes/copy/put/drop/to_bytes/write）、`parse_slide/slide_content/slide_notes/summary/resolve_boxes`、`set_slot_text/set_notes/add_slide/delete_slide/build_slide_xml/sync_footer/strip_explicit_style`、`template_meta/class_hashes/adapt_to_template/quick_slide/diff_decks`、`build_deck_from_spec/build_sample_decks`、`sha`。
-- `scripts/se_plan.py`：`load_case/read_source`（单文件/列表/HTML/PDF 回退链）、`sanitize_constraints`、`norm_ws/norm_quote`、`split_sentences/parse_source_sections/tokens/_safe_cut_index/compress_text/extract_fig_table/make_notes`、`infer_narrative_role/ROLE_PATTERNS`、`normalize_plan/complete_plan/validate_plan/build_auto_plan`、`trace_numbers`；PDF 内部辅助 `_read_pdf/_pdf_external/_pdf_lib_extract/_pdf_builtin_extract/_pdf_stream_text/_pdf_decode_string/_parse_cmap`。
+- `scripts/se_plan.py`：`load_case/read_source`（单文件/列表/HTML/PDF 回退链）、`sanitize_constraints`、`norm_ws/norm_quote`、`split_sentences/parse_source_sections/tokens/_safe_cut_index/compress_text/extract_fig_table/make_notes`、`infer_narrative_role/ROLE_PATTERNS`、`normalize_plan/complete_plan/validate_plan/build_auto_plan`、`trace_numbers`、`fig_keys`（图表引用键，`se_check._fig_keys` 委托于此）、`parse_task_constraints/_provided_constraint_keys`（task.md 约束推断）；PDF 内部辅助 `_read_pdf/_pdf_external/_pdf_lib_extract/_pdf_builtin_extract/_pdf_stream_text/_pdf_decode_string/_parse_cmap`。
 - `scripts/se_pptx.py`：`Deck`、`parse_slide/slide_content/slide_notes/summary/resolve_boxes`（含 `charts` 统计）、`set_slot_text/set_notes/add_slide/delete_slide/build_slide_xml/sync_footer/strip_explicit_style`、`template_meta/class_hashes/adapt_to_template/quick_slide/diff_decks`、`build_deck_from_spec/build_sample_decks`、`sha`。
 - `scripts/se_check.py`：`slide_density/slide_records/basic_metrics/page_standard_sha/figure_audit/check_package/check_template/check_images/check_numeric/check_evidence/check_notes/check_fonts/check_privacy/probe_installed_fonts/render_deck/write_preview_html/naive_compare/make_naive_deck/verify_dir`（V01–V17）。
 - `scripts/slides_edit.py`：CLI 入口（inspect/check-plan/run/verify/rollback/build-sample-decks/demo/version），内部 `_apply_contract/_derived_field/_blocked_result/_default_blank_spec/_write_run_log/_finalize_outputs`。

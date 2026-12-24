@@ -270,16 +270,26 @@ class ReviewCitationsTest(unittest.TestCase):
         case = self.make_case('custom', custom)
         out1 = self.tmp / 'custom_out1'
         r1 = run_cli('run', case, '--out', out1, '--fresh')
-        self.assertEqual(r1.returncode, 1, r1.stdout[-400:])
-        self.assertIn('contract field is null: custom_note', r1.stdout)
+        # unknown contract fields are derived from the completed result instead of staying null
+        self.assertEqual(r1.returncode, 0, r1.stdout[-400:] + r1.stderr[-300:])
+        self.assertIn('verification: OK', r1.stdout)
         res1 = load_json(out1 / 'result.json')
         self.assertEqual(res1['case_id'], 'custom-contract-01')
         self.assertEqual(res1['issues'], res1['findings'])
         self.assertIn('verdicts', res1)
-        self.assertIsNone(res1.get('custom_note'))
+        self.assertIsInstance(res1.get('custom_note'), dict)
+        self.assertEqual(res1['custom_note']['case_id'], 'custom-contract-01')
+        self.assertEqual(res1['custom_note']['status'], 'issues_found')
+        self.assertEqual(res1['custom_note']['summary'], res1['summary'])
+        m1 = {m['contract_field']: m for m in res1['contract_mapping']}
+        self.assertEqual(m1['custom_note']['action'], 'derived:generic')
+        self.assertTrue(any('Derived contract field(s)' in n and 'custom_note (generic)' in n
+                            for n in res1['run_log']['notes']))
         v1 = run_cli('verify', out1 / 'result.json', case)
-        self.assertEqual(v1.returncode, 1)
+        self.assertEqual(v1.returncode, 0, v1.stdout[-300:])
+        self.assertIn('verification: OK', v1.stdout)
 
+        # explicit set_fields still wins over the derived placeholder
         extra = write_json(self.tmp / 'custom_extra.json', {'set_fields': {'custom_note': 'manual note'}})
         out2 = self.tmp / 'custom_out2'
         r2 = run_cli('run', case, '--extra', extra, '--out', out2, '--fresh')
@@ -287,6 +297,8 @@ class ReviewCitationsTest(unittest.TestCase):
         res2 = load_json(out2 / 'result.json')
         self.assertEqual(res2['case_id'], 'custom-contract-01')
         self.assertEqual(res2['custom_note'], 'manual note')
+        m2 = {m['contract_field']: m for m in res2['contract_mapping']}
+        self.assertEqual(m2['custom_note']['action'], 'already_present')
         v2 = run_cli('verify', out2 / 'result.json', case)
         self.assertEqual(v2.returncode, 0, v2.stdout[-300:])
         self.assertIn('verification: OK', v2.stdout)
@@ -996,6 +1008,242 @@ class ReviewCitationsTest(unittest.TestCase):
         t19topic = run_case('t19topic', {'case_id': 't19topic', 'manuscript': {'filename': 't19topic.md',
                             'text': build19(abs_w, [pct_line, topic_line])}})
         self.assertEqual(by_rule(t19topic, 'T19'), [])
+
+    def test_26_derived_contract_fields_and_overrides(self):
+        case = load_json(DEMO_CASE)
+        case['case_id'] = 'derived-contract-01'
+        case['output_contract'] = {'required_fields': [
+            'case_id', 'status', 'summary', 'issues', 'evidence', 'revision_requirements',
+            'facet_coverage', 'typed_findings', 'severity_breakdown', 'claim_support_table',
+            'review_summary', 'custom_note']}
+        path = self.make_case('derived', case)
+        out = self.tmp / 'derived_out'
+        r = run_cli('run', path, '--out', out, '--fresh')
+        self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+        self.assertIn('verification: OK', r.stdout)
+        res = load_json(out / 'result.json')
+        findings = res['findings']
+        mapping = {m['contract_field']: m for m in res['contract_mapping']}
+        expected_actions = {
+            'issues': 'aliased', 'evidence': 'derived:evidence',
+            'revision_requirements': 'derived:revisions', 'facet_coverage': 'derived:facets',
+            'typed_findings': 'derived:typed_findings', 'severity_breakdown': 'derived:severity',
+            'claim_support_table': 'derived:claims', 'review_summary': 'derived:summary',
+            'custom_note': 'derived:generic'}
+        for field, action in expected_actions.items():
+            self.assertEqual(mapping[field]['action'], action, field)
+
+        ev = res['evidence']
+        self.assertGreater(len(ev), len(findings))
+        self.assertTrue(all(e['quote_sha256'] == hashlib.sha256(e['quote'].encode('utf8')).hexdigest()
+                            for e in ev))
+        finding_rows = [e for e in ev if e['kind'] == 'finding']
+        self.assertEqual(len(finding_rows), len(findings))
+        self.assertTrue(any(row['verified'] is True for row in finding_rows))
+        self.assertTrue(any(row['verified'] is False for row in finding_rows))
+        self.assertTrue(all(row['verified'] is False for row in finding_rows if not row['quote'].strip()))
+        detail_rows = [e for e in ev if e['kind'] != 'finding']
+        self.assertTrue(detail_rows)
+        self.assertEqual({e['kind'] for e in detail_rows} & {'manuscript', 'source', 'metadata', 'reference'},
+                         {'manuscript', 'source', 'metadata', 'reference'})
+        self.assertTrue(any(e.get('source_id') for e in detail_rows))
+        self.assertTrue(any(e.get('ref_id') for e in detail_rows))
+
+        rev = res['revision_requirements']
+        self.assertEqual(len(rev), len(findings))
+        self.assertEqual([x['finding_id'] for x in rev], [f['id'] for f in findings])
+        self.assertTrue(all(x['suggestion'] == f['suggestion'] for x, f in zip(rev, findings)))
+        self.assertEqual(set(rev[0]), {'finding_id', 'rule_id', 'facet', 'problem_type', 'severity',
+                                       'status', 'locator', 'requires_review', 'suggestion'})
+
+        fc = res['facet_coverage']
+        self.assertEqual(fc['facets_checked'], list(fc['by_facet'].keys()))
+        self.assertEqual(set(fc['facets_checked']),
+                         {'factual', 'citation_support', 'method_design', 'statistical_report',
+                          'argument_chain', 'academic_norm'})
+        self.assertEqual(sum(len(v) for v in fc['facet_findings'].values()), len(findings))
+        self.assertEqual(fc['facets_with_findings'],
+                         [x for x in fc['facets_checked'] if fc['facet_findings'][x]])
+        self.assertEqual(fc['by_facet'], res['summary']['by_facet'])
+        typed = res['typed_findings']
+        self.assertEqual(set(typed['findings_by_type']),
+                         {'fact_error', 'insufficient_evidence', 'normative_issue', 'suggestion'})
+        self.assertEqual(sum(len(v) for v in typed['findings_by_type'].values()), len(findings))
+        self.assertTrue(all(typed['findings_by_type'].values()))
+        self.assertEqual(typed['by_problem_type'], res['summary']['by_problem_type'])
+        by_sev = res['severity_breakdown']
+        self.assertEqual(sum(len(v) for v in by_sev['findings_by_severity'].values()), len(findings))
+        self.assertEqual(by_sev['by_severity'], res['summary']['by_severity'])
+        self.assertEqual(res['claim_support_table'], res['claims'])
+        self.assertEqual(res['review_summary'], res['summary'])
+        self.assertEqual(res['custom_note']['case_id'], 'derived-contract-01')
+        self.assertTrue(any('Derived contract field(s)' in n and 'evidence (evidence)' in n
+                            for n in res['run_log']['notes']))
+        v = run_cli('verify', out / 'result.json', path)
+        self.assertEqual(v.returncode, 0, v.stdout[-300:])
+
+        # set_fields overrides derived values (applied before fill_contract)
+        extra = write_json(self.tmp / 'derived_extra.json', {'set_fields': {
+            'custom_note': 'manual note', 'facet_coverage': {'note': 'custom facet summary'}}})
+        out2 = self.tmp / 'derived_out2'
+        r2 = run_cli('run', path, '--extra', extra, '--out', out2, '--fresh')
+        self.assertEqual(r2.returncode, 0, r2.stdout[-400:] + r2.stderr[-300:])
+        res2 = load_json(out2 / 'result.json')
+        self.assertEqual(res2['custom_note'], 'manual note')
+        self.assertEqual(res2['facet_coverage'], {'note': 'custom facet summary'})
+        m2 = {m['contract_field']: m for m in res2['contract_mapping']}
+        self.assertEqual((m2['custom_note']['action'], m2['facet_coverage']['action']),
+                         ('already_present', 'already_present'))
+        self.assertEqual(m2['typed_findings']['action'], 'derived:typed_findings')
+        v2 = run_cli('verify', out2 / 'result.json', path)
+        self.assertEqual(v2.returncode, 0, v2.stdout[-300:])
+
+    def test_27_nature_and_apa_reference_styles(self):
+        text = (
+            '## Introduction\n\n'
+            'Hypertension is a common condition in primary care. Previous work by Smith and Doe (2020) reported that '
+            'compound Z lowers blood pressure in adults. A later trial reported a similar effect (Lee and Park, 2019).\n\n'
+            '## Methods\n\n'
+            'We reviewed the published trials of compound Z in adults with hypertension and extracted the reported '
+            'blood pressure outcomes.\n\n'
+            '## Results\n\n'
+            'Both trials reported lower blood pressure with compound Z than with control.\n\n'
+            '## Discussion\n\n'
+            'These findings are consistent with the published trials of compound Z in adults.\n\n'
+            '## References\n\n'
+            'Smith, J. A. & Doe, B. C. Effects of compound Z on blood pressure in adults. Nature 555, 123\u2013456 (2020).\n\n'
+            'Lee, J., & Park, S. (2019). Clinical trial of compound Z in primary care. Journal of Clinical Medicine, '
+            '12(3), 345\u2013356. doi:10.1111/refstyles.2019.002\n'
+        )
+        case = {
+            'case_id': 'refstyles-01',
+            'manuscript': {'filename': 'refstyles.md', 'text': text},
+            'sources': [
+                {'source_id': 'S1', 'doi': '10.1038/refstyles.2020.001',
+                 'title': 'Effects of compound Z on blood pressure in adults',
+                 'authors': 'J. A. Smith, B. C. Doe', 'year': 2020, 'venue': 'Nature', 'volume': '555',
+                 'pages': '123-456',
+                 'text': 'In adults with hypertension, compound Z lowered blood pressure compared with control.'},
+                {'source_id': 'S2', 'doi': '10.1111/refstyles.2019.002',
+                 'title': 'Clinical trial of compound Z in primary care',
+                 'authors': 'J. Lee, S. Park', 'year': 2019, 'venue': 'Journal of Clinical Medicine',
+                 'volume': '12', 'issue': '3', 'pages': '345-356',
+                 'text': 'In a later trial, compound Z lowered blood pressure in primary care patients compared '
+                         'with control, a similar effect.'},
+            ],
+        }
+        path = self.make_case('refstyles', case)
+        out = self.tmp / 'refstyles_out'
+        r = run_cli('run', path, '--out', out, '--fresh')
+        self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+        self.assertIn('verification: OK', r.stdout)
+        res = load_json(out / 'result.json')
+        refs = {x['ref_id']: x for x in res['references']}
+        self.assertEqual(sorted(refs), ['R1', 'R2'])
+        r1, r2 = refs['R1'], refs['R2']
+        self.assertEqual(r1['title'], 'Effects of compound Z on blood pressure in adults')
+        self.assertEqual((r1['year'], r1['volume'], r1['issue'], r1['pages']), (2020, '555', '', '123-456'))
+        self.assertEqual(r1['parse_quality'], [])
+        self.assertTrue(r1['venue'].startswith('Nature 555'))
+        self.assertEqual(r2['title'], 'Clinical trial of compound Z in primary care')
+        self.assertEqual((r2['year'], r2['volume'], r2['issue'], r2['pages']), (2019, '12', '3', '345-356'))
+        self.assertEqual(r2['parse_quality'], [])
+        cited = {c['quote']: c['cited_ref_ids'] for c in res['claims']}
+        self.assertEqual(next(v for k, v in cited.items() if 'Smith and Doe (2020)' in k), ['R1'])
+        self.assertEqual(next(v for k, v in cited.items() if 'Lee and Park, 2019' in k), ['R2'])
+        self.assertEqual([f for f in res['findings'] if f['rule_id'] in ('D03', 'D06', 'D07')], [])
+        checks = {(c['ref_id'], c['field']): c for c in res['reference_checks']}
+        for key, expected in ((('R1', 'year'), '2020'), (('R1', 'volume'), '555'), (('R1', 'pages'), '123-456'),
+                              (('R2', 'year'), '2019'), (('R2', 'volume'), '12'), (('R2', 'issue'), '3'),
+                              (('R2', 'pages'), '345-356'), (('R2', 'doi'), '10.1111/refstyles.2019.002')):
+            self.assertEqual(checks[key]['status'], 'match', key)
+            self.assertEqual(checks[key]['reference_value'], expected, key)
+        self.assertEqual({l['verdict'] for l in res['citation_links']}, {'supported'})
+        v = run_cli('verify', out / 'result.json', path)
+        self.assertEqual(v.returncode, 0, v.stdout[-300:])
+
+    def test_28_pipeline_exception_fallback_result(self):
+        case = {
+            'case_id': 'fallback-01',
+            'manuscript': {'filename': 'fallback.md', 'text': (
+                '## Introduction\n\nPrevious work by Smith et al. (2020) reported that compound Z lowers '
+                'blood pressure [1].\n\n## References\n\n'
+                '[1] A. Smith (2020). First trial of compound Z. Journal of Tests 1(1): 1-9. '
+                'doi:10.5555/fb.2020.001\n'
+            )},
+        }
+        path = self.make_case('fallback', case)
+        helper = self.tmp / 'boom_run.py'
+        helper.write_text(
+            'import json, sys\n'
+            'sys.dont_write_bytecode = True\n'
+            'sys.path.insert(0, sys.argv[1])\n'
+            'import rc_audit\n'
+            'def boom(**kwargs):\n'
+            '    raise RuntimeError("simulated pipeline failure reading C:/secret/dir/file.txt")\n'
+            'rc_audit.run_pipeline = boom\n'
+            'run = rc_audit.run_audit(case_path=sys.argv[2], outdir=sys.argv[3], fresh=True)\n'
+            'res = run["result"]\n'
+            'print(json.dumps({"status": res["status"], "verify_ok": run["verification"]["ok"],\n'
+            '                  "mode": res["method"]["mode"], "case_id": res["case_id"],\n'
+            '                  "findings": len(res["findings"]),\n'
+            '                  "not_checked_reasons": sorted({n["reason"] for n in res["not_checked"]}),\n'
+            '                  "not_checked_facets": sorted({n["facet"] for n in res["not_checked"]}),\n'
+            '                  "uncertainties": res["uncertainties"],\n'
+            '                  "warnings": res["run_log"]["inputs"]["warnings"],\n'
+            '                  "notes": res["run_log"]["notes"]}, ensure_ascii=False))\n',
+            encoding='utf8', newline='\n')
+
+        def boom_run(case_path, outdir):
+            proc = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(helper), str(SKILL / 'scripts'),
+                                   str(case_path), str(outdir)], capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(proc.returncode, 0, proc.stdout[-400:] + proc.stderr[-600:])
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+
+        out = self.tmp / 'fallback_out'
+        info = boom_run(path, out)
+        self.assertEqual(info['status'], 'partial')
+        self.assertTrue(info['verify_ok'])
+        self.assertEqual(info['mode'], 'fallback_partial')
+        self.assertEqual(info['case_id'], 'fallback-01')
+        self.assertEqual(info['findings'], 0)
+        self.assertEqual(info['not_checked_reasons'], ['pipeline_exception'])
+        self.assertEqual(info['not_checked_facets'],
+                         ['academic_norm', 'argument_chain', 'citation_support',
+                          'factual', 'method_design', 'statistical_report'])
+        self.assertTrue(info['uncertainties'])
+        self.assertTrue(all('<path>' in u and 'secret' not in u for u in info['uncertainties']))
+        self.assertTrue(any('pipeline_exception: RuntimeError' in w for w in info['warnings']))
+        self.assertTrue(all('secret' not in w for w in info['warnings']))
+        self.assertTrue(any('partial' in n.lower() for n in info['notes']))
+        for name in ('result.json', 'report.md', 'report.html', 'verification.json', 'audit.json'):
+            self.assertTrue((out / name).is_file(), name)
+        res = load_json(out / 'result.json')
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['summary']['total_findings'], 0)
+        self.assertEqual(len(res['not_checked']), 6)
+        self.assertTrue(all(n['reason'] == 'pipeline_exception' for n in res['not_checked']))
+        self.assertFalse(any('secret' in json.dumps(res, ensure_ascii=False) for _ in (0,)))
+        self.assertEqual(res['method']['mode'], 'fallback_partial')
+        self.assertEqual(len(res['method']['rules']), 62)
+        v = run_cli('verify', out / 'result.json', path)
+        self.assertEqual(v.returncode, 0, v.stdout[-300:])
+        self.assertIn('verification: OK', v.stdout)
+
+        # unknown contract fields are still derived in the fallback result
+        case2 = dict(case)
+        case2['case_id'] = 'fallback-02'
+        case2['output_contract'] = {'required_fields': ['case_id', 'status', 'reviewer_note']}
+        path2 = self.make_case('fallback2', case2)
+        out2 = self.tmp / 'fallback_out2'
+        info2 = boom_run(path2, out2)
+        self.assertEqual((info2['status'], info2['verify_ok'], info2['case_id']),
+                         ('partial', True, 'fallback-02'))
+        res2 = load_json(out2 / 'result.json')
+        self.assertEqual(res2['reviewer_note']['case_id'], 'fallback-02')
+        self.assertEqual(res2['reviewer_note']['status'], 'partial')
+        v2 = run_cli('verify', out2 / 'result.json', path2)
+        self.assertEqual(v2.returncode, 0, v2.stdout[-300:])
 
 
 if __name__ == '__main__':

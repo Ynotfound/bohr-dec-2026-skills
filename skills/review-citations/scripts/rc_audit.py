@@ -8,7 +8,7 @@ import re
 import sys
 
 from rc_io import (
-    Harvester, InputError, segment_document, find_spans, locate_span, sha256_text,
+    CASE_ID_KEYS, Harvester, InputError, segment_document, find_spans, locate_span, sha256_text,
 )
 from rc_citations import collect_references, analyze_citations
 from rc_model import (
@@ -875,6 +875,139 @@ def assemble_result(pipe, extra=None, suppress=None, mode="full", previous=None,
 # run / write
 # ---------------------------------------------------------------------------
 
+def _fallback_audit(case_path, task_path, with_dirs, case_obj, exc, extra=None, suppress=None,
+                    draft=False):
+    """Honest partial result written when the pipeline raises: status=partial, no invented
+    findings, every facet listed in not_checked, and the error recorded in run_log."""
+    try:
+        bundle = Harvester(case_path=case_path, task_path=task_path, with_dirs=with_dirs,
+                           case_obj=case_obj).harvest()
+    except Exception:
+        bundle = {}
+    if not isinstance(bundle, dict):
+        bundle = {}
+    case_id = bundle.get("case_id")
+    if not case_id:
+        try:
+            if isinstance(case_obj, dict):
+                for k in CASE_ID_KEYS:
+                    v = case_obj.get(k)
+                    if isinstance(v, (str, int)) and str(v).strip():
+                        case_id = str(v).strip()
+                        break
+        except Exception:
+            pass
+    if not case_id:
+        case_id = "unknown-case"
+    err_type = type(exc).__name__
+    err_msg = str(exc)
+    err_msg = re.sub(r"[A-Za-z]:[\\/][^\s,;'\"()]+", "<path>", err_msg)
+    err_msg = re.sub(r"/(?:home|users|mnt|tmp|var|opt)/[^\s,;'\"()]+", "<path>", err_msg)
+    err_msg = re.sub(r"\s+", " ", err_msg).strip()[:240]
+    note_err = f"{err_type}: {err_msg}" if err_msg else err_type
+    summary = {
+        "total_findings": 0,
+        "by_severity": {s: 0 for s in SEVERITIES},
+        "by_facet": {s: 0 for s in FACETS},
+        "by_status": {s: 0 for s in FINDING_STATUSES},
+        "by_problem_type": {s: 0 for s in PROBLEM_TYPES},
+        "by_rule": {},
+        "requires_review_total": 0,
+        "advisory_total": 0,
+        "claims_total": 0,
+        "cited_claims": 0,
+        "citation_links_total": 0,
+        "verdict_counts": {v: 0 for v in VERDICTS},
+        "references_total": 0,
+        "references_cited": 0,
+        "references_uncited": 0,
+        "sources_total": 0,
+        "sources_with_text": 0,
+        "version_groups_total": 0,
+        "numeric_checks_total": 0,
+        "numeric_checks_failed": 0,
+        "tables_checked": 0,
+        "norm_checks_total": 0,
+        "norm_checks_missing": 0,
+        "reference_checks_total": 0,
+        "reference_checks_mismatched": 0,
+        "not_checked_total": len(FACETS),
+        "uncertainties_total": 1,
+    }
+    uncertainties = [
+        f"Unexpected internal error ({err_type}) stopped the audit pipeline; no findings were produced "
+        f"automatically and no conclusion should be drawn from this partial result. Detail: {err_msg or 'n/a'}."
+    ]
+    not_checked = [
+        {"facet": fc, "item": "automatic_checks", "reason": "pipeline_exception",
+         "detail": f"Facet '{fc}' was not checked because the audit pipeline raised {err_type}."}
+        for fc in FACETS
+    ]
+    method = {
+        "name": "review-citations",
+        "version": VERSION,
+        "mode": "fallback_partial",
+        "levels_used": [],
+        "alpha": None,
+        "alpha_source": None,
+        "rules": RULE_IDS,
+        "thresholds": THRESHOLDS,
+        "limitations": list(LIMITATIONS) + [
+            "The automatic pipeline raised an unexpected error; this result only records the failure and "
+            "the not_checked facets. Re-run the tool or audit the material manually."],
+    }
+    run_log = {
+        "mode": "draft" if draft else ("extra" if (extra or suppress) else "full"),
+        "stages": ["harvest", "fallback"],
+        "inputs": {
+            "documents": [{"name": d.get("name"), "role": d.get("role"),
+                           "chars": len(d.get("text") or ""), "encoding": d.get("encoding")}
+                          for d in (bundle.get("docs") or []) if isinstance(d, dict)],
+            "case_id": case_id,
+            "input_files": bundle.get("input_files") or [],
+            "warnings": list(bundle.get("warnings") or []) + [f"pipeline_exception: {err_type}"],
+            "pdf_attempts": bundle.get("pdf_attempts") or [],
+        },
+        "notes": [f"Unexpected internal error in the audit pipeline ({note_err}); wrote an honest partial "
+                  "result (status=partial, no fabricated findings) so that the failure remains reviewable."],
+        "counts": {"documents": len(bundle.get("docs") or []), "references": 0, "citation_occurrences": 0,
+                   "claims": 0, "citation_links": 0, "findings": 0, "numeric_checks": 0},
+    }
+    result = {
+        "case_id": case_id,
+        "status": "partial",
+        "task_title": bundle.get("task_title"),
+        "summary": summary,
+        "findings": [],
+        "claims": [],
+        "citation_links": [],
+        "support_table": [],
+        "references": [],
+        "sources": [],
+        "version_groups": [],
+        "source_links": [],
+        "numeric_checks": [],
+        "norm_checks": [],
+        "reference_checks": [],
+        "uncertainties": uncertainties,
+        "not_checked": not_checked,
+        "method": method,
+        "run_log": run_log,
+        "change_records": [],
+    }
+    sf = (extra or {}).get("set_fields") or {}
+    if isinstance(sf, dict):
+        protected = ("case_id", "status", "summary", "findings", "claims", "citation_links",
+                     "references", "sources", "change_records", "method", "run_log")
+        for k, v in sf.items():
+            if k in protected:
+                run_log["notes"].append(f"set_fields ignored protected field {k}")
+                continue
+            result[k] = v
+    fill_contract(result, bundle.get("contract_fields") or [])
+    return result, bundle, {}
+
+
 def run_audit(case_path=None, task_path=None, with_dirs=None, outdir=None, extra_path=None,
               suppress=None, draft=False, fresh=False, case_obj=None):
     if outdir is None:
@@ -890,22 +1023,34 @@ def run_audit(case_path=None, task_path=None, with_dirs=None, outdir=None, extra
             raise InputError(f"extra JSON is not valid JSON: {exc}")
         if not isinstance(extra, dict):
             raise InputError("extra JSON must be an object")
-    pipe = run_pipeline(case_path=case_path, task_path=task_path, with_dirs=with_dirs, case_obj=case_obj, level="full")
-    previous = None
-    if not fresh and os.path.isfile(os.path.join(outdir, "result.json")):
-        try:
-            with open(os.path.join(outdir, "result.json"), "r", encoding="utf-8-sig") as fh:
-                previous = json.load(fh)
-        except Exception:
-            previous = None
     mode = "draft" if draft else ("extra" if (extra or suppress) else "full")
-    result = assemble_result(pipe, extra=extra, suppress=suppress, mode=mode, previous=previous, draft=draft)
+    try:
+        pipe = run_pipeline(case_path=case_path, task_path=task_path, with_dirs=with_dirs,
+                            case_obj=case_obj, level="full")
+        previous = None
+        if not fresh and os.path.isfile(os.path.join(outdir, "result.json")):
+            try:
+                with open(os.path.join(outdir, "result.json"), "r", encoding="utf-8-sig") as fh:
+                    previous = json.load(fh)
+            except Exception:
+                previous = None
+        result = assemble_result(pipe, extra=extra, suppress=suppress, mode=mode, previous=previous, draft=draft)
+        ver_bundle, ver_segs = pipe["bundle"], pipe["segs"]
+    except InputError:
+        # input validation and extra edit errors stay hard errors (CLI exit 2, nothing written)
+        raise
+    except Exception as exc:
+        # never leave the output directory without an honest, reviewable result
+        result, ver_bundle, ver_segs = _fallback_audit(
+            case_path, task_path, with_dirs, case_obj, exc, extra=extra, suppress=suppress, draft=draft)
+        pipe = {"bundle": ver_bundle, "segs": ver_segs, "refs": [], "citations": {}, "info": {},
+                "claims": [], "sup": {}, "num": {}, "rules": {}, "levels_used": []}
     os.makedirs(outdir, exist_ok=True)
     res_path = os.path.join(outdir, "result.json")
     write_json(res_path, result)
     write_text(os.path.join(outdir, "report.md"), render_markdown(result))
     write_text(os.path.join(outdir, "report.html"), render_html(result))
-    verification = verify_result(result, pipe["bundle"], pipe["segs"])
+    verification = verify_result(result, ver_bundle, ver_segs)
     write_json(os.path.join(outdir, "verification.json"), verification)
     audit_meta = {
         "tool": "review-citations",

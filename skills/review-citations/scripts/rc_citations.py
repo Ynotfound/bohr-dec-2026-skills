@@ -160,6 +160,94 @@ _PAGES_LABEL_RE = re.compile(r"\b(?:pp?\.?|pages?)\s*([A-Za-z]?\d{1,5}(?:\s*[\-\
 _YEAR_SUFFIX_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}([a-f])(?!\w)")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"x{3,}|tbd|pending|placeholder|unknown|todo", re.I)
 
+# --- trailing-bibliography and year-at-end (Nature/APA style) helpers ---
+_REF_SEG_BOILER_PREFIX = ("doi", "http", "https", "arxiv", "pmid", "available", "retrieved", "url", "epub")
+_REF_NAME_PART_RE = re.compile(r"^[A-Z][a-z\u2019'-]+\.?$|^[A-Z]{1,3}\.?$")
+_REF_INITIALS_RE = re.compile(r"(?:^|[\s,&])(?:[A-Z]\.(?:\s*[A-Z]\.)*)(?=$|[\s,&])")
+_REF_VOL_ISSUE_COMMA_PAGES_RE = re.compile(
+    r"(?<!\d)(\d{1,3})\s*[\uff08(](\d{1,4})[\uff09)]\s*[,\uff0c]\s*"
+    r"([A-Za-z]?\d{1,5}(?:\s*[-\u2013\u2014]\s*[A-Za-z]?\d{1,5})?|e\d{3,7})(?!\d)")
+_REF_VOL_COMMA_PAGES_RE = re.compile(
+    r"(?<!\d)(\d{1,3})\s*[,\uff0c]\s*([A-Za-z]?\d{1,5}\s*[-\u2013\u2014]\s*[A-Za-z]?\d{1,5})(?!\d)")
+_REF_YEAR_PAREN_RE = re.compile(r"[\uff08(](?:19|20)\d{2}[a-z]?[\uff09)]")
+
+
+def _ref_seg_boiler(s):
+    sl = s.lower()
+    return (len(s) < 4 or sl.startswith(_REF_SEG_BOILER_PREFIX)
+            or bool(re.fullmatch(r"[\d\s\-\u2013\u2014(),;:.]+", s)))
+
+
+def _ref_seg_authorish(s):
+    """True for author-block fragments split off by initials ("Smith, J", "& Doe, B", "et al")."""
+    sl = s.strip()
+    low = sl.lower()
+    if not sl:
+        return True
+    if sl.startswith("&") or low.startswith("and ") or low.startswith("et al"):
+        return True
+    if _REF_INITIALS_RE.search(sl) and (re.search(r"[,&]", sl) or re.search(r"\band\b", sl)):
+        return True
+    parts = [p.strip() for p in re.split(r";|&|\band\b|,", sl) if p.strip()]
+    return len(parts) >= 2 and all(_REF_NAME_PART_RE.match(p) for p in parts)
+
+
+def _biblio_tail_match(work):
+    """Volume/issue/pages from the end of the entry: APA `12(3), 345-356`, Nature `555, 123-456`.
+
+    Only used when the colon/label patterns found nothing; the match must close the
+    entry (only a parenthetical year, punctuation or identifier prefix may follow),
+    so page-like numbers inside a title are not picked up.
+    """
+    tail_start = max(0, len(work) - 160)
+    tail = work[tail_start:]
+    for rx, with_issue in ((_REF_VOL_ISSUE_COMMA_PAGES_RE, True), (_REF_VOL_COMMA_PAGES_RE, False)):
+        for m in rx.finditer(tail):
+            after = work[tail_start + m.end():]
+            after = _REF_YEAR_PAREN_RE.sub(" ", after)
+            after = re.sub(r"\b(?:epub|ahead of print|pt\.?|suppl\.?|supplement)\b[^.;]*", " ", after, flags=re.I)
+            after = re.sub(r"\b(?:doi|pmid|arxiv|url)\b\s*:?\s*", " ", after, flags=re.I)
+            if re.sub(r"[\s.,;:)\]]+", "", after):
+                continue
+            if with_issue:
+                return m.group(1), m.group(2), _norm_pages(m.group(3))
+            return m.group(1), "", _norm_pages(m.group(2))
+    return None
+
+
+def _year_at_end_parts(text, m_paren):
+    """Parse Nature-style entries whose parenthetical year closes the entry:
+    `Smith, J. A. & Doe, B. C. Title of the study. Nature 555, 123-456 (2020).`
+    Returns (authors, title, venue) or None when the layout is not recognised."""
+    if not m_paren:
+        return None
+    after = text[m_paren.end():].strip(" .,;:")
+    after = re.sub(r"^(?:doi:?\s*\S+|https?://\S+|www\.\S+|pmid:?\s*\d+|arxiv:\s*\S+)\s*[.,;]?$",
+                   "", after, flags=re.I).strip(" .,;:")
+    if after:
+        return None
+    pre = text[:m_paren.start()].strip(" .,;:")
+    if len(pre) < 20:
+        return None
+    work = _PMID_RE.sub(" ", _ARXIV_RE.sub(" ", _DOI_RE.sub(" ", _URL_RE.sub(" ", pre))))
+    segs = [s.strip(" ,;:") for s in re.split(r"\.\s+|\u3002", work) if s.strip(" ,;:")]
+    seen_author = False
+    for i, s in enumerate(segs):
+        if _ref_seg_boiler(s):
+            continue
+        if not seen_author:
+            if not _ref_seg_authorish(s):
+                return None
+            seen_author = True
+            continue
+        if _ref_seg_authorish(s):
+            continue
+        if len(s) >= 8 and re.search(r"[A-Za-z]{3,}", s) and not re.search(r"\d\s*,\s*\d", s):
+            venue = " ".join(x for x in segs[i + 1:] if not _ref_seg_boiler(x)).strip(" ,;")
+            return " ".join(segs[:i]).strip(" ,;"), s, venue
+        return None
+    return None
+
 
 def _norm_pages(value) -> str:
     p = re.sub(r"[\u2013\u2014]", "-", str(value or "").strip().lower())
@@ -187,8 +275,12 @@ def _extract_biblio(text: str):
             p = _PAGES_LABEL_RE.search(work)
             if p:
                 pages = _norm_pages(p.group(1))
+            if not volume and not pages:
+                tm = _biblio_tail_match(work)
+                if tm:
+                    volume, issue, pages = tm
         i = _ISSUE_LABEL_RE.search(work)
-        if i:
+        if i and not issue:
             issue = i.group(1)
     ys = _YEAR_SUFFIX_RE.search(work)
     year_suffix = ys.group(1).lower() if ys else ""
@@ -389,6 +481,10 @@ def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_d
                         venue = re.sub(r"\s*(?:doi|https?|arxiv|pmid)[:\s].*$", "", s, flags=re.I).strip(" ,;.")
                         if venue:
                             break
+                if not title:
+                    yet = _year_at_end_parts(text, m_paren)
+                    if yet:
+                        authors, title, venue = yet
                 if not title:
                     quality.append("title_not_parsed")
 

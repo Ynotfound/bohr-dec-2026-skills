@@ -136,7 +136,7 @@
 
 ### 4.3 `set_fields` 与 `notes`
 
-- `set_fields`：对象，用于填写 `output_contract` 中脚本不认识的**自定义字段**（例如 `reviewer_note`、`sign_off`）。受保护字段（`case_id`、`status`、`summary`、`findings`、`claims`、`citation_links`、`references`、`sources`、`change_records`、`method`、`run_log`）会被忽略并在 `notes` 中记录；其余计算字段（`support_table`、`numeric_checks`、`norm_checks`、`uncertainties`、`not_checked` 等）虽可被覆盖但会破坏一致性并被 `verify` 拒绝，**不要**用 `set_fields` 修改它们。`set_fields` 在契约字段填充之后、最终 `verify` 之前应用，因此自定义字段可填 `null` 契约字段。更新 `status` 或内容请通过真实结果与 `--extra add/exclude` 调整。
+- `set_fields`：对象，用于填写 `output_contract` 中脚本不认识的**自定义字段**（例如 `reviewer_note`、`sign_off`）。受保护字段（`case_id`、`status`、`summary`、`findings`、`claims`、`citation_links`、`references`、`sources`、`change_records`、`method`、`run_log`）会被忽略并在 `notes` 中记录；其余计算字段（`support_table`、`numeric_checks`、`norm_checks`、`uncertainties`、`not_checked` 等）虽可被覆盖但会破坏一致性并被 `verify` 拒绝，**不要**用 `set_fields` 修改它们。`set_fields` 在 `fill_contract` 自动派生之前应用、在最终 `verify` 之前生效：自定义字段既可显式填值（映射记 `already_present`），也可覆盖 `contract_mapping` 中 `derived:*` 的自动派生值（`output_contract` 未识别字段默认自动派生、不再留 `null`，规则见 `references/output-contract.md`）。更新 `status` 或内容请通过真实结果与 `--extra add/exclude` 调整。
 - `notes`：字符串数组，会并入 `run_log.notes` 与 `change_records[].notes`，用于记录人工复核理由（例如为什么排除某条规则、是否补查了 PDF）。
 
 ## 5. `--suppress` 与草稿
@@ -150,7 +150,7 @@
 |---|---|---|
 | `run` 退出码 2，`quote not found verbatim in input documents` | `extra.json` 里的 `quote` 不是逐字原文（改写了标点/省略号/大小写） | 从 `report.md` 或真实稿件中复制精确子串；省略号请用原文中的真实字符或截取不含省略号的连续片段 |
 | `verify` 报 `evidence quote does not equal manuscript span` | 手改 `result.json` 后偏移未同步，或用了另一文档的偏移 | 不要手改 `result.json`；用 `--extra` 重新生成；或重新运行 `run --fresh` |
-| `verify` 报 `contract field is null` | `case.json` 的 `output_contract` 含脚本不认识的自定义字段 | 在 `extra.json` 的 `set_fields` 填值后重跑 |
+| `verify` 报 `contract field is null` | 手改结果把契约字段置为 `null`（未识别字段正常会自动 `derived:*` 派生，不会留空） | 用 `--extra` 的 `set_fields` 填值，或重跑 `run --fresh` 让 `fill_contract` 重新派生 |
 | `verify` 报 `summary.X does not match recomputed value` | 手改了 findings/claims/links 列表 | 重新运行 `run` 生成；不要手改列表 |
 | `verify` 报 `case_id mismatch` | `case.json` 被替换或手改了结果 | 用当前真实输入重跑 `run --fresh` |
 | PDF 内容为空 / `pdf_text_unavailable` | 环境无 `pdftotext`/PDF 库，或是扫描版 PDF | 尝试环境已有 PDF 工具转文本后 `--with-dir` 传入；若无法抽取，保留 `not_checked` 并在最终说明中如实报告 |

@@ -145,6 +145,9 @@ def cmd_run(args):
     print(f"verification: {'OK' if ver['ok'] else 'FAILED'} ({len(ver['errors'])} errors, {len(ver['warnings'])} warnings)")
     for e in ver["errors"][:20]:
         print(f"  ! {e}")
+    if (res.get("method") or {}).get("mode") == "fallback_partial":
+        print("WARNING: the audit pipeline raised an unexpected error; this is an honest partial result "
+              "(see uncertainties and run_log.warnings). Fix the input or environment and re-run.")
     return 0 if ver["ok"] else 1
 
 

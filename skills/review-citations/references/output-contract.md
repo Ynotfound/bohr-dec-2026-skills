@@ -38,14 +38,14 @@
 | `run_log` | object | `mode`、`stages`、`inputs`（documents/encoding、case_id、input_files 哈希、warnings、pdf_attempts）、`notes`、`counts` |
 | `change_records` | array | 修订记录（见第 5 节） |
 | `result_digest` | string | 除去 `result_digest` 本身后结果的规范化 JSON 的 SHA-256，用于比较两次运行是否等价 |
-| `contract_mapping` | array | 每个 `output_contract` 字段如何满足：`{contract_field, source_field, action: already_present|aliased|unfilled}` |
+| `contract_mapping` | array | 每个 `output_contract` 字段如何满足：`{contract_field, source_field, action: already_present|aliased|derived:<kind>}`（`kind` 为 `evidence`/`revisions`/`facets`/`typed_findings`/`severity`/`support`/`claims`/`numeric_checks`/`norm_checks`/`references`/`sources`/`uncertainties`/`not_checked`/`method`/`run_log`/`change_records`/`summary`/`status`/`findings`/`generic`；`derived:generic` 为诚实占位对象） |
 
 已知 `output_contract` 字段别名（`rc_contract.FIELD_ALIASES`，大小写/下划线/连字符归一后匹配）：
 
 - `issues`、`problems`、`problem_list`、`issue_list`、`detected_issues` → `findings`
 - `citation_verification`、`citation_verifications`、`citation_analysis`、`citation_verdicts`、`citation_checks`、`citation_support`、`claim_support`、`support_links`、`link_checks` → `citation_links`
 - `verdicts`、`citation_table`、`support_verdicts`、`claim_verdicts`、`claim_table` → `support_table`
-- `claim_support_table` 等没有专门别名时请用 `set_fields` 填写（`verdicts` 已映射到 `support_table`）
+- 没有专门别名的字段（如 `claim_support_table`、`evidence`、`revision_requirements`、`facet_coverage`、`typed_findings`）会自动派生（见下文），也可用 `set_fields` 覆盖；`verdicts` 已映射到 `support_table`
 - `norms`、`norm_audit`、`normative_checks`、`normative_issues`、`academic_norm` → `norm_checks`
 - `reference_checks`、`reference_verification`、`reference_metadata_checks`、`bibliographic_checks` → `reference_checks`
 - `methodology`、`methods`、`approach` → `method`
@@ -56,7 +56,16 @@
 - `uncertainty`/`caveats` → `uncertainties`；`notchecked`/`skipped`/`unchecked`/`out_of_scope`/`excluded_checks` → `not_checked`
 - `version_audit`/`source_versions` → `version_groups`；`claim_checks`/`claim_analysis`/`claim_verifications`/`claims_checked` → `claims`
 
-若契约字段既不在默认字段中也没有已知别名，`fill_contract` 会把它设为 `null` 并在 `contract_mapping` 标 `unfilled`、在 `run_log.notes` 提醒；此时用 `--extra` 的 `set_fields` 填值后重跑，否则 `verify` 报 `contract field is null`。
+若契约字段既不在默认字段中也没有已知别名，`fill_contract` 会从已完成的结果自动派生内容（`contract_mapping` 记 `derived:<kind>`，并在 `run_log.notes` 列出），不再留下 `null`：
+
+- `evidence`/`*locator*`/`*quote*` → 证据行列表：每条 finding 的主摘录行（`finding_id`/`rule_id`/`kind: "finding"`/`facet`/`locator`/`quote`/`quote_sha256`/`verified`，仅在摘录非空且定位非合成时为 `true`）加上其 `evidence` 明细行（含 `source_id`/`ref_id`/`note`，`verified` 取原布尔值）；
+- `revision*`/`recommend*`/`suggest*`/`remediation`/`rewrite`/`improve`/`advice` → 修改建议行：每条 finding 的 `finding_id`/`rule_id`/`facet`/`problem_type`/`severity`/`status`/`locator`/`requires_review`/`suggestion`；
+- `facet*`/`coverage`/`checklist`/`scope` → 六个 facet 的 `by_facet` 计数、`facet_findings`（facet → finding id 列表）、`facets_with_findings`、`facets_checked`；
+- `typed_findings*`/`*problemtype*`/`*bytype*` → `by_problem_type` 计数与 `findings_by_type`（`fact_error`/`insufficient_evidence`/`normative_issue`/`suggestion` → finding id 列表）；
+- `*severity*` → `by_severity` 与 `findings_by_severity`；`*claim*` → `claims`；`*verdict*`/`*support*` → `{support_table, verdict_counts}`；`*numeric*`/`*statistic*`/`*number*` → `numeric_checks`；`*norm*`/`*ethic*` → `norm_checks`；`*reference*`/`*bibliograph*` → `references`；`*citationlink*`/`*citationverif*` → `citation_links`；`*source*` → `sources`；`*uncertain*`/`*caveat*`/`*limitation*` → `uncertainties`；`*notchecked*`/`*unchecked*`/`*skip*` → `not_checked`；`*method*`/`*approach*` → `method`；`*log*` → `run_log`；`*change*`/`*history*`/`*record*` → `change_records`；`*summary*`/`*overview*` → `summary`；`*status*` → `status`；`*finding*`/`*issue*`/`*problem*` → `findings`；
+- 其他未识别名字 → 诚实占位对象 `{note, case_id, status, summary}`（说明该字段非原生输出、完整内容见标准字段）。
+
+`--extra` 的 `set_fields` 在自动派生之前应用，可覆盖任意派生值（此时映射记 `already_present`）；若手工把契约字段改成 `null`，`verify` 仍报 `contract field is null`。
 
 ## 2. 核心对象结构
 
@@ -131,7 +140,7 @@
 | `issues_found` | 至少一条非 advisory 且 `status="issue"` 的 finding（已确认问题） |
 | `needs_review` | 没有已确认的实质 issue，但存在 `needs_review`/`requires_review` 条目；或只剩 advisory/info finding 且存在 `uncertainties` |
 | `pass` | 检查完成、稿件结构完整，未发现实质问题/待复核项（允许存在 advisory/info 建议且无 uncertainties） |
-| `partial` | `--draft` 快照；或输入没有可审稿件、稿件只是摘录（`is_full_manuscript == False`）且没有实质问题；此时相关未执行项列在 `not_checked` 与 `uncertainties` |
+| `partial` | `--draft` 快照；或输入没有可审稿件、稿件只是摘录（`is_full_manuscript == False`）且没有实质问题；或主流程未预期异常（非 `InputError` 输入校验错误）时的兜底结果（`method.mode: "fallback_partial"`，`findings` 为空，六个 facet 均列入 `not_checked`（`reason: pipeline_exception`），异常写入 `uncertainties`/`run_log.warnings`/`run_log.notes`）；此时相关未执行项列在 `not_checked` 与 `uncertainties` |
 
 优先级：`issues_found` > `needs_review` > `partial`（草稿强制 `partial`；摘录且无 issue 时 `partial`）；`pass` 仅在完整稿件且无实质/待复核项时出现。`status` 绝不因“希望结果好看”而手改；如需改变结果，应修正输入理解或通过有依据的 `--extra add/exclude` 调整 findings。
 
@@ -143,6 +152,7 @@
   - `no_source_texts_provided`（facet `citation_support`，来源仅元数据或缺失，每条缺来源引用各出一条 `E01`/`E02` finding（带 `ref_id`/`claim_id` 与文献元数据），各 link 为 `undetermined`）；
   - `citation_style_not_detected`（facet `citation_support`，编号文献表存在但正文未识别出引文标记，跳过 `D02` 未引检查）；
   - `excerpt_only` / `not_full_manuscript`（facet `academic_norm`、`method_design`、`statistical_report` 等的摘录级未检查，见 `rc_rules` 输出）；
+  - `pipeline_exception`（主流程抛出未预期内部异常（非 `InputError`）时的兜底结果：`status: partial`、`findings` 为空、六个 facet 均列入 `not_checked`，异常类型与脱敏后的信息写入 `uncertainties` 与 `run_log.warnings`/`notes`；`result.json`、报告与 `verification.json` 仍会写出并通过 `verify`）；
   - 各 `norm_checks` 中 `status: "not_checked"` 的规范项。
 - 结果 `status` 为 `partial` 时必须在 `uncertainties`/`not_checked`/`run_log.warnings` 中说明缺失范围；任何缺失输入都不得被补造成具体数值或来源文本。
 
@@ -155,7 +165,7 @@
 - 非 fresh 且结果完全相同（非 draft）：不追加记录，保留原有 `change_records`。
 - `result_digest` 不包含 `change_records`/`run_log`，同一输入两次独立运行的 `result.json` 字节一致（`run_log.inputs.input_files` 仅列输入文件名/哈希，不含输出目录或时间戳）。
 
-`verify` 的检查清单（`verification.json.checks`）：findings/claims/citation_links/references/sources/reference_checks 数量、逐字证据条目数、`contract_fields`、`documents` 字符数。错误会导致 `run` 退出码 1（结果仍写出供检查，但不应提交）；修复后必须重跑并确认 `verification: OK`。
+`verify` 的检查清单（`verification.json.checks`）：findings/claims/citation_links/references/sources/reference_checks 数量、逐字证据条目数、`contract_fields`、`documents` 字符数。错误会导致 `run` 退出码 1（结果仍写出供检查，但不应提交）；修复后必须重跑并确认 `verification: OK`。主流程意外异常（`InputError` 除外：坏 JSON、缺文件、`--extra` 引文不在原文等输入校验错误仍以退出码 2 拒绝且不写结果）不会让 `run` 无结果退出：`run_audit` 会写出上述 `partial` 兜底结果（含脱敏后的异常说明与最小 `case_id`），CLI 打印 `WARNING`。
 
 ## 6. 用 `verify` 校验正式输出
 

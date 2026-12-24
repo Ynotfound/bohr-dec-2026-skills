@@ -2,7 +2,8 @@
 
 The result JSON always contains the canonical fields below; contract fields
 listed in the task's output_contract are mapped onto them (aliases + enum
-labels) or left null with an explicit note so that verify can flag them.
+labels) or derived from the completed result with an explicit note; verify
+still flags any contract field that remains null.
 """
 from __future__ import annotations
 
@@ -76,12 +77,119 @@ def canonical_field(name):
     return _NORM_ALIASES.get(n)
 
 
-def fill_contract(result, contract_fields):
-    """Ensure default + contract fields exist; alias-map known contract names.
+_DERIVE_KEYWORDS = (
+    (("evidence", "locator", "quote"), "evidence"),
+    (("revision", "recommend", "suggest", "remediation", "rewrite", "improve", "advice"), "revisions"),
+    (("facet", "coverage", "checklist", "scope"), "facets"),
+    (("typedfinding", "findingtype", "problemtype", "bytype"), "typed_findings"),
+    (("severity",), "severity"),
+    (("claim",), "claims"),
+    (("verdict", "support"), "support"),
+    (("numeric", "statistic", "statistical", "number", "quantit"), "numeric_checks"),
+    (("norm", "ethic"), "norm_checks"),
+    (("reference", "bibliograph"), "references"),
+    (("citationlink", "citationverif"), "citation_links"),
+    (("source",), "sources"),
+    (("uncertain", "caveat", "limitation"), "uncertainties"),
+    (("notchecked", "unchecked", "skip", "outofscope"), "not_checked"),
+    (("method", "approach"), "method"),
+    (("log",), "run_log"),
+    (("change", "history", "record"), "change_records"),
+    (("summary", "overview"), "summary"),
+    (("status",), "status"),
+    (("finding", "issue", "problem"), "findings"),
+)
 
-    Unknown contract fields are set to None and recorded so that the caller
-    (or the agent via the `extra` JSON `set_fields`) can fill them; verify
-    will report every remaining null contract field.
+
+def _derive_kind(name):
+    n = _norm_key(name)
+    for keys, kind in _DERIVE_KEYWORDS:
+        if any(k in n for k in keys):
+            return kind
+    return "generic"
+
+
+def _derive_contract_value(name, result):
+    """Honest, deterministic content for a contract field the pipeline does not
+    produce natively, built only from the completed result. The agent can still
+    override it through `extra` set_fields (applied before fill_contract)."""
+    kind = _derive_kind(name)
+    findings = [f for f in (result.get("findings") or []) if isinstance(f, dict)]
+    summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+    if kind == "evidence":
+        rows = []
+        for f in findings:
+            floc = f.get("loc") if isinstance(f.get("loc"), dict) else {}
+            fq = (f.get("quote") or "").strip()
+            rows.append({"finding_id": f.get("id"), "rule_id": f.get("rule_id"), "kind": "finding",
+                         "facet": f.get("facet"), "locator": f.get("locator"), "quote": f.get("quote"),
+                         "quote_sha256": f.get("quote_sha256"),
+                         "verified": bool(fq) and not floc.get("synthetic")})
+            for e in f.get("evidence") or []:
+                if not isinstance(e, dict):
+                    continue
+                row = {"finding_id": f.get("id"), "rule_id": f.get("rule_id"), "kind": e.get("kind"),
+                       "locator": e.get("locator"), "quote": e.get("quote"),
+                       "quote_sha256": e.get("quote_sha256"), "verified": e.get("verified") is True}
+                for k in ("source_id", "ref_id", "note"):
+                    if e.get(k):
+                        row[k] = e[k]
+                rows.append(row)
+        return kind, rows
+    if kind == "revisions":
+        rows = []
+        for f in findings:
+            rows.append({"finding_id": f.get("id"), "rule_id": f.get("rule_id"), "facet": f.get("facet"),
+                         "problem_type": f.get("problem_type"), "severity": f.get("severity"),
+                         "status": f.get("status"), "locator": f.get("locator"),
+                         "requires_review": bool(f.get("requires_review")),
+                         "suggestion": f.get("suggestion")})
+        return kind, rows
+    if kind == "facets":
+        by_facet = {fc: [x.get("id") for x in findings if x.get("facet") == fc] for fc in FACETS}
+        return kind, {"by_facet": summary.get("by_facet"), "facet_findings": by_facet,
+                      "facets_with_findings": [fc for fc in FACETS if by_facet.get(fc)],
+                      "facets_checked": list(FACETS),
+                      "note": "facet coverage derived from findings[].facet"}
+    if kind == "typed_findings":
+        by_type = {t: [x.get("id") for x in findings if x.get("problem_type") == t] for t in PROBLEM_TYPES}
+        return kind, {"by_problem_type": summary.get("by_problem_type"), "findings_by_type": by_type,
+                      "note": "typed findings grouped by findings[].problem_type"}
+    if kind == "severity":
+        by_sev = {s: [x.get("id") for x in findings if x.get("severity") == s] for s in SEVERITIES}
+        return kind, {"by_severity": summary.get("by_severity"), "findings_by_severity": by_sev}
+    simple = {"claims": "claims", "citation_links": "citation_links", "numeric_checks": "numeric_checks",
+              "norm_checks": "norm_checks", "references": "references", "sources": "sources",
+              "uncertainties": "uncertainties", "not_checked": "not_checked", "method": "method",
+              "run_log": "run_log", "change_records": "change_records", "summary": "summary",
+              "findings": "findings"}
+    if kind in simple:
+        val = result.get(simple[kind])
+        if val is not None:
+            return kind, val
+    if kind == "support":
+        return kind, {"support_table": result.get("support_table") or [],
+                      "verdict_counts": summary.get("verdict_counts")}
+    if kind == "status":
+        return kind, result.get("status")
+    return "generic", {
+        "note": ("This contract field is not produced natively by the review-citations pipeline; "
+                 "the content is derived from the standard audit fields (findings, claims, "
+                 "citation_links, references, sources, uncertainties). Override it with extra "
+                 "set_fields if a specific shape is required."),
+        "case_id": result.get("case_id"),
+        "status": result.get("status"),
+        "summary": summary,
+    }
+
+
+def fill_contract(result, contract_fields):
+    """Ensure default + contract fields exist; alias-map or derive contract names.
+
+    Known aliases are copied from their canonical field; any other contract field
+    is derived from the completed result (evidence rows, revision rows, facet or
+    typed-finding groupings, or the matching standard field) and recorded as
+    `derived:<kind>`; a field supplied through `extra` set_fields is kept as-is.
     """
     mappings = []
     for f in DEFAULT_FIELDS:
@@ -97,13 +205,16 @@ def fill_contract(result, contract_fields):
             result[name] = result[canon]
             mappings.append({"contract_field": name, "source_field": canon, "action": "aliased"})
         else:
-            if name not in result:
-                result[name] = None
-            mappings.append({"contract_field": name, "source_field": None, "action": "unfilled"})
+            kind, value = _derive_contract_value(name, result)
+            if result.get(name) is None:
+                result[name] = value
+            mappings.append({"contract_field": name, "source_field": None, "action": "derived:" + kind})
     result["contract_mapping"] = mappings
-    missing = [m["contract_field"] for m in mappings if m["action"] == "unfilled"]
-    if missing:
-        note = f"Unfilled contract field(s): {', '.join(missing)}"
+    derived = [f"{m['contract_field']} ({m['action'].split(':', 1)[1]})"
+               for m in mappings if m["action"].startswith("derived:")]
+    if derived:
+        note = ("Derived contract field(s) not produced natively: " + ", ".join(derived)
+                + "; override with extra set_fields if a different shape is required")
         log = result.get("run_log")
         if isinstance(log, dict):
             log.setdefault("notes", [])

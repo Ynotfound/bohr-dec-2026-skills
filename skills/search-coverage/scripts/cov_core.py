@@ -15,7 +15,11 @@ REVIEW_SIM = 0.75
 YEAR_TOL = 1
 DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 
-REF_LIST_KEYS = ("reference_set", "references", "reference", "known_set", "gold_set", "seed_papers", "corpus")
+REF_LIST_KEYS = (
+    "reference_set", "references", "reference", "known_set", "gold_set", "seed_papers", "corpus",
+    "reference_graph", "retained_reference_graph", "citation_graph", "reference_network", "ref_graph",
+    "reference_nodes", "reference_records", "known_references",
+)
 QUERY_LIST_KEYS = ("iterations", "queries", "search_queries", "search_log")
 CONCEPT_KEYS = ("concepts", "synonym_groups", "concept_lexicon")
 
@@ -139,24 +143,69 @@ def extract_year(raw, names):
     return None
 
 
+SOURCE_ALIASES = (
+    ("europepmc", ("europepmc", "epmc")),
+    ("pubmedcentral", ("pubmedcentral", "pmc", "pmcopenaccess")),
+    ("pubmed", ("pubmed", "medline", "nlm")),
+    ("crossref", ("crossref",)),
+    ("openalex", ("openalex",)),
+    ("semanticscholar", ("semanticscholar", "s2")),
+    ("scopus", ("scopus",)),
+    ("wos", ("wos", "webofscience", "webofknowledge", "clarivate")),
+    ("arxiv", ("arxiv",)),
+    ("publisher", ("publisher",)),
+)
+SOURCE_QUALIFIERS = ("api", "rest", "web", "site", "online", "service", "interface", "org", "com", "db", "database")
+
+
 def norm_source(value):
     return norm_text(value).replace(" ", "")
 
 
+def canon_source(value):
+    n = norm_source(value)
+    if not n:
+        return ""
+    for canonical, prefixes in SOURCE_ALIASES:
+        if n in prefixes or any(n.startswith(prefix) for prefix in prefixes):
+            return canonical
+    return n
+
+
 def source_matches(query_source, indexed):
-    q = norm_source(query_source)
+    q = canon_source(query_source)
     if not q:
         return False
     for item in indexed:
-        n = norm_source(item)
+        n = canon_source(item)
         if not n:
             continue
         if q == n:
             return True
         short, long_ = (n, q) if len(n) <= len(q) else (q, n)
-        if len(short) >= 4 and long_.startswith(short):
+        if len(short) >= 4 and long_.startswith(short) and long_[len(short):] in SOURCE_QUALIFIERS:
             return True
     return False
+
+
+TRUE_FLAG_VALUES = ("true", "yes", "1", "y", "available", "retained", "fulltext", "full_text", "included")
+FALSE_FLAG_VALUES = ("false", "no", "0", "n", "none", "unavailable", "not_retained", "not retained",
+                     "missing", "absent", "excluded", "no_fulltext", "no fulltext", "unusable")
+
+
+def flag_value(value):
+    if value is None or value == "" or value == []:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in TRUE_FLAG_VALUES:
+        return True
+    if text in FALSE_FLAG_VALUES:
+        return False
+    return None
 
 
 def surname_of(author):
@@ -390,7 +439,7 @@ def positive_terms(ast):
     return found
 REF_ALIASES = {
     "ref_id": ("ref_id", "id", "key", "label", "record_id", "ref"),
-    "title": ("title", "titles", "name"),
+    "title": ("title", "titles", "name", "original-title", "original_title"),
     "doi": ("doi", "DOI"),
     "pmid": ("pmid", "PMID", "pubmed_id"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
@@ -399,8 +448,8 @@ REF_ALIASES = {
     "status": ("status", "record_status", "availability", "usability"),
     "duplicate_of": ("duplicate_of", "dup_of"),
     "indexed_in": ("indexed_in", "sources", "databases", "available_in", "indexed_sources", "indexed"),
-    "abstract": ("abstract", "summary", "abstract_text", "description"),
-    "keywords": ("keywords", "keyword_terms", "subject", "subjects"),
+    "abstract": ("abstract", "summary", "abstract_text", "description", "abstractText"),
+    "keywords": ("keywords", "keyword_terms", "subject", "subjects", "keyword_list", "keywordList"),
     "include_reason": ("include_reason", "reason", "inclusion_reason"),
     "id_conflict": ("id_conflict", "identifier_conflict"),
     "notes": ("notes", "note"),
@@ -420,7 +469,7 @@ HIT_ALIASES = {
     "doi": ("doi", "DOI"),
     "pmid": ("pmid", "PMID", "pubmed_id"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
-    "title": ("title", "titles", "name"),
+    "title": ("title", "titles", "name", "original-title", "original_title"),
     "authors": ("authors", "author", "author_list", "authorString", "creator"),
     "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued"),
     "source": ("source", "database", "db", "source_name"),
@@ -497,6 +546,86 @@ def _deep_find_container(obj, names, depth=0, trail="$"):
     return None, None
 
 
+IMPORT_KEYS = ("import_state", "import_states", "import", "imports", "incremental_import",
+               "incremental_imports", "import_meta", "import_status", "import_info",
+               "local_import_states", "organizer_import_states", "import_batches", "ingest_states")
+
+
+def is_import_key(key):
+    low = str(key).strip().lower()
+    if low in IMPORT_KEYS:
+        return True
+    return "import" in low and any(word in low for word in ("state", "batch", "log", "meta", "status"))
+
+
+def query_path_in_import(path):
+    if not path:
+        return False
+    return any(is_import_key(part) for part in re.findall(r"\.([A-Za-z0-9_]+)", str(path)))
+
+
+def _iter_state_items(value, depth=0):
+    """Yield dict items that look like import states carrying a queries list."""
+    if depth > 4:
+        return
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                if iteration_queries(item) is not None:
+                    yield item
+                else:
+                    for sub in _iter_state_items(item, depth + 1):
+                        yield sub
+    elif isinstance(value, dict):
+        for key in sorted(value.keys()):
+            sub = value[key]
+            if isinstance(sub, dict) and iteration_queries(sub) is not None:
+                item = dict(sub)
+                item.setdefault("state_id", str(key))
+                yield item
+            elif isinstance(sub, list) and sub and all(isinstance(x, dict) and iteration_queries(x) is not None for x in sub):
+                for x in sub:
+                    yield x
+            elif isinstance(sub, (dict, list)) and str(key) not in ITER_QUERY_KEYS:
+                for item in _iter_state_items(sub, depth + 1):
+                    yield item
+
+
+def collect_state_iterations(raw):
+    """Gather queries stored inside organizer-local import state sections as iterations."""
+    if not isinstance(raw, dict):
+        return None
+    for key in sorted(raw.keys()):
+        if not is_import_key(key):
+            continue
+        section = raw[key]
+        if isinstance(section, dict) and iteration_queries(section) is not None:
+            items = [section]
+        else:
+            items = list(_iter_state_items(section))
+        iterations = []
+        for pos, item in enumerate(items):
+            queries = iteration_queries(item)
+            if queries is None:
+                continue
+            sid = str(item.get("state_id") or item.get("iteration_id") or item.get("id")
+                      or item.get("label") or item.get("name") or ("S%d" % (pos + 1))).strip()
+            enriched = []
+            for q in queries:
+                if isinstance(q, dict):
+                    copy_q = dict(q)
+                    copy_q.setdefault("iteration_id", sid)
+                    if pos > 0:
+                        copy_q.setdefault("phase", "supplement")
+                    enriched.append(copy_q)
+                else:
+                    enriched.append(q)
+            iterations.append({"iteration_id": sid, "label": sid, "queries": enriched})
+        if iterations:
+            return iterations
+    return None
+
+
 def locate_lists(raw):
     """Locate the reference list and query list plus their JSON paths."""
     refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS)
@@ -515,6 +644,14 @@ def locate_lists(raw):
             queries_raw = value
             query_path = path
             break
+    if queries_raw is not None and query_path_in_import(query_path):
+        state_iterations = collect_state_iterations(raw)
+        if state_iterations:
+            return refs_raw, ref_path, state_iterations, query_path
+    if queries_raw is None:
+        state_iterations = collect_state_iterations(raw)
+        if state_iterations:
+            return refs_raw, ref_path, state_iterations, "$.import_states"
     if queries_raw is None:
         container, path = _deep_find_container(raw, QUERY_LIST_KEYS)
         if container is not None:
@@ -573,12 +710,29 @@ def normalize_refs(raw_refs, warnings):
         status_raw = str(_pick(raw, REF_ALIASES["status"]) or "included").strip().lower()
         status = EXCLUDED_STATUS.get(status_raw, status_raw)
         duplicate_of = _pick(raw, REF_ALIASES["duplicate_of"])
+        status_flag = None
+        if isinstance(raw, dict) and "retracted" in raw and raw.get("retracted") not in (None, ""):
+            if flag_value(raw.get("retracted")) is True and status == "included":
+                status = "retracted"
+                status_flag = "retracted"
         if duplicate_of is not None and str(duplicate_of).strip():
             status = "duplicate"
             duplicate_of = str(duplicate_of).strip()
         elif status not in VALID_STATUS:
             warnings.append("reference %s: unknown status %r treated as included" % (rid, status_raw))
             status = "included"
+        if status == "included" and isinstance(raw, dict):
+            for flag_key in ("fulltext_available", "has_fulltext", "fulltext", "full_text",
+                             "retained", "available", "accessible", "in_corpus"):
+                if flag_key not in raw:
+                    continue
+                flag = flag_value(raw.get(flag_key))
+                if flag is False:
+                    status = "no_fulltext"
+                    status_flag = flag_key
+                    break
+                if flag is True:
+                    break
         duplicate_reason = None
         if status == "included":
             if doi and doi in seen_doi:
@@ -615,6 +769,7 @@ def normalize_refs(raw_refs, warnings):
             "authors": authors,
             "year": year,
             "status": status,
+            "status_flag": status_flag,
             "duplicate_of": duplicate_of,
             "duplicate_reason": duplicate_reason,
             "indexed_in": indexed_in,
@@ -870,6 +1025,10 @@ def normalize_case(raw):
     concepts = normalize_concepts(concepts_raw, warnings)
     case_id = _deep_pick_scalar(raw, ("case_id", "caseId"))
     question = _deep_pick_scalar(raw, ("research_question", "question", "topic"))
+    scan = raw.get("input_scan") if isinstance(raw.get("input_scan"), dict) else None
+    if scan is None:
+        scan = {"scanned": [], "skipped": [],
+                "note": "input_scan not provided; run through the coverage.py CLI to scan sibling material files"}
     return {
         "case_id": case_id,
         "research_question": question,
@@ -878,6 +1037,12 @@ def normalize_case(raw):
         "concepts": concepts,
         "warnings": warnings,
         "paths": {"reference_list": ref_path, "query_list": query_path},
+        "sections": section_inventory(raw),
+        "graph": summarize_reference_graph(raw, ref_path),
+        "workflows": collect_workflows(raw),
+        "import_state": summarize_import_state(raw),
+        "quality": extract_quality_review(raw),
+        "input_scan": scan,
     }
 
 
@@ -1092,6 +1257,492 @@ def classify_miss(ref, analyses, conflicts):
             for a in analyses
         ],
         "note": "没有单一规则能解释，需人工复核",
+    }
+
+
+GRAPH_KEY_RE = re.compile(r"(reference.?graph|citation.?graph|ref.?graph|reference.?network|ref.?network|^graph$)", re.I)
+WORKFLOW_KEY_RE = re.compile(r"(workflow|quality|review|adjudicat|audit|spot.?check|manual.?check|rubric|protocol|quality.?control|复核|抽检|质控)", re.I)
+RESPONSE_KEY_RE = re.compile(r"(crossref|europepmc|europe.?pmc|pubmed|openalex|publisher|response|raw.?records|search.?results|retrieval)", re.I)
+META_SECTION_KEYS = ("case_id", "caseId", "research_question", "question", "topic", "output_contract", "note", "notes")
+
+
+def _serialized_chars(value):
+    try:
+        return len(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError):
+        return len(str(value))
+
+
+def classify_section_key(key):
+    text = str(key)
+    if text == "input_scan":
+        return "scan_meta"
+    if text in META_SECTION_KEYS:
+        return "meta"
+    if GRAPH_KEY_RE.search(text):
+        return "reference_graph"
+    if is_import_key(text):
+        return "import_state"
+    if text in REF_LIST_KEYS:
+        return "reference_list"
+    if text in QUERY_LIST_KEYS:
+        return "query_list"
+    if text in CONCEPT_KEYS:
+        return "concept_list"
+    if WORKFLOW_KEY_RE.search(text):
+        return "workflow_or_quality"
+    if RESPONSE_KEY_RE.search(text):
+        return "api_response"
+    return "other"
+
+
+def section_inventory(raw):
+    rows = []
+    if not isinstance(raw, dict):
+        return rows
+    for key in sorted(raw.keys()):
+        value = raw[key]
+        row = {"key": str(key), "type": type(value).__name__, "chars": _serialized_chars(value),
+               "role": classify_section_key(key)}
+        if isinstance(value, dict):
+            row["keys"] = sorted(str(k) for k in value.keys())[:12]
+        elif isinstance(value, list):
+            row["length"] = len(value)
+        rows.append(row)
+    if len(rows) > 60:
+        rows = rows[:60] + [{"key": "(truncated)", "type": "n/a", "chars": 0, "role": "other"}]
+    return rows
+
+
+def _top_key_of_path(path):
+    if not path:
+        return None
+    match = re.match(r"^\$\.([^.\[\]]+)", str(path))
+    return match.group(1) if match else None
+
+
+def _node_sample(item, index):
+    if not isinstance(item, dict):
+        return {"id": "node-%d" % (index + 1), "title": as_text(item)[:90], "year": None}
+    rid = None
+    for key in ("ref_id", "id", "node_id", "key", "record_id", "paper_id"):
+        value = item.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+            rid = str(value).strip()
+            break
+    title = ""
+    for key in ("title", "titles", "name", "label"):
+        if key in item:
+            title = as_text(item.get(key))
+            if title:
+                break
+    year = extract_year(item, ("year", "pub_year", "publication_year", "published", "issued", "date"))
+    out = {"id": rid or ("node-%d" % (index + 1)), "title": title[:90], "year": year}
+    for key in ("degree", "in_degree", "out_degree", "retained"):
+        if key in item and isinstance(item.get(key), (bool, int, float)):
+            out[key] = item[key]
+    return out
+
+
+def _edge_sample(item, index):
+    if not isinstance(item, dict):
+        return {"from": as_text(item)[:40], "to": "", "relation": ""}
+    source = target = relation = ""
+    for key in ("source", "from", "src", "citing", "parent", "start"):
+        if key in item and isinstance(item[key], (str, int)) and not isinstance(item[key], bool):
+            source = str(item[key])[:60]
+            break
+    for key in ("target", "to", "dst", "cited", "child", "end"):
+        if key in item and isinstance(item[key], (str, int)) and not isinstance(item[key], bool):
+            target = str(item[key])[:60]
+            break
+    for key in ("type", "relation", "rel", "label", "kind"):
+        if key in item and isinstance(item[key], str):
+            relation = item[key][:40]
+            break
+    return {"from": source, "to": target, "relation": relation}
+
+
+def _graph_parts(value):
+    nodes = []
+    edges = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict) and any(k in item for k in ("source", "from", "src", "target", "to", "dst")):
+                edges.append(item)
+            else:
+                nodes.append(item)
+    elif isinstance(value, dict):
+        for key in sorted(value.keys()):
+            sub = value[key]
+            low = str(key).lower()
+            if not isinstance(sub, list):
+                continue
+            if any(word in low for word in ("edge", "link", "relation", "citation", "connection", "arc")):
+                edges.extend(sub)
+            elif any(word in low for word in ("node", "vertex", "record", "reference", "paper", "item", "retained", "document")):
+                nodes.extend(sub)
+        if not nodes and not edges and value and all(isinstance(v, dict) for v in value.values()):
+            for key in sorted(value.keys()):
+                item = dict(value[key])
+                item.setdefault("id", str(key))
+                nodes.append(item)
+    return nodes, edges
+
+
+def summarize_reference_graph(raw, ref_path):
+    sections = []
+    if isinstance(raw, dict):
+        for key in sorted(raw.keys()):
+            if GRAPH_KEY_RE.search(str(key)):
+                sections.append(str(key))
+    nodes = []
+    edges = []
+    for key in sections:
+        part_nodes, part_edges = _graph_parts(raw.get(key))
+        nodes.extend(part_nodes)
+        edges.extend(part_edges)
+    top_key = _top_key_of_path(ref_path)
+    used_as_list = bool(top_key and GRAPH_KEY_RE.search(top_key))
+    found = bool(sections) or used_as_list
+    return {
+        "found": found,
+        "sections": sections,
+        "nodes": len(nodes) if found else 0,
+        "edges": len(edges) if found else 0,
+        "node_sample": [_node_sample(item, idx) for idx, item in enumerate(nodes[:5])],
+        "edge_sample": [_edge_sample(item, idx) for idx, item in enumerate(edges[:8])],
+        "used_as_reference_list": used_as_list,
+        "applied": False,
+        "note": ("参考关系图仅做结构摘要与回显，不参与覆盖率分母，也不据此声明引用关系或全文状态"
+                 if found else "输入未包含参考关系图（引用图）数据"),
+    }
+
+
+def collect_workflows(raw):
+    sections = []
+    if isinstance(raw, dict):
+        for key in sorted(raw.keys()):
+            text = str(key)
+            if text in META_SECTION_KEYS or text in REF_LIST_KEYS or text in QUERY_LIST_KEYS or text in CONCEPT_KEYS:
+                continue
+            if is_import_key(text) or GRAPH_KEY_RE.search(text) or not WORKFLOW_KEY_RE.search(text):
+                continue
+            value = raw[key]
+            item = {"section": text, "type": type(value).__name__, "chars": _serialized_chars(value),
+                    "executed": False}
+            if isinstance(value, dict):
+                item["keys"] = sorted(str(k) for k in value.keys())[:12]
+                for flag_key in ("executed", "ran", "run", "completed", "status"):
+                    if flag_key in value and isinstance(value[flag_key], (bool, str)):
+                        item["declared_" + flag_key] = value[flag_key]
+                for step_key in ("steps", "workflow", "stages", "tasks"):
+                    if isinstance(value.get(step_key), list):
+                        item["step_count"] = len(value[step_key])
+                        break
+            elif isinstance(value, list):
+                item["length"] = len(value)
+            sections.append(item)
+    return {
+        "found": bool(sections),
+        "executed": False,
+        "sections": sections,
+        "note": "工作流/质控/复核材料仅按输入回显（executed=false），本技能不自动执行任何外部步骤",
+    }
+
+
+def _state_brief(section, sid, value, order):
+    brief = {"section": section, "state_id": sid, "order": order}
+    if isinstance(value, dict):
+        brief["keys"] = sorted(str(k) for k in value.keys())[:12]
+        queries = iteration_queries(value)
+        brief["query_count"] = len(queries) if queries is not None else 0
+        brief["record_count"] = len(extract_records(value))
+        for flag_key in ("stage", "batch", "scope", "mode", "source", "imported_at"):
+            if flag_key in value and isinstance(value[flag_key], (str, int, float)):
+                brief[flag_key] = str(value[flag_key])[:60]
+    elif isinstance(value, list):
+        brief["length"] = len(value)
+        brief["record_count"] = len(extract_records(value))
+        brief["query_count"] = 0
+    return brief
+
+
+def summarize_import_state(raw):
+    keys = sorted(str(k) for k in raw.keys() if is_import_key(k)) if isinstance(raw, dict) else []
+    if not keys:
+        return {
+            "present": False,
+            "scope": "provided_exports_only",
+            "sections": [],
+            "states": [],
+            "note": "输入未包含组织方本地增量导入状态；结论仅基于已提供导出，不外推到远程库实时或全局覆盖",
+        }
+    states = []
+    for key in keys:
+        value = raw.get(key)
+        if isinstance(value, list):
+            for pos, item in enumerate(value[:20]):
+                sid = ""
+                if isinstance(item, dict):
+                    sid = str(item.get("state_id") or item.get("id") or item.get("name") or item.get("stage") or "")
+                states.append(_state_brief(key, sid or ("S%d" % (pos + 1)), item, pos))
+        elif isinstance(value, dict):
+            if iteration_queries(value) is not None or any(k in value for k in ("records", "items", "hits")):
+                sid = str(value.get("state_id") or value.get("id") or value.get("name") or key)
+                states.append(_state_brief(key, sid, value, 0))
+            else:
+                pos = 0
+                for sub_key in sorted(value.keys()):
+                    sub = value[sub_key]
+                    if not isinstance(sub, (dict, list)):
+                        continue
+                    if isinstance(sub, dict):
+                        sid = str(sub.get("state_id") or sub.get("id") or sub_key)
+                    else:
+                        sid = str(sub_key)
+                    states.append(_state_brief(key, sid, sub, pos))
+                    pos += 1
+    return {
+        "present": True,
+        "scope": "organizer_local_incremental",
+        "sections": keys,
+        "states": states[:20],
+        "note": "增量导入状态为组织方本地范围（organizer_local_incremental）；只逐条重放输入中已提供的状态与记录，不代表远程库实时或全局覆盖",
+    }
+
+
+QUALITY_ROW_ID_KEYS = ("ref_id", "record_id", "paper_id", "item_id", "candidate_id",
+                        "reference_id", "ref", "id", "key", "label")
+HIT_DECISION_KEYS = ("human_hit_status", "final_hit_status", "adjudicated_hit_status", "hit_status",
+                     "adjudicated_status", "human_status", "review_status", "human_decision",
+                     "review_decision", "adjudication", "decision", "verdict", "outcome",
+                     "judgment", "judgement", "conclusion", "label", "status", "result", "call")
+HIT_BOOL_KEYS = ("hit", "is_hit", "human_hit", "relevant", "included", "correct_hit", "matched")
+AGREE_KEYS = ("agrees_with_auto", "agrees", "agree", "is_correct", "correct", "consistent")
+HIT_TOKENS = {"hit", "hits", "yes", "y", "true", "1", "命中", "是", "计入", "保留", "include", "included"}
+MISS_TOKENS = {"miss", "missed", "misses", "no", "n", "false", "0", "未命中", "否", "不计入", "排除"}
+REVIEW_TOKENS = {"needs_review", "review", "pending", "uncertain", "unclear", "maybe", "suspected",
+                 "待复核", "待人工", "待裁决", "人工复核"}
+EXCLUDED_TOKENS = {"excluded", "exclude", "not_eligible", "not_included", "不在分母"}
+
+
+def _decision_from_text(value):
+    if value is None or isinstance(value, (bool, dict, list)):
+        return None
+    text = re.sub(r"[\s\-]+", "_", str(value).strip().lower())
+    if not text:
+        return None
+    if text in HIT_TOKENS:
+        return "hit"
+    if text in MISS_TOKENS:
+        return "miss"
+    if text in REVIEW_TOKENS:
+        return "needs_review"
+    if text in EXCLUDED_TOKENS:
+        return "excluded"
+    if text.startswith(("not_hit", "not_matched", "not_a_hit", "not_a_match", "no_hit", "no_match",
+                        "unmatched", "non_hit", "irrelevant", "reject", "miss")) or text.endswith(("_miss", "_missed")):
+        return "miss"
+    if text.startswith(("hit", "matched", "match", "confirm", "accept", "retain")) or text.endswith(("_hit", "_matched")):
+        return "hit"
+    if "review" in text or "uncertain" in text or "pending" in text:
+        return "needs_review"
+    return None
+
+
+def _agree_from_value(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    text = re.sub(r"[\s\-]+", "_", str(value).strip().lower())
+    if text in ("true", "yes", "y", "1", "agree", "agreed", "consistent", "correct", "match", "一致", "相符"):
+        return True
+    if text in ("false", "no", "n", "0", "disagree", "disagreed", "inconsistent", "incorrect", "mismatch", "不一致", "不符"):
+        return False
+    return None
+
+
+def _row_id_from(node):
+    for key in QUALITY_ROW_ID_KEYS:
+        if key in node:
+            value = node[key]
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                text = str(value).strip()
+                if text:
+                    return text
+    return None
+
+
+def _row_decision(node):
+    for key in HIT_DECISION_KEYS:
+        if key in node and node[key] not in (None, "") and not isinstance(node[key], (dict, list)):
+            decision = _decision_from_text(node[key])
+            if decision:
+                return decision
+    for key in HIT_BOOL_KEYS:
+        if key in node and node[key] not in (None, ""):
+            value = node[key]
+            if isinstance(value, bool):
+                return "hit" if value else "miss"
+            decision = _decision_from_text(value)
+            if decision:
+                return decision
+    return None
+
+
+def _row_agree(node):
+    for key in AGREE_KEYS:
+        if key in node and node[key] not in (None, ""):
+            flag = _agree_from_value(node[key])
+            if flag is not None:
+                return flag
+    return None
+
+
+def collect_quality_rows(section, node, out, depth=0):
+    if depth > 6 or len(out) >= 300:
+        return
+    if isinstance(node, list):
+        for item in node:
+            collect_quality_rows(section, item, out, depth + 1)
+        return
+    if not isinstance(node, dict):
+        return
+    rid = _row_id_from(node)
+    decision = _row_decision(node)
+    agree = _row_agree(node)
+    if rid is not None and (decision is not None or agree is not None):
+        out.append({"ref_id": rid, "human_status": decision, "agree_flag": agree, "section": section})
+        return
+    values = list(node.values())
+    if rid is None and values and all(isinstance(v, dict) for v in values):
+        keys_ok = all(re.fullmatch(r"[A-Za-z0-9_.:\-]{1,32}", str(k)) for k in node.keys())
+        if keys_ok and any((_row_decision(v) is not None or _row_agree(v) is not None) for v in values):
+            for key in sorted(node.keys()):
+                sub = node[key]
+                sub_decision = _row_decision(sub)
+                sub_agree = _row_agree(sub)
+                if sub_decision is not None or sub_agree is not None:
+                    out.append({"ref_id": str(key), "human_status": sub_decision,
+                                "agree_flag": sub_agree, "section": section})
+            return
+    for key in sorted(node.keys()):
+        value = node[key]
+        if isinstance(value, (dict, list)):
+            collect_quality_rows(section, value, out, depth + 1)
+
+
+def extract_quality_review(raw):
+    rows = []
+    sections = []
+    if isinstance(raw, dict):
+        for key in sorted(raw.keys()):
+            text = str(key)
+            if text in META_SECTION_KEYS or text in REF_LIST_KEYS or text in QUERY_LIST_KEYS or text in CONCEPT_KEYS:
+                continue
+            if not WORKFLOW_KEY_RE.search(text) or is_import_key(text) or GRAPH_KEY_RE.search(text):
+                continue
+            sections.append(text)
+            collect_quality_rows(text, raw[key], rows)
+    deduped = {}
+    for row in rows:
+        deduped[(row["section"], row["ref_id"])] = row
+    ordered = [deduped[key] for key in sorted(deduped.keys())]
+    return {"sections": sections, "rows": ordered[:300]}
+
+
+def evaluate_quality_review(quality, report):
+    rows = (quality or {}).get("rows") or []
+    sections = (quality or {}).get("sections") or []
+    report = report or {}
+    auto = {}
+    eligible_ids = []
+    for row in report.get("references") or []:
+        rid = row.get("ref_id")
+        if row.get("role") != "eligible":
+            auto[rid] = "excluded"
+            continue
+        eligible_ids.append(rid)
+        if row.get("hit_status") in ("matched_identifier", "matched_fuzzy"):
+            auto[rid] = "hit"
+        elif row.get("hit_status") == "needs_review":
+            auto[rid] = "needs_review"
+        else:
+            auto[rid] = "miss"
+    agreed = disagreed = undecided = pending_resolved = 0
+    adjudications = []
+    disagreements = []
+    unmatched = set()
+    adjudicated_hits = {rid for rid in eligible_ids if auto.get(rid) == "hit"}
+    for row in rows:
+        rid = row["ref_id"]
+        human = row.get("human_status")
+        agree_flag = row.get("agree_flag")
+        if rid not in auto:
+            if human is not None or agree_flag is not None:
+                unmatched.add(rid)
+            continue
+        auto_status = auto[rid]
+        if human is not None:
+            if auto_status == "hit":
+                verdict = "agree" if human == "hit" else "disagree"
+            elif auto_status == "miss":
+                verdict = "agree" if human == "miss" else ("disagree" if human in ("hit", "excluded") else "undecided")
+            elif auto_status == "needs_review":
+                verdict = "agree" if human == "needs_review" else ("pending_resolved" if human in ("hit", "miss", "excluded") else "undecided")
+            else:
+                verdict = "agree" if human == "excluded" else "undecided"
+        elif agree_flag is not None:
+            verdict = "agree" if agree_flag else "disagree"
+        else:
+            verdict = "undecided"
+        if verdict == "agree":
+            agreed += 1
+        elif verdict == "disagree":
+            disagreed += 1
+        elif verdict == "pending_resolved":
+            pending_resolved += 1
+        else:
+            undecided += 1
+        if verdict in ("agree", "disagree", "pending_resolved"):
+            adjudications.append({"ref_id": rid, "section": row["section"], "auto_status": auto_status,
+                                  "human_status": human, "verdict": verdict, "agree_flag": agree_flag})
+            if verdict == "disagree":
+                disagreements.append({"ref_id": rid, "auto_status": auto_status,
+                                      "human_status": human if human is not None else ("agree" if agree_flag else "disagree"),
+                                      "section": row["section"]})
+            if rid in eligible_ids and human in ("hit", "miss", "excluded"):
+                if human == "hit" and auto_status in ("hit", "miss", "needs_review"):
+                    adjudicated_hits.add(rid)
+                elif human in ("miss", "excluded"):
+                    adjudicated_hits.discard(rid)
+    judged = agreed + disagreed
+    agreement_rate = round(agreed / judged, 4) if judged else None
+    eligible_n = len(eligible_ids)
+    coverage_adjudicated = None
+    if eligible_n and (judged or pending_resolved):
+        coverage_adjudicated = round(len(adjudicated_hits) / eligible_n, 4)
+    base_cov = (report.get("coverage") or {}).get("coverage")
+    delta = None
+    if coverage_adjudicated is not None and base_cov is not None:
+        delta = round(coverage_adjudicated - base_cov, 4)
+    return {
+        "found": bool(sections),
+        "sections": list(sections),
+        "adjudication_count": len(adjudications),
+        "agreed": agreed,
+        "disagreed": disagreed,
+        "undecided": undecided,
+        "pending_resolved": pending_resolved,
+        "agreement_rate": agreement_rate,
+        "adjudications": adjudications[:60],
+        "disagreements": disagreements[:30],
+        "unmatched_ids": sorted(unmatched)[:20],
+        "coverage_adjudicated": coverage_adjudicated,
+        "coverage_adjudicated_delta": delta,
+        "note": "人工裁决仅用于一致性核对与 coverage_adjudicated；不改写自动覆盖率 coverage",
     }
 
 
@@ -1407,7 +2058,7 @@ def _build_report(case, state, iteration_reports, query_stats, excluded_hits, ex
             "note": "分母来自冻结参考集的合格条目；补检只按新增参考命中计收益",
         },
     }
-    return {
+    report = {
         "schema": SCHEMA,
         "case_id": case["case_id"],
         "research_question": case["research_question"],
@@ -1425,7 +2076,8 @@ def _build_report(case, state, iteration_reports, query_stats, excluded_hits, ex
             "excluded_count": len(refs) - eligible_n,
             "excluded": [
                 {"ref_id": r["ref_id"], "reason": r["status"], "duplicate_of": r["duplicate_of"],
-                 "duplicate_reason": r["duplicate_reason"], "title": r["title"], "year": r["year"]}
+                 "duplicate_reason": r["duplicate_reason"], "derived_from_flag": r.get("status_flag"),
+                 "title": r["title"], "year": r["year"]}
                 for r in refs if r["status"] != "included"
             ],
             "concepts_loaded": len(concepts),
@@ -1463,7 +2115,15 @@ def _build_report(case, state, iteration_reports, query_stats, excluded_hits, ex
             "extra_candidates": extra_candidates,
             "excluded_record_hits": excluded_hits,
         },
+        "input_sections": case.get("sections") or [],
+        "input_scan": case.get("input_scan") or {"scanned": [], "skipped": [], "note": ""},
+        "reference_graph": case.get("graph") or summarize_reference_graph({}, None),
+        "workflows": case.get("workflows") or collect_workflows({}),
+        "import_state": case.get("import_state") or summarize_import_state({}),
+        "quality_review": {},
     }
+    report["quality_review"] = evaluate_quality_review(case.get("quality") or [], report)
+    return report
 import json
 
 RESULT_SCHEMA = "search-coverage-result/1.0"
@@ -1471,44 +2131,277 @@ CONTRACT_FIELD_ALIASES = {
     "change_records": "change_log",
     "changelog": "change_log",
     "change_history": "change_log",
+    "changes": "change_log",
     "uncertainty": "uncertainties",
     "evidence_records": "evidence",
+    "evidence_log": "evidence",
     "query_log": "queries",
     "queries_log": "queries",
+    "search_log": "queries",
+    "queries_executed": "queries",
+    "query_records": "queries",
     "reference_set": "references",
     "reference_records": "references",
+    "reference_list": "references",
+    "reference_status": "references",
+    "per_reference": "references",
+    "hit_matrix": "references",
+    "reference_rows": "references",
     "candidate_records": "extra_candidates",
+    "candidates": "extra_candidates",
+    "quality_checks": "quality_review",
+    "quality": "quality_review",
+    "review": "quality_review",
+    "quality_workflow": "quality_review",
+    "human_review": "quality_review",
+    "adjudication": "quality_review",
+    "adjudications": "quality_review",
+    "review_log": "quality_review",
+    "workflow": "workflows",
+    "workflow_echo": "workflows",
+    "executed_workflows": "workflows",
+    "import": "import_state",
+    "import_states": "import_state",
+    "import_state_summary": "import_state",
+    "incremental_import": "import_state",
+    "graph": "reference_graph",
+    "citation_graph": "reference_graph",
+    "reference_network": "reference_graph",
+    "inputs": "input_sections",
+    "input_inventory": "input_sections",
+    "input_files": "input_sections",
+    "method": "rules",
+    "methodology": "rules",
+    "matching_rules": "rules",
+    "baseline_comparison": "baseline",
+    "stop_rule": "supplement",
+    "stop": "supplement",
+    "supplement_rounds": "supplement",
+    "miss_classification": "miss_category_counts",
+    "classification": "miss_category_counts",
+    "misses_by_category": "miss_category_counts",
+    "hit_list": "hits",
+    "matched_references": "hits",
+    "miss_list": "misses",
+    "unmatched": "misses",
+    "source_details": "sources",
+    "diagnostics_log": "diagnostics",
+    "result_status": "status",
+    "status_reasons": "status_reasons",
 }
 PRESERVED_SKIP_KEYS = set(REF_LIST_KEYS) | set(QUERY_LIST_KEYS) | set(CONCEPT_KEYS) | {
-    "case_id", "caseId", "research_question", "question", "topic", "output_contract", "note", "notes"
+    "case_id", "caseId", "research_question", "question", "topic", "output_contract", "note", "notes",
+    "input_scan",
 }
+PRESERVED_TOTAL_CHARS = 24000
+PRESERVED_SECTION_CHARS = 6000
+PRESERVED_MAX_SECTIONS = 12
+RESULT_BUDGET_CHARS = 120000
+CONTRACT_META_KEYS = ("version", "schema", "description", "notes", "note", "rubric", "instructions",
+                      "title", "format", "metadata", "$schema", "type", "name", "kind", "reason")
+CONTRACT_NAME_KEYS = ("name", "field", "key", "field_name", "path", "id")
+CONTRACT_WRAPPER_KEYS = ("required_fields", "required_output_fields", "output_fields",
+                         "output_contract_fields", "fields", "required", "must_include",
+                         "must_return", "must_have", "required_outputs", "contract_fields",
+                         "schema_fields", "deliverables", "outputs", "items", "expects",
+                         "contract", "result", "output", "schema", "artifact", "data")
+
+
+def _contract_field_name(item):
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        for key in CONTRACT_NAME_KEYS:
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
 
 
 def contract_required_fields(contract):
     """Extract required result field names from common output_contract shapes."""
     fields = []
+    if isinstance(contract, str):
+        text = contract.strip()
+        return [text] if text else []
     if isinstance(contract, list):
         for item in contract:
-            name = None
-            if isinstance(item, str):
-                name = item
-            elif isinstance(item, dict):
-                name = item.get("name") or item.get("field") or item.get("key")
-            if isinstance(name, str) and name.strip() and name.strip() not in fields:
-                fields.append(name.strip())
+            name = _contract_field_name(item)
+            if name and name not in fields:
+                fields.append(name)
+            if isinstance(item, dict):
+                for key in ("fields", "required_fields", "required", "contract", "schema", "items", "properties"):
+                    if isinstance(item.get(key), (list, dict)):
+                        for nested in contract_required_fields(item[key]):
+                            if nested not in fields:
+                                fields.append(nested)
+                        break
     elif isinstance(contract, dict):
-        for key in ("required_fields", "fields", "required", "output_fields", "must_include"):
-            if key in contract:
+        consumed = False
+        for key in CONTRACT_WRAPPER_KEYS:
+            if key in contract and isinstance(contract[key], (list, dict)):
+                before = len(fields)
                 for name in contract_required_fields(contract[key]):
                     if name not in fields:
                         fields.append(name)
+                if contract[key] == [] or len(fields) > before:
+                    consumed = True
+        if not consumed:
+            for key in contract:
+                text = str(key).strip()
+                low = text.lower()
+                if not text or low in CONTRACT_META_KEYS or text.startswith("_"):
+                    continue
+                if text not in fields:
+                    fields.append(text)
     return fields
+
+
+def _normalize_field_name(name):
+    return re.sub(r"[^0-9a-z]+", "_", str(name).strip().lower()).strip("_")
+
+
+def _resolve_contract_field(field, result):
+    if field in result:
+        return field
+    target = CONTRACT_FIELD_ALIASES.get(field) or CONTRACT_FIELD_ALIASES.get(_normalize_field_name(field))
+    if target and target in result:
+        return target
+    normalized = _normalize_field_name(field)
+    if normalized in result:
+        return normalized
+    for key in sorted(result.keys()):
+        if _normalize_field_name(key) == normalized:
+            return key
+    return None
+
+
+def build_preserved_sections(raw):
+    """Keep small unmapped input sections verbatim; stub oversized ones for the result budget."""
+    preserved = {}
+    stubbed = []
+    budget = PRESERVED_TOTAL_CHARS
+    if not isinstance(raw, dict):
+        return preserved, stubbed
+    for key in sorted(raw.keys()):
+        if key in PRESERVED_SKIP_KEYS:
+            continue
+        value = raw[key]
+        chars = _serialized_chars(value)
+        if chars <= PRESERVED_SECTION_CHARS and budget - chars >= 0 and len(preserved) < PRESERVED_MAX_SECTIONS:
+            preserved[key] = value
+            budget -= chars
+            continue
+        reason = "section_too_large_for_result_budget" if chars > PRESERVED_SECTION_CHARS else "preserved_section_budget_exhausted"
+        preserved[key] = {
+            "omitted": True,
+            "reason": reason,
+            "serialized_chars": chars,
+            "note": "原样内容过大或超出保留预算，未写入 result.json；见 report.json、input_sections 与输入原件",
+            "keys": sorted(str(k) for k in value.keys())[:12] if isinstance(value, dict) else [],
+            "length": len(value) if isinstance(value, list) else None,
+        }
+        stubbed.append(str(key))
+    return preserved, stubbed
+
+
+def result_chars(result):
+    return _serialized_chars(result)
+
+
+def _stub_result_section(value, why):
+    stub = {"omitted": True, "reason": why, "serialized_chars": _serialized_chars(value)}
+    if isinstance(value, dict):
+        stub["keys"] = sorted(str(k) for k in value.keys())[:12]
+    elif isinstance(value, list):
+        stub["length"] = len(value)
+    return stub
+
+
+def apply_output_budget(result, limit=RESULT_BUDGET_CHARS):
+    """Deterministically trim low-value detail so result.json stays within a readable budget."""
+    trims = []
+
+    def over():
+        return result_chars(result) > limit
+
+    if over():
+        extra = result.get("extra_candidates")
+        if isinstance(extra, list) and len(extra) > 40:
+            result["extra_candidates"] = extra[:40]
+            sources = result.get("sources")
+            if isinstance(sources, dict) and isinstance(sources.get("extra_candidates"), list):
+                sources["extra_candidates"] = sources["extra_candidates"][:40]
+            diag = result.get("diagnostics")
+            if isinstance(diag, dict) and isinstance(diag.get("extra_candidates"), list):
+                diag["extra_candidates"] = diag["extra_candidates"][:40]
+            trims.append({"section": "extra_candidates", "action": "keep_first_40", "before": len(extra), "after": 40})
+    if over():
+        diag = result.get("diagnostics")
+        if isinstance(diag, dict):
+            for name in ("warnings", "excluded_record_hits", "errors"):
+                value = diag.get(name)
+                if isinstance(value, list) and len(value) > 60:
+                    diag[name] = value[:60]
+                    trims.append({"section": "diagnostics." + name, "action": "keep_first_60", "before": len(value), "after": 60})
+    if over():
+        preserved = result.get("preserved_input_sections")
+        if isinstance(preserved, dict):
+            for key in sorted(preserved.keys()):
+                value = preserved[key]
+                if isinstance(value, dict) and value.get("omitted") is True:
+                    continue
+                before = _serialized_chars(value)
+                if before > 1500:
+                    preserved[key] = _stub_result_section(value, "output_budget_trimmed")
+                    trims.append({"section": "preserved_input_sections." + str(key), "action": "stubbed", "before": before, "after": 0})
+    if over():
+        evidence = result.get("evidence")
+        if isinstance(evidence, dict) and isinstance(evidence.get("query_records"), list):
+            before = len(evidence["query_records"])
+            evidence["query_records"] = {"omitted": True, "reason": "output_budget_trimmed", "count": before}
+            trims.append({"section": "evidence.query_records", "action": "stubbed", "before": before, "after": 0})
+    if over():
+        misses = result.get("misses")
+        if isinstance(misses, list):
+            changed = 0
+            for miss in misses:
+                if isinstance(miss, dict) and isinstance(miss.get("evidence"), dict):
+                    evidence = miss["evidence"]
+                    slim = {"note": evidence.get("note") or "", "slimmed": True}
+                    if _serialized_chars(slim) < _serialized_chars(evidence):
+                        miss["evidence"] = slim
+                        changed += 1
+            if changed:
+                trims.append({"section": "misses.evidence", "action": "slimmed", "before": changed, "after": changed})
+    if over():
+        rows = result.get("references")
+        if isinstance(rows, list):
+            changed = 0
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("matched_by"), list) and len(row["matched_by"]) > 3:
+                    changed += len(row["matched_by"]) - 3
+                    row["matched_by"] = row["matched_by"][:3]
+            if changed:
+                trims.append({"section": "references.matched_by", "action": "keep_first_3", "before": changed, "after": 0})
+    budget = {"limit_chars": limit, "trims": trims, "final_chars": 0, "within_budget": False}
+    result["output_budget"] = budget
+    for _ in range(6):
+        current = result_chars(result)
+        within = current <= limit
+        if budget["final_chars"] == current and budget["within_budget"] == within:
+            break
+        budget["final_chars"] = current
+        budget["within_budget"] = within
+    return result
 
 
 def build_result(raw, report):
     """Map a report into a contract-shaped result.json without fabricating data."""
     cov = report["coverage"]
     diag = report["diagnostics"]
+    qr = report.get("quality_review") or {}
+    imp = report.get("import_state") or {}
     reasons = []
     if diag["errors"]:
         reasons.append("%d 条非法查询被跳过" % len(diag["errors"]))
@@ -1517,6 +2410,8 @@ def build_result(raw, report):
     unclear = [m["ref_id"] for m in report["misses"] if m["category"] == "compound_or_unclear"]
     if unclear:
         reasons.append("%d 条遗漏无法归入单一可操作类别（compound_or_unclear）" % len(unclear))
+    if qr.get("disagreed"):
+        reasons.append("%d 条人工裁决与自动判定不一致（见 quality_review）" % qr["disagreed"])
     if diag["warnings"]:
         reasons.append("%d 条输入诊断告警（见 uncertainties/diagnostics）" % len(diag["warnings"]))
     status = "partial" if reasons else "completed"
@@ -1534,6 +2429,25 @@ def build_result(raw, report):
         uncertainties.append({"type": "invalid_query", "query_id": err.get("query_id"), "error": err.get("error")})
     for warn in diag["warnings"]:
         uncertainties.append({"type": "warning", "detail": warn})
+    if imp.get("present"):
+        uncertainties.append({"type": "organizer_local_import_scope", "detail": imp.get("note")})
+    if qr.get("disagreed"):
+        uncertainties.append({"type": "quality_review_disagreement", "count": qr["disagreed"],
+                              "note": "人工复核与自动判定不一致，明细见 quality_review.disagreements"})
+    if qr.get("pending_resolved"):
+        uncertainties.append({"type": "review_band_adjudicated", "count": qr["pending_resolved"],
+                              "note": "原处于复核区间的条目已有人工裁决；自动 coverage 不变，裁决后覆盖率见 quality_review.coverage_adjudicated"})
+    if qr.get("unmatched_ids"):
+        uncertainties.append({"type": "quality_review_unmatched_ids", "ref_ids": qr["unmatched_ids"][:10],
+                              "note": "复核记录中的这些编号不在参考集内，未计入一致性统计"})
+    limitations = [
+        "覆盖率与遗漏归因仅基于输入中的冻结参考集与已提供检索记录做离线重算；不进行在线检索，不代表任何数据库的实时或全局覆盖。",
+        "不做全局新颖性判断或最新发表声明，也不声明全文获取、引用关系或记录状态；参考关系图与工作流仅作结构回显，不参与覆盖判定。",
+    ]
+    if imp.get("present"):
+        limitations.append("导入范围为 organizer_local_incremental（组织方本地增量导入状态）：逐条重放输入中的状态与记录，结论不外推到其他时间点或远程库。")
+    if qr.get("adjudication_count"):
+        limitations.append("人工裁决只进入 quality_review.coverage_adjudicated 与裁决明细，不改写自动覆盖率 coverage=%s。" % cov["coverage"])
     hits = [row for row in report["references"]
             if row.get("role") == "eligible" and row.get("hit_status") in ("matched_identifier", "matched_fuzzy")]
     queries = [{
@@ -1579,15 +2493,24 @@ def build_result(raw, report):
             "excluded_record_hits": report["diagnostics"]["excluded_record_hits"],
         },
         "extra_candidates": report["diagnostics"]["extra_candidates"],
+        "quality_review": report.get("quality_review") or {},
+        "workflows": report.get("workflows") or collect_workflows({}),
+        "import_state": report.get("import_state") or summarize_import_state({}),
+        "reference_graph": report.get("reference_graph") or summarize_reference_graph({}, None),
+        "input_sections": report.get("input_sections") or [],
+        "input_scan": report.get("input_scan") or {"scanned": [], "skipped": [], "note": ""},
+        "limitations": limitations,
         "uncertainties": uncertainties,
         "diagnostics": report["diagnostics"],
         "rules": report["rules"],
         "change_log": [{"step": "initial_run", "note": "由 search-coverage 脚本按输入重算生成，未使用预制答案或人工改数"}],
     }
     if isinstance(raw, dict):
-        preserved = {key: raw[key] for key in raw if key not in PRESERVED_SKIP_KEYS}
+        preserved, stubbed = build_preserved_sections(raw)
         if preserved:
             result["preserved_input_sections"] = preserved
+        if stubbed:
+            result["preserved_stubbed_sections"] = stubbed
         contract = raw.get("output_contract")
         if contract is not None:
             result["output_contract"] = contract
@@ -1596,8 +2519,8 @@ def build_result(raw, report):
             for field in required:
                 if field in result:
                     continue
-                target = CONTRACT_FIELD_ALIASES.get(field)
-                if target and target in result:
+                target = _resolve_contract_field(field, result)
+                if target and target != field:
                     result[field] = result[target]
                     mapped.append({"field": field, "mapped_from": target})
             result["contract_fields_status"] = {
@@ -1606,6 +2529,7 @@ def build_result(raw, report):
                 "missing": [f for f in required if f not in result],
                 "mapped": mapped,
             }
+    apply_output_budget(result)
     return result
 
 
@@ -1632,6 +2556,24 @@ def verify_result(raw, report, result):
           "misses=%s expected=%s" % (miss_ids[:5], report_miss_ids[:5]))
     check("result_status_valid", result.get("status") in ("completed", "partial", "failed"), "status=%r" % result.get("status"))
     check("result_uncertainty_listed", isinstance(result.get("uncertainties"), list), "uncertainties must be a list")
+    check("result_quality_review_matches_report",
+          result.get("quality_review") == expected.get("quality_review"),
+          "quality_review 与按输入重算的结果不一致")
+    check("result_workflows_not_executed",
+          isinstance(result.get("workflows"), dict) and result["workflows"].get("executed") is False,
+          "workflows 回显必须标记 executed=false")
+    imp = result.get("import_state")
+    exp_imp = expected.get("import_state") or {}
+    check("result_import_scope_echoed",
+          isinstance(imp, dict) and imp.get("present") == exp_imp.get("present") and imp.get("scope") == exp_imp.get("scope"),
+          "import_state present=%r scope=%r" % (imp.get("present") if isinstance(imp, dict) else None,
+                                                imp.get("scope") if isinstance(imp, dict) else None))
+    budget = result.get("output_budget")
+    within = (isinstance(budget, dict) and budget.get("within_budget") is True
+              and budget.get("limit_chars") == RESULT_BUDGET_CHARS
+              and result_chars(result) <= RESULT_BUDGET_CHARS)
+    check("result_output_budget_within", within,
+          "chars=%d limit=%d" % (result_chars(result), RESULT_BUDGET_CHARS))
     if isinstance(raw, dict) and raw.get("output_contract") is not None:
         required = contract_required_fields(raw.get("output_contract"))
         status = result.get("contract_fields_status") or {}
@@ -1703,6 +2645,40 @@ def verify_report(raw, report):
     category_counts = report.get("miss_category_counts") or {}
     check("miss_category_counts_reconcile", sum(category_counts.values()) == len(misses),
           "sum=%s misses=%d" % (sum(category_counts.values()), len(misses)))
+    qr = report.get("quality_review") or {}
+    qr_ok = True
+    detail = ""
+    if qr.get("found") or qr.get("adjudication_count"):
+        agreed = qr.get("agreed")
+        disagreed = qr.get("disagreed")
+        pending = qr.get("pending_resolved")
+        count = qr.get("adjudication_count")
+        if not all(isinstance(v, int) and v >= 0 for v in (agreed, disagreed, pending, count)):
+            qr_ok = False
+            detail = "计数缺失或非法"
+        elif agreed + disagreed + pending != count:
+            qr_ok = False
+            detail = "agreed(%s)+disagreed(%s)+pending(%s)!=adjudication_count(%s)" % (agreed, disagreed, pending, count)
+        else:
+            judged = agreed + disagreed
+            exp_rate = round(agreed / judged, 4) if judged else None
+            if qr.get("agreement_rate") != exp_rate:
+                qr_ok = False
+                detail = "agreement_rate=%r expected=%r" % (qr.get("agreement_rate"), exp_rate)
+            ca = qr.get("coverage_adjudicated")
+            if ca is not None and not (isinstance(ca, (int, float)) and 0 <= ca <= 1):
+                qr_ok = False
+                detail = "coverage_adjudicated=%r" % ca
+            if ca is not None and cov.get("eligible"):
+                base = cov.get("coverage")
+                delta = qr.get("coverage_adjudicated_delta")
+                if base is not None and delta is None:
+                    qr_ok = False
+                    detail = "coverage_adjudicated_delta missing"
+                elif base is not None and abs((ca - base) - delta) > 1e-9:
+                    qr_ok = False
+                    detail = "coverage_adjudicated_delta=%r" % delta
+    check("quality_review_reconciles", qr_ok, detail)
     return {"ok": all(item["ok"] for item in checks), "checks": checks}
 
 
@@ -1748,6 +2724,17 @@ def inspect_case(raw):
         "problems": problems,
         "warnings": [],
     }
+    imp = summarize_import_state(raw)
+    graph = summarize_reference_graph(raw, ref_path)
+    wf = collect_workflows(raw)
+    scan = raw.get("input_scan") if isinstance(raw.get("input_scan"), dict) else {}
+    info["input_sections"] = section_inventory(raw)
+    info["import_state_present"] = imp["present"]
+    info["import_state_scope"] = imp["scope"]
+    info["reference_graph_detected"] = graph["found"]
+    info["reference_graph_sections"] = graph["sections"]
+    info["quality_sections"] = [item["section"] for item in wf["sections"]]
+    info["input_scan_scanned"] = len(scan.get("scanned") or [])
     if refs_raw is not None:
         try:
             case = normalize_case(raw)
@@ -1759,6 +2746,8 @@ def inspect_case(raw):
                 {"query_id": q["query_id"], "error": q["error"]}
                 for it in case["iterations"] for q in it["queries"] if q["error"] is not None
             ]
+            info["quality_review_rows"] = len((case.get("quality") or {}).get("rows") or [])
+            info["import_state_states"] = len(case["import_state"]["states"])
             info["ready_to_run"] = True
         except InputError as exc:
             info["problems"].append(str(exc))
@@ -1866,5 +2855,22 @@ def render_summary(report):
         lines.append("- 警告: %s" % warn)
     for err in diag["errors"][:10]:
         lines.append("- 错误: %s: %s" % (err.get("query_id"), err.get("error")))
+    lines.append("")
+    qr = report.get("quality_review") or {}
+    imp = report.get("import_state") or {}
+    graph = report.get("reference_graph") or {}
+    wf = report.get("workflows") or {}
+    lines.append("## 输入材料与复核")
+    lines.append("")
+    lines.append("- 工作流/质控材料: %d 段（仅回显，executed=false）" % len(wf.get("sections") or []))
+    lines.append("- 增量导入状态: %s（%s）" % ("有" if imp.get("present") else "无", imp.get("scope")))
+    lines.append("- 参考关系图: %s（节点 %d，边 %d，不参与覆盖率）" % (
+        "有" if graph.get("found") else "无", graph.get("nodes") or 0, graph.get("edges") or 0))
+    if qr.get("adjudication_count"):
+        rate = "%.2f%%" % (qr["agreement_rate"] * 100) if qr.get("agreement_rate") is not None else "n/a"
+        adj = "%.2f%%" % (qr["coverage_adjudicated"] * 100) if qr.get("coverage_adjudicated") is not None else "n/a"
+        base = report["coverage"]["coverage"]
+        lines.append("- 人工裁决: %d 条，一致率 %s，裁决后覆盖率 %s（自动 %s）" % (
+            qr["adjudication_count"], rate, adj, ("%.2f%%" % (base * 100)) if base is not None else "n/a"))
     lines.append("")
     return "\n".join(lines)

@@ -715,6 +715,257 @@ class SearchCoverageTests(unittest.TestCase):
         self.assertEqual(result["contract_fields_status"]["missing"], [])
         self.assertIn("adjudication_notes", result["preserved_input_sections"])
 
+    def test_30_material_scan_reference_graph_and_flags(self):
+        case = {
+            "case_id": "SCAN-1",
+            "research_question": "synthetic attachment case",
+            "queries": [query("Q1", "microplastic* AND glacier*", [
+                hit("Microplastic in synthetic glacier ice", doi="10.5555/scan.001", year=2020)])],
+        }
+        self.write_case(case, "case.json")
+        graph = {
+            "nodes": [
+                {"id": "R1", "title": "Microplastic in synthetic glacier ice", "year": 2020,
+                 "doi": "10.5555/scan.001", "authors": ["Voss, Lena"], "fulltext_available": True},
+                {"id": "R2", "title": "Synthetic glacier review without fulltext", "year": 2021,
+                 "indexed_in": ["EuropePMC"], "retained": False},
+                {"id": "R3", "title": "Synthetic glacier hydrology", "year": 2021,
+                 "indexed_in": ["EuropePMC"], "abstract": "hydrology"},
+            ],
+            "edges": [{"source": "R1", "target": "R3", "type": "cites"}],
+        }
+        (self.tmp / "reference_graph.json").write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
+        path = str(self.tmp / "case.json")
+        proc = self.cli("inspect", path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertTrue(info["reference_graph_detected"])
+        self.assertEqual(info["eligible_count"], 2)
+        self.assertEqual(info["excluded_count"], 1)
+        out = self.tmp / "out-scan"
+        proc = self.cli("run", path, str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        self.assertEqual(brief["eligible"], 2)
+        self.assertEqual(brief["coverage"], 0.5)
+        self.assertEqual(brief["input_scan_scanned"], 1)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["reference_graph"]["nodes"], 3)
+        self.assertEqual(report["reference_graph"]["edges"], 1)
+        self.assertTrue(report["reference_graph"]["used_as_reference_list"])
+        self.assertFalse(report["reference_graph"]["applied"])
+        excluded = report["reference_summary"]["excluded"][0]
+        self.assertEqual(excluded["ref_id"], "R2")
+        self.assertEqual(excluded["reason"], "no_fulltext")
+        self.assertEqual(excluded["derived_from_flag"], "retained")
+        scan = report["input_scan"]
+        self.assertEqual(scan["scanned"][0]["name"], "reference_graph.json")
+        self.assertEqual(scan["scanned"][0]["role"], "reference_graph")
+        verify = self.cli("verify", path, str(out))
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+
+    def test_31_quality_review_agreement_and_adjudicated_coverage(self):
+        data = {
+            "case_id": "QUAL-1",
+            "reference_set": [
+                {"ref_id": "R1", "title": "Microplastic in synthetic ice", "year": 2020,
+                 "doi": "10.5555/q.001", "authors": ["Doe, Jane"]},
+                {"ref_id": "R2", "title": "Microplastic in synthetic glacier snow", "year": 2021,
+                 "indexed_in": ["EuropePMC"], "abstract": "microplastic snow"},
+                {"ref_id": "R3", "title": "Glacier hydrology baseline study", "year": 2020,
+                 "indexed_in": ["EuropePMC"], "abstract": "hydrology only"},
+            ],
+            "queries": [query("Q1", "microplastic*", [
+                hit("Microplastic in synthetic ice", doi="10.5555/q.001", year=2020)])],
+            "quality_review": {
+                "reviewer": "synthetic reviewer",
+                "decisions": [
+                    {"ref_id": "R1", "human_hit_status": "hit", "agrees_with_auto": True},
+                    {"ref_id": "R2", "human_hit_status": "hit", "agrees_with_auto": False,
+                     "note": "screened as relevant"},
+                    {"ref_id": "R3", "human_hit_status": "miss", "agrees_with_auto": True},
+                    {"ref_id": "R9", "human_hit_status": "hit"},
+                ],
+            },
+        }
+        report = run_core(data)
+        qr = report["quality_review"]
+        self.assertTrue(qr["found"])
+        self.assertEqual(qr["adjudication_count"], 3)
+        self.assertEqual(qr["agreed"], 2)
+        self.assertEqual(qr["disagreed"], 1)
+        self.assertEqual(qr["agreement_rate"], 0.6667)
+        self.assertEqual(qr["unmatched_ids"], ["R9"])
+        self.assertEqual(qr["coverage_adjudicated"], 0.6667)
+        self.assertEqual(qr["coverage_adjudicated_delta"], 0.3334)
+        self.assertEqual(qr["disagreements"][0]["ref_id"], "R2")
+        self.assertEqual(report["coverage"]["matched"], 1)
+        self.assertEqual(report["coverage"]["coverage"], 0.3333)
+        self.assertEqual(report["workflows"]["sections"][0]["section"], "quality_review")
+        result = core.build_result(data, report)
+        self.assertTrue(any(u["type"] == "quality_review_disagreement" for u in result["uncertainties"]))
+        self.assertTrue(any(u["type"] == "quality_review_unmatched_ids" for u in result["uncertainties"]))
+        self.assertIn("quality_review", result["preserved_input_sections"])
+        self.assertTrue(core.verify_report(data, report)["ok"])
+        self.assertTrue(core.verify_result(data, report, result)["ok"])
+
+    def test_32_source_canonicalization_pubmed_vs_pmc(self):
+        self.assertFalse(core.source_matches("PubMed", ["PubMed Central"]))
+        self.assertFalse(core.source_matches("PMC", ["PubMed"]))
+        self.assertTrue(core.source_matches("Europe PMC", ["europepmc rest"]))
+        self.assertTrue(core.source_matches("Web of Science", ["wos"]))
+        refs = [{"ref_id": "R1", "title": "Microplastic in synthetic lake", "year": 2020,
+                 "authors": ["Doe, Jane"], "indexed_in": ["PubMed Central"], "abstract": "microplastic lake"}]
+        report = run_core(make_case(refs, [query("Q1", "microplastic*", [], source="PubMed")]))
+        self.assertEqual(miss_map(report)["R1"]["category"], "source_gap")
+        refs2 = [{"ref_id": "R1", "title": "Microplastic in synthetic lake", "year": 2020,
+                  "authors": ["Doe, Jane"], "indexed_in": ["Europe PMC"], "abstract": "microplastic lake"}]
+        report2 = run_core(make_case(refs2, [query("Q1", "microplastic*", [], source="europepmc rest")]))
+        self.assertEqual(miss_map(report2)["R1"]["category"], "retrieval_gap")
+
+    def test_33_dict_contract_and_output_budget(self):
+        refs = [ref("R0%d" % i, "Microplastic in synthetic site %d" % i, year=2020,
+                    doi="10.5555/bud.00%d" % i, authors=["Doe, Jane"], abstract="microplastic")
+                for i in (1, 2, 3)]
+        hits = [hit("Microplastic in synthetic site %d" % i, doi="10.5555/bud.00%d" % i, year=2020)
+                for i in (1, 2, 3)]
+        data = make_case(refs, [query("Q1", "microplastic*", hits)], case_id="BUDGET-1")
+        data["output_contract"] = {"coverage": "number 0..1", "misses": "list",
+                                   "coverage_summary": "object", "quality_review": "object",
+                                   "version": "1.0"}
+        data["bulk_appendix"] = {"note": "x" * 9000,
+                                 "rows": [{"idx": i, "value": "row-%03d" % i} for i in range(200)]}
+        path = self.write_case(data, "budget_case.json")
+        info = core.inspect_case(json.loads(json.dumps(data)))
+        self.assertEqual(sorted(info["output_contract_fields"]),
+                         ["coverage", "coverage_summary", "misses", "quality_review"])
+        out = self.tmp / "out-budget"
+        proc = self.cli("result", path, str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        self.assertEqual(brief["missing_contract_fields"], [])
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        preserved = result["preserved_input_sections"]
+        self.assertIs(preserved["bulk_appendix"]["omitted"], True)
+        self.assertEqual(preserved["bulk_appendix"]["reason"], "section_too_large_for_result_budget")
+        self.assertGreater(preserved["bulk_appendix"]["serialized_chars"], 6000)
+        self.assertIn("bulk_appendix", result["preserved_stubbed_sections"])
+        budget = result["output_budget"]
+        self.assertEqual(budget["limit_chars"], 120000)
+        self.assertIs(budget["within_budget"], True)
+        self.assertEqual(budget["final_chars"], len(json.dumps(result, ensure_ascii=False)))
+        self.assertLessEqual(budget["final_chars"], 120000)
+        verify = self.cli("verify", path, str(out))
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+        checks = {c["name"]: c["ok"] for c in json.loads(verify.stdout)["checks"]}
+        self.assertTrue(checks["result_output_budget_within"])
+        self.assertTrue(checks["result_quality_review_matches_report"])
+
+    def test_34_import_states_as_iterations_and_workflow_echo(self):
+        data = {
+            "case_id": "IMP-1",
+            "reference_set": [
+                {"ref_id": "R1", "title": "Microplastic in synthetic ice", "year": 2020,
+                 "doi": "10.5555/imp.001", "authors": ["Doe, Jane"]},
+                {"ref_id": "R2", "title": "Microplastic in synthetic glacier snow", "year": 2021,
+                 "indexed_in": ["EuropePMC"], "abstract": "microplastic snow"},
+            ],
+            "import_states": [
+                {"state_id": "s1", "order": 1, "stage": "initial import", "records": [],
+                 "queries": [query("IQ1", "microplastic*", [
+                     hit("Microplastic in synthetic ice", doi="10.5555/imp.001", year=2020)])]},
+                {"state_id": "s2", "order": 2, "stage": "supplement", "records": [],
+                 "queries": [query("IQ2", "glacier* AND snow", [
+                     hit("Microplastic in synthetic glacier snow", year=2021)])]},
+            ],
+            "workflow": {"name": "manual screening workflow", "executed": False,
+                         "steps": [{"step": "screen", "executed": False},
+                                   {"step": "adjudicate", "executed": False}]},
+        }
+        report = run_core(data)
+        self.assertEqual(len(report["iterations"]), 2)
+        self.assertEqual([it["iteration_id"] for it in report["iterations"]], ["s1", "s2"])
+        self.assertEqual([it["phase"] for it in report["iterations"]], ["initial", "supplement"])
+        self.assertEqual(report["coverage"]["eligible"], 2)
+        self.assertEqual(report["coverage"]["matched"], 2)
+        self.assertEqual(report["coverage"]["coverage"], 1.0)
+        self.assertEqual(report["iterations"][1]["newly_matched"], ["R2"])
+        imp = report["import_state"]
+        self.assertTrue(imp["present"])
+        self.assertEqual(imp["scope"], "organizer_local_incremental")
+        self.assertEqual(imp["sections"], ["import_states"])
+        self.assertEqual([st["state_id"] for st in imp["states"]], ["s1", "s2"])
+        self.assertEqual([st["section"] for st in imp["states"]], ["import_states", "import_states"])
+        wf = report["workflows"]
+        self.assertTrue(wf["found"])
+        self.assertIs(wf["executed"], False)
+        self.assertEqual(wf["sections"][0]["section"], "workflow")
+        self.assertEqual(wf["sections"][0]["step_count"], 2)
+        self.assertIs(wf["sections"][0]["declared_executed"], False)
+        result = core.build_result(data, report)
+        self.assertTrue(any(u["type"] == "organizer_local_import_scope" for u in result["uncertainties"]))
+        self.assertTrue(any("organizer_local_incremental" in item for item in result["limitations"]))
+        self.assertIs(result["workflows"]["executed"], False)
+        rep_checks = {c["name"]: c["ok"] for c in core.verify_report(data, report)["checks"]}
+        self.assertTrue(rep_checks["quality_review_reconciles"])
+        self.assertTrue(core.verify_result(data, report, result)["ok"])
+
+    def test_35_preserved_budget_no_scan_and_determinism(self):
+        data = {
+            "case_id": "CAP-1",
+            "research_question": "preserved budget case",
+            "reference_set": [{"ref_id": "R1", "title": "Microplastic in synthetic ice", "year": 2020,
+                               "doi": "10.5555/cap.001", "authors": ["Doe, Jane"]}],
+            "queries": [query("Q1", "microplastic*", [
+                hit("Microplastic in synthetic ice", doi="10.5555/cap.001", year=2020)])],
+            "note_extra": "small note value",
+            "small_section": {"alpha": 1},
+            "large_section": {"blob": "q" * 8000},
+        }
+        for i in range(1, 16):
+            data["zz_extra_%02d" % i] = {"blob": "z" * (300 + i)}
+        report = run_core(data)
+        result = core.build_result(data, report)
+        preserved = result["preserved_input_sections"]
+        self.assertEqual(preserved["small_section"], {"alpha": 1})
+        self.assertIs(preserved["large_section"]["omitted"], True)
+        self.assertEqual(preserved["large_section"]["reason"], "section_too_large_for_result_budget")
+        self.assertTrue(any(isinstance(item, dict) and item.get("omitted") is True
+                            and item.get("reason") == "preserved_section_budget_exhausted"
+                            for item in preserved.values()))
+        self.assertIn("large_section", result["preserved_stubbed_sections"])
+        verbatim = sum(len(json.dumps(v, ensure_ascii=False)) for v in preserved.values()
+                       if not (isinstance(v, dict) and v.get("omitted") is True))
+        self.assertLessEqual(verbatim, core.PRESERVED_TOTAL_CHARS)
+        self.assertTrue(core.verify_result(data, report, result)["ok"])
+        path = self.write_case(data, "cap_case.json")
+        graph = {"nodes": [{"id": "G1", "title": "Synthetic glacier hydrology", "year": 2021,
+                            "indexed_in": ["EuropePMC"], "abstract": "hydrology"}],
+                 "edges": []}
+        (self.tmp / "reference_graph.json").write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
+        proc = self.cli("inspect", path, "--no-scan")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertEqual(info["reference_count"], 1)
+        self.assertEqual(info["input_scan_scanned"], 0)
+        self.assertFalse(info["reference_graph_detected"])
+        out = self.tmp / "out-noscan"
+        proc = self.cli("run", path, str(out), "--no-scan")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report_ns = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report_ns["input_scan"]["scanned"], [])
+        self.assertEqual(report_ns["quality_review"]["sections"], [])
+        self.assertFalse(report_ns["reference_graph"]["found"])
+        out2 = self.tmp / "out-scan-on"
+        proc = self.cli("run", path, str(out2))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        self.assertEqual(brief["input_scan_scanned"], 1)
+        report_on = json.loads((out2 / "report.json").read_text(encoding="utf-8"))
+        self.assertTrue(report_on["reference_graph"]["found"])
+        self.assertEqual(report_on["coverage"]["eligible"], 1)
+        self.assertEqual(report_on["coverage"]["coverage"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

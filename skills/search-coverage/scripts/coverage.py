@@ -2,7 +2,9 @@
 """Command line entry for the search-coverage skill (standard library only, offline)."""
 from __future__ import annotations
 
+import csv
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -12,7 +14,26 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import cov_core as core
 
-USAGE = """usage: coverage.py <command> [args]
+DEFAULT_CASE = "/input/case.json"
+DEFAULT_OUTPUT_DIR = "/app/output"
+NO_SCAN = "--no-scan" in sys.argv[1:]
+MATERIAL_EXTS = (".json", ".jsonl", ".csv", ".tsv")
+MAX_MATERIAL_FILES = 24
+MAX_MATERIAL_BYTES = 500 * 1024
+SCAN_SUBDIRS = ("materials", "attachments", "inputs", "data", "materials/data", "inputs/materials")
+SKIP_FILE_NAMES = {"task.md", "result.json", "report.json", "summary.md", "normalized_case.json"}
+ROLE_RULES = (
+    ("reference_graph", re.compile(r"(reference|ref|citation)[_\-\s.]*(graph|network|edges|nodes)|^graph$", re.I)),
+    ("import_state", re.compile(r"import", re.I)),
+    ("quality", re.compile(r"(workflow|quality|review|adjudicat|spot.?check|manual.?check|audit|rubric|protocol|复核|抽检|质控)", re.I)),
+    ("reference", re.compile(r"(^|[_\-\s.])(references?|refs?|gold[_\-\s.]?set|corpus|seed[_\-\s.]?papers|known[_\-\s.]?set)([_\-\s.]|$)", re.I)),
+    ("concept", re.compile(r"(concept|synonym|lexicon|thesaurus|vocab)", re.I)),
+    ("iteration", re.compile(r"(iteration|round|supplement|stage)", re.I)),
+    ("query", re.compile(r"(queries|query|search[_\-\s.]?log|search[_\-\s.]?plan|strategy|strings)", re.I)),
+    ("response", re.compile(r"(response|crossref|europepmc|europe[_\-\s.]?pmc|pubmed|openalex|publisher|raw[_\-\s.]?records|search[_\-\s.]?results|retrieval|api)", re.I)),
+)
+
+USAGE = """usage: coverage.py <command> [args] [--no-scan]
 commands:
   inspect <case.json>            detect structure, candidate fields and mapping problems
   run <case.json> <out_dir>      write report.json and summary.md into out_dir
@@ -20,6 +41,10 @@ commands:
   result <case.json> <out_dir> [result_path]  write a contract-shaped result.json from the report
   baseline <case.json>           print naive vs verified comparison
   demo <out_dir>                 run the bundled fictional asset and print the comparison
+notes:
+  <case.json> defaults to /input/case.json and <out_dir> to /app/output when omitted and that path exists.
+  Sibling material files (json/jsonl/csv/tsv) next to the case or in materials/, attachments/, inputs/, data/
+  are scanned and attached automatically unless --no-scan is given.
 """
 
 
@@ -39,6 +64,34 @@ def load_json(path):
         raise core.InputError("invalid JSON in %s at line %d column %d: %s" % (path, exc.lineno, exc.colno, exc.msg))
 
 
+def load_material(path, suffix):
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise core.InputError("material is not valid UTF-8 text: %s (%s)" % (target.name, exc))
+    if suffix == ".json":
+        return json.loads(text)
+    if suffix == ".jsonl":
+        rows = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+        return rows
+    if suffix == ".tsv":
+        return [dict(row) for row in csv.DictReader(text.splitlines(), delimiter="\t")]
+    return [dict(row) for row in csv.DictReader(text.splitlines())]
+
+
+def classify_material(path):
+    stem = Path(path).stem.lower()
+    for role, pattern in ROLE_RULES:
+        if pattern.search(stem):
+            return role
+    return "other"
+
+
 def write_text(path, text):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +100,264 @@ def write_text(path, text):
 
 def dump_json(obj):
     return json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+
+
+def _collect_material_paths(node, out, depth=0):
+    if depth > 5:
+        return
+    if isinstance(node, str):
+        text = node.strip()
+        if len(text) <= 200 and text.lower().endswith(MATERIAL_EXTS) and "\n" not in text:
+            out.append(text)
+    elif isinstance(node, list):
+        for item in node[:50]:
+            _collect_material_paths(item, out, depth + 1)
+    elif isinstance(node, dict):
+        for key in sorted(node.keys()):
+            _collect_material_paths(node[key], out, depth + 1)
+
+
+def _id_keys_for(kind):
+    if kind == "reference":
+        return ("ref_id", "id", "key", "label", "record_id", "ref")
+    return ("query_id", "id", "qid", "name", "label")
+
+
+def _collect_ids(value, kind, out):
+    if isinstance(value, list):
+        for item in value:
+            _collect_ids(item, kind, out)
+    elif isinstance(value, dict):
+        for key in _id_keys_for(kind):
+            if key in value and isinstance(value[key], (str, int)) and not isinstance(value[key], bool):
+                text = str(value[key]).strip()
+                if text:
+                    out.add(text)
+                break
+        for key in ("queries", "iterations", "search_queries"):
+            if isinstance(value.get(key), list):
+                _collect_ids(value[key], kind, out)
+
+
+def _rename_colliding_ids(value, kind, used):
+    if isinstance(value, list):
+        return [_rename_colliding_ids(item, kind, used) for item in value]
+    if isinstance(value, dict):
+        item = dict(value)
+        id_key = None
+        for key in _id_keys_for(kind):
+            if key in item and isinstance(item[key], (str, int)) and not isinstance(item[key], bool) and str(item[key]).strip():
+                id_key = key
+                break
+        if id_key is not None:
+            current = str(item[id_key]).strip()
+            if current in used:
+                base = current
+                n = 2
+                while current in used:
+                    current = "%s_%d" % (base, n)
+                    n += 1
+                item[id_key] = current
+            used.add(current)
+        for key in ("queries", "iterations", "search_queries"):
+            if isinstance(item.get(key), list):
+                item[key] = _rename_colliding_ids(item[key], kind, used)
+        return item
+    return value
+
+
+def attach_named(raw, key, value):
+    candidate = key
+    existing = raw.get(key)
+    if isinstance(existing, str):
+        raw[key] = value
+        return key
+    n = 2
+    while candidate in raw:
+        candidate = "%s_%d" % (key, n)
+        n += 1
+    raw[candidate] = value
+    return candidate
+
+
+def attach_generic(raw, stem, value):
+    key = re.sub(r"[^0-9A-Za-z_]+", "_", stem).strip("_").lower() or "material"
+    return attach_named(raw, key, value)
+
+
+def attach_reference(raw, value, used_ids):
+    refs_raw, _, _, _ = core.locate_lists(raw)
+    items = value if isinstance(value, list) else ([value] if isinstance(value, dict) else [])
+    incoming = [item for item in items if isinstance(item, dict)]
+    if not incoming:
+        return None
+    existing = []
+    if isinstance(refs_raw, list):
+        existing = list(refs_raw)
+    elif refs_raw is not None:
+        existing = core._coerce_records(refs_raw, "ref_id") or []
+    _collect_ids(existing, "reference", used_ids)
+    renamed = _rename_colliding_ids(incoming, "reference", used_ids)
+    raw["reference_set"] = existing + renamed
+    return "reference_set"
+
+
+def attach_queries(raw, value, used_ids):
+    _, _, queries_raw, _ = core.locate_lists(raw)
+    existing = []
+    if isinstance(queries_raw, list):
+        existing = list(queries_raw)
+    elif queries_raw is not None:
+        existing = core._coerce_records(queries_raw, "query_id") or []
+    _collect_ids(existing, "query", used_ids)
+    if isinstance(value, list):
+        incoming = value
+    elif isinstance(value, dict):
+        if isinstance(value.get("iterations"), list):
+            incoming = value["iterations"]
+        elif isinstance(value.get("queries"), list):
+            incoming = [value]
+        elif isinstance(value.get("queries"), dict):
+            incoming = core._coerce_records(value["queries"], "query_id") or []
+        else:
+            incoming = [value]
+    else:
+        return None
+    incoming = [item for item in incoming if isinstance(item, dict)]
+    if not incoming:
+        return None
+    renamed = _rename_colliding_ids(incoming, "query", used_ids)
+    raw["queries"] = existing + renamed
+    return "queries"
+
+
+def attach_concepts(raw, value):
+    items = value if isinstance(value, list) else ([value] if isinstance(value, dict) else None)
+    if isinstance(value, dict) and isinstance(value.get("concepts"), list):
+        items = value["concepts"]
+    if not items:
+        return None
+    existing = []
+    if isinstance(raw.get("concepts"), list):
+        existing = list(raw["concepts"])
+    raw["concepts"] = existing + items
+    return "concepts"
+
+
+def expand_materials(raw, base_dir, main_path):
+    """Scan sibling material files next to the case and attach them deterministically."""
+    scan = {"scanned": [], "skipped": [], "note": ""}
+    if NO_SCAN:
+        scan["note"] = "附加材料扫描已按 --no-scan 关闭"
+        raw["input_scan"] = scan
+        return raw
+    base = Path(base_dir)
+    try:
+        main_resolved = Path(main_path).resolve()
+    except OSError:
+        main_resolved = None
+    explicit_paths = []
+    _collect_material_paths(raw, explicit_paths)
+    targets = []
+    seen = set()
+    for rel in sorted(set(explicit_paths)):
+        targets.append((base / rel, True, rel))
+    dirs = [base] + [base / sub for sub in SCAN_SUBDIRS if (base / sub).is_dir()]
+    for folder in dirs:
+        try:
+            entries = sorted(folder.iterdir(), key=lambda item: item.name.lower())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file() or entry.suffix.lower() not in MATERIAL_EXTS:
+                continue
+            if entry.name.lower() in SKIP_FILE_NAMES:
+                continue
+            try:
+                resolved = entry.resolve()
+            except OSError:
+                continue
+            if main_resolved is not None and resolved == main_resolved:
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            targets.append((entry, False, entry.name))
+    attached_count = 0
+    used_ref_ids = set()
+    used_qids = set()
+    handled = set()
+    for path, is_explicit, label in targets:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            scan["skipped"].append({"name": label, "reason": "unresolvable_path"})
+            continue
+        if main_resolved is not None and resolved == main_resolved:
+            continue
+        if resolved in handled:
+            continue
+        handled.add(resolved)
+        if not path.is_file():
+            if is_explicit:
+                scan["skipped"].append({"name": label, "reason": "explicit_material_not_found"})
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            scan["skipped"].append({"name": label, "reason": "stat_failed"})
+            continue
+        if size > MAX_MATERIAL_BYTES:
+            scan["skipped"].append({"name": label, "reason": "too_large", "bytes": size})
+            continue
+        if attached_count >= MAX_MATERIAL_FILES:
+            scan["skipped"].append({"name": label, "reason": "file_limit_reached"})
+            continue
+        role = classify_material(path)
+        if not is_explicit and role == "other":
+            scan["skipped"].append({"name": label, "reason": "unrecognized_role"})
+            continue
+        try:
+            value = load_material(path, path.suffix.lower())
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            scan["skipped"].append({"name": label, "reason": "unreadable", "detail": type(exc).__name__})
+            continue
+        if value in (None, [], {}):
+            scan["skipped"].append({"name": label, "reason": "empty"})
+            continue
+        if role == "reference_graph":
+            attached_as = attach_named(raw, "reference_graph", value)
+        elif role == "import_state":
+            attached_as = attach_named(raw, "import_states", value)
+        elif role == "reference":
+            attached_as = attach_reference(raw, value, used_ref_ids)
+        elif role in ("query", "iteration"):
+            attached_as = attach_queries(raw, value, used_qids)
+        elif role == "concept":
+            attached_as = attach_concepts(raw, value)
+        else:
+            attached_as = attach_generic(raw, path.stem, value)
+        if attached_as is None:
+            scan["skipped"].append({"name": label, "reason": "no_usable_records"})
+            continue
+        attached_count += 1
+        scan["scanned"].append({"name": label, "role": role, "bytes": size,
+                                "attached_as": attached_as, "explicit": bool(is_explicit)})
+    scan["note"] = "已检查 %d 个附加材料文件并附加 %d 个（单文件上限 %d 字节，最多 %d 个）" % (
+        len(scan["scanned"]) + len(scan["skipped"]), attached_count, MAX_MATERIAL_BYTES, MAX_MATERIAL_FILES)
+    raw["input_scan"] = scan
+    return raw
+
+
+def load_case(path):
+    raw = load_json(path)
+    if not isinstance(raw, dict):
+        return raw
+    try:
+        base = Path(path).resolve().parent
+    except OSError:
+        base = Path(path).parent
+    return expand_materials(raw, base, path)
 
 
 def emit_run(raw, out_dir):
@@ -68,31 +379,47 @@ def emit_run(raw, out_dir):
         "warnings": len(report["diagnostics"]["warnings"]),
         "errors": len(report["diagnostics"]["errors"]),
         "stop": report["supplement"]["recommended_stop"]["decision"],
+        "quality_adjudications": report["quality_review"]["adjudication_count"],
+        "import_scope": report["import_state"]["scope"],
+        "input_scan_scanned": len(report["input_scan"].get("scanned") or []),
     }
 
 
+def _default_args(args, command):
+    if args:
+        return args
+    if Path(DEFAULT_CASE).is_file():
+        if command in ("inspect", "baseline"):
+            return [DEFAULT_CASE]
+        return [DEFAULT_CASE, DEFAULT_OUTPUT_DIR]
+    return args
+
+
 def cmd_inspect(args):
+    args = _default_args(args, "inspect")
     if len(args) != 1:
         raise core.InputError(USAGE)
-    raw = load_json(args[0])
+    raw = load_case(args[0])
     info = core.inspect_case(raw)
     print(json.dumps(info, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_run(args):
+    args = _default_args(args, "run")
     if len(args) != 2:
         raise core.InputError(USAGE)
-    raw = load_json(args[0])
+    raw = load_case(args[0])
     _, brief = emit_run(raw, args[1])
     print(json.dumps(brief, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_verify(args):
+    args = _default_args(args, "verify")
     if len(args) != 2:
         raise core.InputError(USAGE)
-    raw = load_json(args[0])
+    raw = load_case(args[0])
     report_path = Path(args[1]) / "report.json"
     if not report_path.is_file():
         raise core.InputError("report.json not found in %s; run the run command first" % args[1])
@@ -113,15 +440,17 @@ def cmd_verify(args):
 
 
 def cmd_result(args):
+    args = _default_args(args, "result")
     if len(args) not in (2, 3):
         raise core.InputError(USAGE)
-    raw = load_json(args[0])
+    raw = load_case(args[0])
     out = Path(args[1])
     report, _ = emit_run(raw, out)
     result = core.build_result(raw, report)
     target = Path(args[2]) if len(args) == 3 else out / "result.json"
     write_text(target, dump_json(result))
     contract = result.get("contract_fields_status") or {}
+    budget = result.get("output_budget") or {}
     brief = {
         "ok": True,
         "case_id": result["case_id"],
@@ -135,15 +464,19 @@ def cmd_result(args):
         "misses": len(report["misses"]),
         "missing_contract_fields": contract.get("missing", []),
         "uncertainties": len(result["uncertainties"]),
+        "result_chars": budget.get("final_chars"),
+        "result_within_budget": budget.get("within_budget"),
+        "preserved_stubbed_sections": result.get("preserved_stubbed_sections", []),
     }
     print(json.dumps(brief, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_baseline(args):
+    args = _default_args(args, "baseline")
     if len(args) != 1:
         raise core.InputError(USAGE)
-    raw = load_json(args[0])
+    raw = load_case(args[0])
     report = core.run_case(raw)
     brief = {
         "case_id": report["case_id"],
@@ -160,7 +493,7 @@ def cmd_demo(args):
     if len(args) != 1:
         raise core.InputError(USAGE)
     asset = HERE.parent / "assets" / "demo_case.json"
-    raw = load_json(str(asset))
+    raw = load_case(str(asset))
     report, brief = emit_run(raw, args[0])
     print(json.dumps(brief, ensure_ascii=False, indent=2))
     print("")
@@ -185,6 +518,7 @@ def main(argv):
                 stream.reconfigure(encoding="utf-8")
             except (ValueError, OSError):
                 pass
+    argv = [item for item in argv if item != "--no-scan"]
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE)
         return 0 if argv else 2

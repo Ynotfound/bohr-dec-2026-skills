@@ -32,6 +32,7 @@ import vk_style as S
 import vk_plan
 import vk_chart
 import vk_check
+import vk_stats
 import vizkit
 
 
@@ -1145,6 +1146,408 @@ class TestVizkitPipeline(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(dd, 'output', 'figure1.svg')))
         self.assertTrue(os.path.isfile(os.path.join(dd, 'naive', 'naive_bars.svg')))
 
+
+class TestSignificanceStats(unittest.TestCase):
+    def test_distribution_functions(self):
+        self.assertAlmostEqual(vk_stats.t_two_sided_p(3.674, 4), 0.02132, places=4)
+        self.assertAlmostEqual(vk_stats.chi2_sf(3.841, 1), 0.05, places=2)
+        self.assertAlmostEqual(vk_stats.f_sf(4.0, 2, 10), 0.0529, places=3)
+        self.assertAlmostEqual(vk_stats.betai(2.5, 3.5, 0.4) + vk_stats.betai(3.5, 2.5, 0.6), 1.0, places=9)
+
+    def test_welch_anova_kruskal(self):
+        w = vk_stats.welch_t([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])
+        self.assertAlmostEqual(w['t'], -3.6742, places=3)
+        self.assertAlmostEqual(w['df'], 4.0, places=6)
+        self.assertAlmostEqual(w['p'], 0.02131, places=4)
+        self.assertAlmostEqual(w['diff'], -3.0)
+        self.assertEqual((w['n_a'], w['n_b']), (3, 3))
+        self.assertLess(w['ci95'][0], w['diff'])
+        self.assertGreater(w['ci95'][1], w['diff'])
+        a = vk_stats.anova_oneway([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
+        self.assertEqual(a['method'], 'one_way_anova')
+        self.assertAlmostEqual(a['F'], 27.0, places=6)
+        self.assertEqual((a['df1'], a['df2'], a['k'], a['n']), (2, 6, 3, 9))
+        self.assertAlmostEqual(a['eta2'], 0.9, places=6)
+        self.assertAlmostEqual(a['p'], 0.001, places=4)
+        kw = vk_stats.kruskal([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
+        self.assertEqual(kw['method'], 'kruskal_wallis')
+        self.assertAlmostEqual(kw['H'], 7.2, places=6)
+        self.assertEqual(kw['df'], 2)
+        self.assertAlmostEqual(kw['p'], 0.02732, places=4)
+
+    def test_holm_stars_and_letters(self):
+        self.assertEqual([round(x, 6) for x in vk_stats.holm([0.01, 0.04, 0.03])], [0.03, 0.06, 0.06])
+        self.assertEqual(vk_stats.holm([]), [])
+        self.assertEqual(vk_stats.stars(0.0001), '***')
+        self.assertEqual(vk_stats.stars(0.004), '**')
+        self.assertEqual(vk_stats.stars(0.03), '*')
+        self.assertEqual(vk_stats.stars(0.4), 'ns')
+        self.assertEqual(vk_stats.stars(0.03, alpha=0.01), 'ns')
+        self.assertEqual(vk_stats.compact_letters(['A', 'B', 'C'], {'A': 1.0, 'B': 3.0, 'C': 2.0}, {frozenset(('A', 'C')), frozenset(('B', 'C'))}), {'A': 'a', 'B': 'a', 'C': 'b'})
+        self.assertEqual(vk_stats.compact_letters(['A', 'B', 'C'], {'A': 1.0, 'B': 2.0, 'C': 3.0}, set()), {'A': 'a', 'B': 'a', 'C': 'a'})
+
+    def test_compare_groups(self):
+        self.assertIsNone(vk_stats.compare_groups(['A'], {'A': [1.0, 2.0, 3.0]}))
+        groups = {'Control': [9.8, 10.1, 10.3, 9.9, 10.0], 'Low': [10.1, 10.3, 10.2, 10.4, 10.0], 'High': [14.1, 14.6, 14.3, 14.0, 14.8, 14.4], 'Tiny': [9.0, 9.2]}
+        rec = vk_stats.compare_groups(['Control', 'Low', 'High', 'Tiny'], groups, alpha=0.05)
+        self.assertTrue(rec['performed'])
+        self.assertEqual(rec['method'], 'welch_t')
+        self.assertEqual(rec['method_label'], 'two-sided Welch t-test on raw observations')
+        self.assertEqual(rec['correction'], 'Holm')
+        self.assertEqual(rec['n_pairs'], 3)
+        self.assertEqual(rec['groups'], ['Control', 'Low', 'High'])
+        self.assertEqual(rec['untested'], ['Tiny'])
+        self.assertEqual(len(rec['pairs']), 3)
+        for p in rec['pairs']:
+            for k in ('diff', 'se', 't', 'df', 'p_raw', 'p_adj', 'ci95', 'cohen_d', 'stars', 'significant'):
+                self.assertIn(k, p)
+            self.assertEqual(p['significant'], p['p_adj'] < 0.05)
+        self.assertIn(('Control', 'High'), set((p['a'], p['b']) for p in rec['pairs'] if p['significant']))
+        self.assertEqual(rec['letters']['Control'], rec['letters']['Low'])
+        self.assertNotEqual(rec['letters']['High'], rec['letters']['Control'])
+        self.assertEqual(rec['omnibus']['method'], 'one_way_anova')
+        self.assertIn('kruskal_wallis', rec['omnibus'])
+        two = vk_stats.compare_groups(['A', 'B'], {'A': [1.0, 1.2, 1.1, 0.9], 'B': [5.0, 5.4, 5.1, 5.2]})
+        self.assertEqual(two['omnibus']['method'], 'welch_t')
+        self.assertEqual(two['n_pairs'], 1)
+        self.assertEqual(two['untested'], [])
+
+class TestContractAndPlanning(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='viz_plan_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_contract_synonyms_and_containers(self):
+        fields, _raw = vk_io.extract_output_contract({'output_schema': {'type': 'object', 'properties': {'chart': {'type': 'string', 'description': 'chart family'}, 'code': {'description': 'reproduction script'}, 'tests': 'p-values'}}})
+        self.assertEqual(fields, [{'name': 'chart', 'spec': 'chart family (type: string)'}, {'name': 'code', 'spec': 'reproduction script'}, {'name': 'tests', 'spec': 'p-values'}])
+        fields, _raw = vk_io.extract_output_contract({'output_contract': {'required_fields': ['chart_type', 'code'], 'notes': 'caveats'}})
+        self.assertEqual([f['name'] for f in fields], ['chart_type', 'code', 'notes'])
+        self.assertEqual(fields[2]['spec'], 'caveats')
+        fields, _raw = vk_io.extract_output_contract({'required_outputs': ['chart_type: chart family', {'field': 'caption', 'spec': 'figure legend'}, 'tests']})
+        self.assertEqual([(f['name'], f['spec']) for f in fields], [('chart_type', 'chart family'), ('caption', 'figure legend'), ('tests', '')])
+        fields, _raw = vk_io.extract_output_contract({'output_contract': ['Deliver a heatmap with a long sentence that is not a field name.', 'tests']})
+        self.assertEqual([f['name'] for f in fields], ['tests'])
+
+    def test_contract_tests_enable_significance_text(self):
+        text = vk_io.collect_text({'output_contract': {'tests': 'p-values from hypothesis tests'}})
+        self.assertIn('significance tests', text)
+        self.assertTrue(vk_plan.wants_significance(text))
+        self.assertFalse(vk_plan.wants_significance(vk_io.collect_text({'output_contract': {'caption': 'figure caption'}})))
+
+    def test_contract_field_mapping_and_spec_fallback(self):
+        self.assertEqual(vk_plan.match_field('tests'), 'significance')
+        self.assertEqual(vk_plan.match_field('hypothesis_tests'), 'significance')
+        self.assertEqual(vk_plan.match_field('effect_sizes'), 'significance')
+        self.assertEqual(vk_plan.match_field('confidence_intervals'), 'significance')
+        self.assertEqual(vk_plan.match_field('code'), 'code')
+        self.assertEqual(vk_plan.match_field('charts'), 'charts')
+        self.assertEqual(vk_plan.match_field('interpretation'), 'interpretation')
+        self.assertIsNone(vk_plan.match_field('thumbnail'))
+        ctx = {'significance': {'performed': True}, 'code': {'entry_point': 'x'}, 'charts': [{'figure_id': 'figure1'}], 'interpretation': {'summary': 's'}}
+        self.assertEqual(vk_plan.match_field_from_spec('p-values from hypothesis tests', ctx), 'significance')
+        self.assertEqual(vk_plan.match_field_from_spec('reproduction script', ctx), 'code')
+        self.assertEqual(vk_plan.match_field_from_spec('list of figures', ctx), 'charts')
+        self.assertEqual(vk_plan.match_field_from_spec('short conclusion', ctx), 'interpretation')
+        self.assertIsNone(vk_plan.match_field_from_spec('optional preview image', ctx))
+        mapped, unmapped = vk_plan.map_contract([{'name': 'field_x', 'spec': 'p-values from hypothesis tests'}, 'code_output_extra'], ctx)
+        self.assertEqual(unmapped, [])
+        self.assertEqual(mapped['field_x'], ctx['significance'])
+        self.assertEqual(mapped['code_output_extra'], ctx['code'])
+
+    def test_significance_wording_and_requested_charts(self):
+        self.assertTrue(vk_plan.wants_significance('Report significance tests for each group.'))
+        self.assertTrue(vk_plan.wants_significance(u'请标注显著性差异并添加字母标记'))
+        self.assertFalse(vk_plan.wants_significance('Compare mean yield across sites'))
+        self.assertFalse(vk_plan.wants_significance('battery ageing test results'))
+        self.assertAlmostEqual(vk_plan.sig_alpha('Use alpha = 0.01 for all tests.'), 0.01)
+        self.assertAlmostEqual(vk_plan.sig_alpha(u'显著性水平 0.01'), 0.01)
+        self.assertAlmostEqual(vk_plan.sig_alpha('no alpha here'), 0.05)
+        self.assertAlmostEqual(vk_plan.sig_alpha('alpha = 9'), 0.05)
+        req = vk_plan.requested_charts('Draw a heatmap, a scatter plot and a grouped bar chart.')
+        self.assertEqual([r['family'] for r in req], ['heatmap_corr', 'scatter', 'bar'])
+        self.assertEqual(req[2]['prefer'], 'grouped_bar')
+        self.assertEqual(vk_plan.requested_charts('Summarise the table.'), [])
+
+    def test_planner_enables_significance_for_bar_and_box(self):
+        grp = ['group,value']
+        for g, m in (('A', 10.0), ('B', 10.5), ('C', 14.0)):
+            for k in range(6):
+                grp.append('%s,%.2f' % (g, m + 0.1 * (k - 2.5)))
+        t = make_table(self.tmp, 'g.csv', grp)
+        p1 = vk_plan.build_plan([t], text='Compare value across group and add significance letters (alpha = 0.01).', unit_hints={})
+        self.assertEqual(p1['chart'], 'bar')
+        self.assertTrue(p1['stats'].get('significance'))
+        self.assertAlmostEqual(p1['stats'].get('alpha'), 0.01)
+        self.assertTrue(any('asterisk' in w for w in p1['plan']['avoid']))
+        p2 = vk_plan.build_plan([t], text='Draw a box plot comparing value across group with significance tests.', unit_hints={})
+        self.assertEqual(p2['chart'], 'box')
+        self.assertTrue(p2['stats'].get('significance'))
+        p3 = vk_plan.build_plan([t], text='Compare value across group.', unit_hints={})
+        self.assertEqual(p3['chart'], 'bar')
+        self.assertFalse((p3.get('stats') or {}).get('significance'))
+
+    def test_tiny_lookup_table_deprioritised(self):
+        big = ['grp,val']
+        for i in range(30):
+            big.append('%s,%.2f' % (['A', 'B', 'C'][i % 3], 10.0 + (i % 3) * 3.0 + (i % 5) * 0.4))
+        tiny = ['grp,val', 'A,1.0', 'B,2.0']
+        t1 = make_table(self.tmp, 'measurements.csv', big)
+        t2 = make_table(self.tmp, 'lookup.csv', tiny)
+        cands, _intents = vk_plan.list_candidates([t1, t2], text='Compare val across grp.', unit_hints={})
+        self.assertEqual(cands[0]['display'], 'measurements.csv')
+        lookup = [c for c in cands if c['display'] == 'lookup.csv']
+        self.assertTrue(lookup)
+        self.assertLess(lookup[0]['score'], cands[0]['score'])
+        self.assertTrue(any('lookup/metadata' in w for w in lookup[0]['why']))
+
+    def test_heatmap_plan_widens_canvas_and_caps_fields(self):
+        cols = ['v%d' % i for i in range(1, 14)]
+        lines = [','.join(cols)]
+        for k in range(10):
+            lines.append(','.join('%.3f' % (k * (i + 1) * 0.31 + ((i + k) % 4) * 0.17) for i in range(13)))
+        t = make_table(self.tmp, 'wide.csv', lines)
+        plan = vk_plan.build_plan([t], text='Show a correlation heatmap of all numeric variables.', unit_hints={})
+        self.assertEqual(plan['chart'], 'heatmap_corr')
+        self.assertEqual(plan.get('width_mm'), 183.0)
+        self.assertEqual(plan.get('height_mm'), 175.0)
+        self.assertEqual(plan['options']['fields'], cols)
+        fig = vk_chart.render_figure(plan, vk_io.load_source, self.tmp)
+        self.assertAlmostEqual(fig['meta']['width_mm'], 183.0)
+        self.assertAlmostEqual(fig['meta']['height_mm'], 175.0)
+        rep = vk_check.verify_figure(plan, fig['svg'], vk_check.make_loader(self.tmp))
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+        spec17 = dict(plan)
+        spec17['options'] = {'fields': cols + ['v14', 'v15', 'v16', 'v17']}
+        with self.assertRaises(vk_chart.ChartError):
+            vk_chart.render_figure(spec17, vk_io.load_source, self.tmp)
+
+    def test_planned_family_chain_for_named_charts(self):
+        big = ['grp,val']
+        for i in range(30):
+            big.append('%s,%.2f' % (['A', 'B', 'C'][i % 3], 10.0 + (i % 3) * 3.0 + (i % 5) * 0.4))
+        t = make_table(self.tmp, 'm.csv', big)
+        chain = vk_plan.build_family_chain([t], text='Draw a box plot and a scatter plot.', unit_hints={}, family='box', figure_id='figure2', limit=2)
+        self.assertTrue(chain)
+        self.assertTrue(all(f['chart'] == 'box' for f in chain))
+        self.assertTrue(all(f['figure_id'] == 'figure2' for f in chain))
+        self.assertTrue(all(f['plan']['rule'] == 'R6' for f in chain))
+
+
+class TestSignificanceRenderAndVerify(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='viz_sig_')
+        self.groups = {
+            'Control': [9.8, 10.1, 10.3, 9.9, 10.0, 10.2, 9.7, 10.4],
+            'Low': [10.1, 10.3, 10.2, 10.4, 10.0, 10.25, 9.95, 10.35],
+            'High': [14.1, 14.6, 14.3, 14.0, 14.8, 14.4, 14.2, 14.7],
+            'Tiny': [9.0, 9.2],
+        }
+        lines = ['group,value,sub']
+        for g, vs in self.groups.items():
+            for i, v in enumerate(vs):
+                lines.append('%s,%.2f,%s' % (g, v, 'A' if i % 2 == 0 else 'B'))
+        write_csv(os.path.join(self.tmp, 'sig.csv'), lines)
+        self.loader = vk_check.make_loader(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def sig_spec(self, **kw):
+        spec = {'figure_id': 'figure1', 'title': 'Yield by group', 'chart': 'bar', 'source': {'path': 'sig.csv'}, 'encoding': {'x': 'group', 'y': 'value'}, 'stats': {'aggregate': 'mean', 'error_bar': 'sd', 'significance': True}, 'options': {'zero_baseline': True}, 'axes': {}}
+        spec.update(kw)
+        return spec
+
+    def test_bar_significance_annotations_and_v22(self):
+        spec = self.sig_spec()
+        fig = vk_chart.render_figure(spec, vk_io.load_source, self.tmp)
+        pm = fig['meta']['panels'][0]
+        sig = pm['significance']
+        self.assertTrue(sig['performed'])
+        self.assertEqual(sig['method_label'], 'two-sided Welch t-test on raw observations')
+        self.assertEqual(sig['correction'], 'Holm')
+        self.assertEqual(sig['groups'], ['Control', 'Low', 'High'])
+        self.assertEqual(sig['untested'], ['Tiny'])
+        self.assertEqual(len(sig['pairs']), 3)
+        self.assertEqual(sig['omnibus']['method'], 'one_way_anova')
+        self.assertIn('kruskal_wallis', sig['omnibus'])
+        rec = vk_stats.compare_groups(['Control', 'Low', 'High', 'Tiny'], self.groups, alpha=0.05)
+        self.assertEqual(sig['letters'], dict(rec['letters']))
+        self.assertEqual(sig['letters']['Control'], sig['letters']['Low'])
+        self.assertNotEqual(sig['letters']['High'], sig['letters']['Control'])
+        for pr, qr in zip(sig['pairs'], rec['pairs']):
+            self.assertEqual((pr['a'], pr['b']), (qr['a'], qr['b']))
+            self.assertAlmostEqual(pr['p_adj'], qr['p_adj'], places=12)
+            self.assertAlmostEqual(pr['t'], qr['t'], places=12)
+            self.assertEqual(pr['stars'], qr['stars'])
+        svg = fig['svg']
+        for role in ('sig-letter', 'sig-bracket', 'sig-stars'):
+            self.assertIn('data-role="%s"' % role, svg)
+        cap = fig['meta']['caption']
+        self.assertIn('Welch t-tests', cap)
+        self.assertIn('Holm-adjusted', cap)
+        self.assertIn('sharing a letter do not differ', cap)
+        self.assertIn('not tested (n < 3): Tiny', cap)
+        rep = vk_check.verify_figure(spec, svg, self.loader)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+        self.assertEqual(rep['summary']['warn'], 0)
+        v22 = [c for c in rep['checks'] if c['id'] == 'V22']
+        self.assertEqual([c['status'] for c in v22], ['PASS'])
+        self.assertIn('3 pairwise Welch t-tests with Holm adjustment', v22[0]['detail'])
+
+    def test_grouped_bar_significance_uses_letters_only(self):
+        spec = self.sig_spec(chart='grouped_bar', encoding={'x': 'group', 'y': 'value', 'color': 'sub'})
+        fig = vk_chart.render_figure(spec, vk_io.load_source, self.tmp)
+        sig = fig['meta']['panels'][0]['significance']
+        self.assertTrue(sig['performed'])
+        self.assertEqual(len(sig['groups']), 6)
+        self.assertEqual(sorted(sig['untested']), ['Tiny|A', 'Tiny|B'])
+        self.assertEqual(sig['n_pairs'], 15)
+        self.assertIn('Control|A', sig['letters'])
+        self.assertNotIn('Tiny|A', sig['letters'])
+        self.assertIn('data-role="sig-letter"', fig['svg'])
+        self.assertNotIn('data-role="sig-bracket"', fig['svg'])
+        rep = vk_check.verify_figure(spec, fig['svg'], self.loader)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+        self.assertEqual([c['status'] for c in rep['checks'] if c['id'] == 'V22'], ['PASS'])
+
+    def test_box_significance_respects_alpha(self):
+        spec = {'figure_id': 'figure1', 'title': 'Score by group', 'chart': 'box', 'source': {'path': 'sig.csv'}, 'encoding': {'x': 'group', 'y': 'value'}, 'stats': {'significance': True, 'alpha': 0.01}, 'options': {}, 'axes': {}}
+        fig = vk_chart.render_figure(spec, vk_io.load_source, self.tmp)
+        sig = fig['meta']['panels'][0]['significance']
+        self.assertTrue(sig['performed'])
+        self.assertAlmostEqual(sig['alpha'], 0.01)
+        self.assertIn('alpha = 0.01', fig['meta']['caption'])
+        self.assertIn('data-role="sig-letter"', fig['svg'])
+        self.assertNotIn('data-role="sig-bracket"', fig['svg'])
+        rep = vk_check.verify_figure(spec, fig['svg'], self.loader)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+        self.assertEqual([c['status'] for c in rep['checks'] if c['id'] == 'V22'], ['PASS'])
+
+    def test_tampered_significance_metadata_fails_v22(self):
+        spec = self.sig_spec()
+        fig = vk_chart.render_figure(spec, vk_io.load_source, self.tmp)
+        svg = fig['svg']
+        self.assertRegex(svg, r'"p_adj":')
+        bad = re.sub(r'("p_adj":\s*)[0-9.eE+-]+', r'\g<1>0.99', svg, count=1)
+        self.assertNotEqual(bad, svg)
+        rep = vk_check.verify_figure(spec, bad, self.loader)
+        self.assertFalse(rep['ok'])
+        fails = [c for c in rep['checks'] if c['status'] == 'FAIL']
+        self.assertEqual([c['id'] for c in fails], ['V22'])
+        self.assertIn('recomputes to', fails[0]['detail'])
+
+    def test_missing_significance_block_and_caption_warn(self):
+        spec = self.sig_spec()
+        nosig = self.sig_spec(stats={'aggregate': 'mean', 'error_bar': 'sd'})
+        fig = vk_chart.render_figure(nosig, vk_io.load_source, self.tmp)
+        self.assertNotIn('data-role="sig-letter"', fig['svg'])
+        rep = vk_check.verify_figure(spec, fig['svg'], self.loader)
+        self.assertFalse(rep['ok'])
+        fails = [c for c in rep['checks'] if c['status'] == 'FAIL']
+        self.assertEqual([c['id'] for c in fails], ['V22'])
+        self.assertIn('no significance block', fails[0]['detail'])
+        custom = self.sig_spec(caption='Average value per group.')
+        fig2 = vk_chart.render_figure(custom, vk_io.load_source, self.tmp)
+        rep2 = vk_check.verify_figure(custom, fig2['svg'], self.loader)
+        v22 = [c for c in rep2['checks'] if c['id'] == 'V22']
+        self.assertEqual([c['status'] for c in v22], ['WARN'])
+        self.assertIn('does not define', v22[0]['detail'])
+
+
+class TestMultiFigurePipeline(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='viz_multi_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_multi_figure_task_and_contract(self):
+        inp = os.path.join(self.tmp, 'input')
+        lines = ['group,value,x']
+        vals = {'Control': [9.8, 10.1, 10.3, 9.9, 10.0, 10.2, 9.7, 10.4], 'Low': [10.7, 10.9, 10.5, 11.0, 10.8, 10.6, 11.1, 10.4], 'High': [14.1, 14.6, 14.3, 14.0, 14.8, 14.4, 14.2, 14.7]}
+        k = 0
+        for g, vs in vals.items():
+            for v in vs:
+                k += 1
+                lines.append('%s,%.2f,%.3f' % (g, v, 0.5 * v + 0.1 * k + (k % 3) * 0.2))
+        write_csv(os.path.join(inp, 'trial.csv'), lines)
+        task = ('Compare value across the three groups with a bar chart and report significance tests. '
+                'Also draw a scatter plot of value against x with a regression line. Deliver SVG figures, captions and result.json.')
+        write_text(os.path.join(inp, 'task.md'), task)
+        case = {'case_id': 'multi-1', 'input_files': ['trial.csv'], 'output_contract': ['figure_files', 'chart_type', 'caption', 'charts', 'code', 'tests', 'interpretation']}
+        case_path = write_text(os.path.join(inp, 'case.json'), json.dumps(case))
+        out = os.path.join(self.tmp, 'out')
+        res = vizkit.run_case(case, case_path, inp, out)
+        self.assertEqual(res['status'], 'ok', res.get('error'))
+        self.assertEqual([f['figure_id'] for f in res['figures']], ['figure1', 'figure2'])
+        self.assertEqual([f['chart'] for f in res['figures']], ['bar', 'scatter'])
+        self.assertEqual(res['figures'][0]['plan']['rule'], 'R2')
+        self.assertEqual(res['figures'][1]['plan']['rule'], 'R3')
+        self.assertEqual([a['path'] for a in res['artifacts']], ['figure1.svg', 'figure1.html', 'plan.json', 'figure2.svg', 'figure2.html', 'plan2.json', 'verification.json'])
+        for a in res['artifacts']:
+            raw = read_bytes(os.path.join(out, a['path']))
+            self.assertEqual(len(raw), a['bytes'], a['path'])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), a['sha256'], a['path'])
+        self.assertTrue(res['verification']['ok'])
+        self.assertEqual(res['verification']['summary']['fail'], 0)
+        figver = res['verification']['figure']
+        self.assertEqual([f['figure_id'] for f in figver['figures']], ['figure1', 'figure2'])
+        self.assertEqual(figver['summary']['total'], len(figver['checks']))
+        self.assertTrue(any(c.get('figure') == 'figure2' for c in figver['checks']))
+        self.assertFalse(any(c['status'] == 'FAIL' for c in figver['checks']))
+        self.assertTrue(any(c.get('panel') == 'figure2/p1' and c['status'] == 'PASS' for c in figver['checks']))
+        self.assertIsNone(res.get('error'))
+        sig = res.get('significance')
+        self.assertIsInstance(sig, dict)
+        self.assertTrue(sig['performed'])
+        self.assertEqual(sig['panels'][0]['figure_id'], 'figure1')
+        self.assertEqual(sig['panels'][0]['method'], 'welch_t')
+        self.assertEqual(len(sig['panels'][0]['pairs']), 3)
+        self.assertEqual(sig['panels'][0]['omnibus']['method'], 'one_way_anova')
+        self.assertTrue(any(p['significant'] for p in sig['panels'][0]['pairs']))
+        self.assertTrue(all('ci95' in p and 'cohen_d' in p for p in sig['panels'][0]['pairs']))
+        self.assertIn('data-role="sig-letter"', read_bytes(os.path.join(out, 'figure1.svg')).decode('utf-8'))
+        self.assertEqual(res['contract']['unmapped'], [])
+        self.assertEqual(res['contract']['mapped'], ['figure_files', 'chart_type', 'caption', 'charts', 'code', 'tests', 'interpretation'])
+        self.assertEqual([c['figure_id'] for c in res['charts']], ['figure1', 'figure2'])
+        self.assertEqual(res['charts'][0]['files'], ['figure1.svg', 'figure1.html'])
+        self.assertEqual(res['charts'][1]['files'], ['figure2.svg', 'figure2.html'])
+        self.assertEqual(res['chart_type'], 'bar')
+        self.assertTrue(res['code']['stdlib_only'])
+        self.assertEqual(len(res['code']['modules']), 7)
+        self.assertTrue(res['tests']['performed'])
+        self.assertEqual(res['tests']['summary'], sig['summary'])
+        self.assertEqual(res['interpretation']['summary'], res['summary_text'])
+        self.assertIn('Bar chart of value against group', res['summary_text'])
+        self.assertIn('Scatter plot of ', res['summary_text'])
+        self.assertEqual([x['figure_id'] for x in res['export']['figures']], ['figure1', 'figure2'])
+        self.assertEqual([x['width_mm'] for x in res['export']['figures']], [89.0, 89.0])
+        self.assertTrue(any('Significance markers' in u for u in res['uncertainty']))
+        self.assertTrue(any('Multi-figure task' in m for m in res['method']))
+        self.assertTrue(any('figure2' in n for n in res['notes']))
+        disk = read_json(os.path.join(out, 'result.json'))
+        self.assertEqual(disk['status'], 'ok')
+        self.assertEqual(len(disk['figures']), 2)
+        self.assertEqual(len(disk['artifacts']), 7)
+        self.assertTrue(os.path.isfile(os.path.join(out, 'plan2.json')))
+        out2 = os.path.join(self.tmp, 'out2')
+        vizkit.run_case(case, case_path, inp, out2)
+        for nm in ('figure1.svg', 'figure1.html', 'plan.json', 'figure2.svg', 'figure2.html', 'plan2.json', 'verification.json', 'result.json'):
+            self.assertEqual(read_bytes(os.path.join(out, nm)), read_bytes(os.path.join(out2, nm)), nm)
+
+    def test_single_figure_result_has_no_extra_keys(self):
+        inp = os.path.join(self.tmp, 'single')
+        case_path, case = vizkit._demo_data(inp)
+        res = vizkit.run_case(case, case_path, inp, os.path.join(self.tmp, 'single_out'))
+        self.assertEqual(res['status'], 'ok')
+        self.assertEqual(len(res['figures']), 1)
+        self.assertEqual([a['path'] for a in res['artifacts']], ['figure1.svg', 'figure1.html', 'plan.json', 'verification.json'])
+        self.assertNotIn('significance', res)
+        self.assertNotIn('figures', res['verification']['figure'])
+        self.assertNotIn('figures', res['export'])
+        self.assertNotIn('charts', res['contract']['mapped'])
 
 if __name__ == '__main__':
     unittest.main()

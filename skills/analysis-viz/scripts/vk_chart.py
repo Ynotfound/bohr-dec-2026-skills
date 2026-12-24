@@ -3,6 +3,7 @@ import json
 import math
 from collections import OrderedDict
 import vk_io
+import vk_stats
 import vk_style as S
 
 PALETTE = S.OKABE_ITO
@@ -351,6 +352,97 @@ def _title_for(spec, pcols, col, axis):
     return axis_title(label, unit), unit
 
 
+def fmt_p(v):
+    if v is None:
+        return 'n/a'
+    try:
+        return '%.3g' % float(v)
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _sig_requested(spec):
+    st = spec.get('stats') or {}
+    op = spec.get('options') or {}
+    v = st.get('significance', op.get('significance'))
+    if v is None or v is False or str(v).lower() in ('none', 'off', 'no', 'false'):
+        return None
+    try:
+        alpha = float(st.get('alpha') or op.get('significance_alpha') or 0.05)
+    except (TypeError, ValueError):
+        alpha = 0.05
+    if not (0.0001 <= alpha <= 0.2):
+        alpha = 0.05
+    return alpha
+
+
+def _sig_group_p(sig):
+    out = {}
+    for p in sig.get('pairs') or []:
+        pa = p.get('p_adj')
+        if pa is None:
+            continue
+        for g in (p.get('a'), p.get('b')):
+            if g not in out or pa < out[g]:
+                out[g] = pa
+    return dict((g, fmt_p(v)) for g, v in out.items())
+
+
+def _sig_bracket_layout(pairs, labels):
+    idx = dict((g, i) for i, g in enumerate(labels or []))
+    sigs = [p for p in (pairs or []) if p.get('significant') and p.get('a') in idx and p.get('b') in idx]
+    sigs.sort(key=lambda p: (abs(idx[p['a']] - idx[p['b']]), min(idx[p['a']], idx[p['b']]), max(idx[p['a']], idx[p['b']]), str(p.get('a'))))
+    placed = []
+    out = []
+    for p in sigs:
+        lo, hi = min(idx[p['a']], idx[p['b']]), max(idx[p['a']], idx[p['b']])
+        lvl = 0
+        while any(not (hi < q[0] or lo > q[1]) and lvl == q[2] for q in placed):
+            lvl += 1
+        placed.append((lo, hi, lvl))
+        out.append((p, lvl))
+    return out, (max(q[2] for q in placed) if placed else -1)
+
+
+def _sig_headroom(hi, lo, n_levels, has_brackets, est_ph, fs_px):
+    span = max(hi if hi is not None else 0.0, 0.0) - min(lo if lo is not None else 0.0, 0.0)
+    if span <= 0:
+        span = abs(hi or 0.0) or 1.0
+    gap_px = 0.085 * est_ph
+    if has_brackets:
+        extra_px = fs_px * 1.35 + gap_px * (n_levels + 1) + 4.0
+    else:
+        extra_px = fs_px * 1.5 + 4.0
+    return span * extra_px / max(24.0, est_ph), gap_px
+
+
+def sig_sentence(sig, noun='bars'):
+    if not sig or not sig.get('performed'):
+        return ''
+    alpha = float(sig.get('alpha') or 0.05)
+    s = '; significance: two-sided Welch t-tests on raw observations, %s-adjusted' % (sig.get('correction') or 'Holm')
+    om = sig.get('omnibus') or {}
+    if om.get('method') == 'one_way_anova':
+        s += '; omnibus one-way ANOVA F(%d, %d) = %.4g, p = %s, eta2 = %.2f' % (om.get('df1'), om.get('df2'), om.get('F'), fmt_p(om.get('p')), om.get('eta2') or 0.0)
+    elif om.get('method') == 'welch_t':
+        s += '; omnibus Welch t = %.4g, df = %.4g, p = %s' % (om.get('statistic'), om.get('df'), fmt_p(om.get('p')))
+    elif om.get('method') == 'kruskal_wallis':
+        s += '; omnibus Kruskal-Wallis H(%d) = %.4g, p = %s' % (om.get('df'), om.get('H'), fmt_p(om.get('p')))
+    pairs = sig.get('pairs') or []
+    sigp = [p for p in pairs if p.get('significant')]
+    if sigp:
+        shown = sigp[:3]
+        s += '; %d of %d pairs significant (alpha = %s): ' % (len(sigp), len(pairs), fmt_p(alpha)) + ', '.join('%s vs %s %s' % (p['a'], p['b'], p['stars']) for p in shown)
+        if len(sigp) > len(shown):
+            s += ' +%d more in result.json' % (len(sigp) - len(shown))
+    else:
+        s += '; 0 of %d pairs significant (alpha = %s)' % (len(pairs), fmt_p(alpha))
+    s += '; * p<%s, ** p<%s, *** p<%s adjusted; %s sharing a letter do not differ' % (fmt_p(alpha), fmt_p(alpha / 5.0), fmt_p(alpha / 100.0), noun)
+    if sig.get('untested'):
+        s += '; not tested (n < 3): ' + ', '.join(str(g) for g in sig['untested'])
+    return s
+
+
 def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
     enc = spec.get('encoding') or {}
     opts = spec.get('options') or {}
@@ -389,6 +481,18 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
             bars.append({'cat': c, 'series': s, 'value': m, 'err': e, 'n': sm['n'], 'sd': sm['sd'], 'sem': sm['sem'], 'median': sm['median'], 'q1': sm['q1'], 'q3': sm['q3'], 'rows': cell['rows'], 'values': vals})
     if not bars:
         raise ChartError('no usable group means for bar chart')
+    sig = None
+    alpha = _sig_requested(spec)
+    sig_labels = []
+    if alpha is not None:
+        sig_map = OrderedDict()
+        for b in bars:
+            lab = b['cat'] if not grouped else '%s|%s' % (b['cat'], b['series'])
+            sig_map[lab] = b['values']
+        sig_labels = list(sig_map.keys())
+        sig = vk_stats.compare_groups(sig_labels, sig_map, alpha=alpha)
+        if sig is None:
+            sig = OrderedDict([('performed', False), ('reason', 'fewer than two groups with n >= 3; no significance test computed')])
     zero = bool(opts.get('zero_baseline', True))
     lo = None
     hi = None
@@ -400,6 +504,20 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
     yscale_type = opts.get('y_scale', 'linear')
     if yscale_type == 'log' and lo is not None and lo <= 0:
         raise ChartError('log y axis requested but bars/error bars reach %s <= 0; bars encode length and cannot use a log axis' % lo)
+    bracket_layout, bracket_max, sig_gap_px = [], -1, 0.0
+    if sig and sig.get('performed'):
+        bracket_layout, bracket_max = _sig_bracket_layout(sig.get('pairs') or [], sig_labels)
+        if grouped or yscale_type == 'log':
+            bracket_layout, bracket_max = [], -1
+        fs_s0 = max(cnv.fpx * 0.95, 6.0 * 96.0 / 72.0)
+        est_ph = max(24.0, rect['h'] * 0.62)
+        head, sig_gap_px = _sig_headroom(hi, lo, max(bracket_max, 0) if bracket_layout else 0, bool(bracket_layout), est_ph, fs_s0)
+        if yscale_type == 'log':
+            hi = hi * 1.25
+        else:
+            hi = hi + head
+            if lo < 0:
+                lo = lo - head * 0.5
     ax = y_axis_setup(lo, hi, zero, yscale_type)
     legend = []
     if grouped:
@@ -462,6 +580,34 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
                 ty = (y_hi - 2.4) if b['value'] >= 0 else (y_lo + fs_n + 1.5)
                 if lay['py0'] + fs_n <= ty <= lay['py1'] - 1.0:
                     cnv.text(bx + bw / 2.0, ty, lab, size=fs_n, fill='#333333', extra=' data-role="n-label" data-panel="%s"' % pid)
+    if sig and sig.get('performed'):
+        fs_s = max(cnv.fpx * 0.95, 6.0 * 96.0 / 72.0)
+        letters = sig.get('letters') or {}
+        gp = _sig_group_p(sig)
+        for b in bars:
+            lab = b['cat'] if not grouped else '%s|%s' % (b['cat'], b['series'])
+            lt = letters.get(lab) or ''
+            if not lt:
+                continue
+            ci = cats.index(b['cat'])
+            si = seriess.index(b['series'])
+            cxp = xs.left(ci) + (si + 0.5) * sub_w
+            if b['value'] >= 0:
+                yp = ys.map(b['value'] + (b['err'] or 0.0)) - fs_s * 0.5
+            else:
+                yp = ys.map(b['value'] - (b['err'] or 0.0)) + fs_s * 0.95
+            cnv.text(cxp, yp, lt, size=fs_s, anchor='middle', fill='#111111', weight='bold', extra=' data-role="sig-letter" data-panel="%s" data-x="%s" data-letter="%s" data-p="%s"' % (pid, S.esc_attr(lab), S.esc_attr(lt), S.esc_attr(gp.get(lab) or '')))
+        if bracket_layout and ax['type'] != 'log':
+            for pr, lvl in bracket_layout:
+                ia, ib = cats.index(pr['a']), cats.index(pr['b'])
+                xa, xb = xs.center(min(ia, ib)), xs.center(max(ia, ib))
+                ba = next(b for b in bars if b['cat'] == pr['a'])
+                bb = next(b for b in bars if b['cat'] == pr['b'])
+                top_px = min(ys.map(ba['value'] + (ba['err'] or 0.0)), ys.map(bb['value'] + (bb['err'] or 0.0)))
+                yp = top_px - fs_s * 1.3 - sig_gap_px * (lvl + 1)
+                d = 'M %.2f %.2f V %.2f H %.2f V %.2f' % (xa, yp + 3.0, yp, xb, yp + 3.0)
+                cnv.path(d, stroke='#1A1A1A', sw=0.8, extra=' data-role="sig-bracket" data-panel="%s" data-a="%s" data-b="%s" data-stars="%s" data-p-adj="%s"' % (pid, S.esc_attr(pr['a']), S.esc_attr(pr['b']), S.esc_attr(pr['stars']), S.esc_attr(fmt_p(pr['p_adj']))))
+                cnv.text((xa + xb) / 2.0, yp - 1.6, pr['stars'], size=fs_s * 0.92, anchor='middle', fill='#111111', extra=' data-role="sig-stars" data-panel="%s" data-a="%s" data-b="%s"' % (pid, S.esc_attr(pr['a']), S.esc_attr(pr['b'])))
     pmeta = OrderedDict([
         ('panel', pid), ('chart', 'grouped_bar' if grouped else 'bar'),
         ('encoding', {'x': xcol, 'y': ycol, 'color': ccol}),
@@ -473,6 +619,8 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
         ('stats', {'bars': [{'category': b['cat'], 'series': b['series'], 'n': b['n'], 'value': b['value'], 'err': b['err'], 'sd': b['sd'], 'sem': b['sem'], 'median': b['median']} for b in bars]}),
         ('notes', []),
     ])
+    if sig is not None:
+        pmeta['significance'] = sig
     return pmeta
 
 
@@ -765,8 +913,25 @@ def chart_box(cnv, spec, rect, pid, letter, header, rows, pcols):
             boxes.append(b)
     if not boxes:
         raise ChartError('no usable groups for box plot')
+    sig = None
+    alpha = _sig_requested(spec)
+    if alpha is not None:
+        sig_map = OrderedDict()
+        for b in boxes:
+            lab = '%s|%s' % (b['cat'], b['series']) if ccol else b['cat']
+            sig_map[lab] = list(b.get('vals') or [])
+        sig = vk_stats.compare_groups(list(sig_map.keys()), sig_map, alpha=alpha)
+        if sig is None:
+            sig = OrderedDict([('performed', False), ('reason', 'fewer than two groups with n >= 3; no significance test computed')])
     ylo = min(b['min'] for b in boxes)
     yhi = max(b['max'] for b in boxes)
+    if sig and sig.get('performed'):
+        fs_s0 = max(cnv.fpx * 0.95, 6.0 * 96.0 / 72.0)
+        est_ph = max(24.0, rect['h'] * 0.62)
+        head, _gp = _sig_headroom(yhi, ylo, 0, False, est_ph, fs_s0)
+        yhi = yhi + head
+        if ylo < 0:
+            ylo = ylo - head * 0.5
     yax = y_axis_setup(ylo, yhi, bool(opts.get('zero_baseline', False)), opts.get('y_scale', 'linear'))
     xt, xunit = _title_for(spec, pcols, xcol, 'x')
     yt, yunit = _title_for(spec, pcols, ycol, 'y')
@@ -819,6 +984,20 @@ def chart_box(cnv, spec, rect, pid, letter, header, rows, pcols):
         cnv.line(cx - bw / 2.0, y_med, cx + bw / 2.0, y_med, stroke='#1A1A1A', sw=1.3, extra=' data-role="median" data-panel="%s" data-series="%s" data-x="%s" data-median="%s"' % (pid, S.esc_attr(b['series']), S.esc_attr(b['cat']), nstr(b['median'])))
         for v in b['outliers']:
             cnv.add('<circle cx="%.2f" cy="%.2f" r="1.9" fill="#FFFFFF" stroke="#222222" stroke-width="0.7" data-role="outlier" data-panel="%s" data-series="%s" data-x="%s" data-y="%s"/>' % (cx, ysc.map(v), pid, S.esc_attr(b['series']), S.esc_attr(b['cat']), nstr(v)))
+    if sig and sig.get('performed'):
+        fs_s = max(cnv.fpx * 0.95, 6.0 * 96.0 / 72.0)
+        letters = sig.get('letters') or {}
+        gp = _sig_group_p(sig)
+        for b in boxes:
+            lab = '%s|%s' % (b['cat'], b['series']) if ccol else b['cat']
+            lt = letters.get(lab) or ''
+            if not lt:
+                continue
+            ci = cats.index(b['cat'])
+            si = seriess.index(b['series']) if ccol else 0
+            cxp = xs.left(ci) + si * sub_w + sub_w / 2.0
+            yp = ysc.map(b['ws_hi']) - fs_s * 0.55
+            cnv.text(cxp, yp, lt, size=fs_s, anchor='middle', fill='#111111', weight='bold', extra=' data-role="sig-letter" data-panel="%s" data-x="%s" data-letter="%s" data-p="%s"' % (pid, S.esc_attr(lab), S.esc_attr(lt), S.esc_attr(gp.get(lab) or '')))
     pmeta = OrderedDict([
         ('panel', pid), ('chart', 'box'),
         ('encoding', {'x': xcol, 'y': ycol, 'color': ccol}),
@@ -829,6 +1008,8 @@ def chart_box(cnv, spec, rect, pid, letter, header, rows, pcols):
         ('stats', {'boxes': [{'category': b['cat'], 'series': b['series'], 'n': b['n'], 'min': b['min'], 'q1': b['q1'], 'median': b['median'], 'q3': b['q3'], 'max': b['max'], 'iqr': b['iqr'], 'ws_lo': b['ws_lo'], 'ws_hi': b['ws_hi'], 'outliers': b['outliers']} for b in boxes]}),
         ('notes', ['Whiskers extend to the most extreme values within 1.5 x IQR; values beyond are drawn as outliers.']),
     ])
+    if sig is not None:
+        pmeta['significance'] = sig
     return pmeta
 
 
@@ -971,8 +1152,8 @@ def chart_heatmap_corr(cnv, spec, rect, pid, letter, header, rows, pcols):
     fields = heatmap_fields(spec, pcols)
     if len(fields) < 2:
         raise ChartError('correlation heatmap needs at least 2 numeric columns; found %d (%s)' % (len(fields), ', '.join(fields)))
-    if len(fields) > 12:
-        raise ChartError('too many variables for one heatmap (%d > 12): select a subset with options.fields' % len(fields))
+    if len(fields) > 16:
+        raise ChartError('too many variables for one heatmap (%d > 16): select a subset with options.fields' % len(fields))
     for f in fields:
         require_col(f, header, 'fields')
     vecs, mat, nmat = corr_matrix(rows, fields)
@@ -1120,6 +1301,9 @@ def describe_panel(pmeta):
         s += '; n = %d valid observations across %d bars' % (pmeta.get('n_values', 0), len(bars))
         if (pmeta.get('y') or {}).get('zero'):
             s += '; y axis includes zero'
+        sg = sig_sentence(pmeta.get('significance'), 'bars')
+        if sg:
+            s += sg
         return s
     if c == 'line':
         s = 'Line chart of %s against ordered %s' % (enc.get('y'), enc.get('x'))
@@ -1145,6 +1329,9 @@ def describe_panel(pmeta):
         if pmeta.get('jitter_points'):
             s += '; individual observations jittered behind each box'
         s += '; n = %d values in %d boxes' % (pmeta.get('n_values', 0), len((pmeta.get('stats') or {}).get('boxes') or []))
+        sg = sig_sentence(pmeta.get('significance'), 'boxes')
+        if sg:
+            s += sg
         return s
     if c == 'histogram':
         b = pmeta.get('bins') or {}

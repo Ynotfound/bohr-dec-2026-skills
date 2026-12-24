@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 import vk_io
 import vk_chart
+import vk_stats
 import vk_style as S
 
 TOL_PX = 0.6
@@ -242,9 +243,11 @@ def check_bar(rep, pmeta, spec, els, header, rows, pcols):
         if n != ex['n']:
             mism.append('%s n svg=%s recomputed=%s' % (key, n, ex['n']))
         e_svg = a.get('data-err', '')
-        if err_kind:
+        if err_kind and ex['err'] is not None:
             if e_svg == '' or not _close(to_float(e_svg), ex['err']):
                 mism.append('%s err svg=%s recomputed=%s' % (key, e_svg, vk_chart.nstr(ex['err'])))
+        elif err_kind and e_svg != '':
+            mism.append('%s unexpected error bar svg=%s (recomputed none, n < 2)' % (key, e_svg))
     missing = [str(k) for k in expect if k not in seen]
     if missing:
         mism.append('missing marks for %s' % ', '.join(missing[:5]))
@@ -827,6 +830,131 @@ def tick_checks(rep, pmeta, els):
         rep.ok('V13t', 'tick labels match axis type, spacing and range (x: %s, y: %s)' % (ax.get('type'), ay.get('type')), pid)
 
 
+def check_significance(rep, pmeta, spec, els, header, rows, pcols):
+    pid = pmeta.get('panel')
+    st = pmeta.get('significance')
+    spec_st = spec.get('stats') or {}
+    spec_op = spec.get('options') or {}
+    want = spec_st.get('significance', spec_op.get('significance'))
+    want = bool(want) and str(want).lower() not in ('none', 'off', 'no', 'false')
+    if not want and not st:
+        return
+    if want and not st:
+        rep.fail('V22', 'significance testing was requested but the panel metadata carries no significance block', pid)
+        return
+    if not st.get('performed'):
+        if want:
+            rep.warn('V22', 'significance requested but not computed: ' + str(st.get('reason') or 'fewer than two groups with n >= 3'), pid)
+        return
+    chart = pmeta.get('chart')
+    enc = pmeta.get('encoding') or {}
+    xcol, ycol, ccol = enc.get('x'), enc.get('y'), enc.get('color') or enc.get('group')
+    grouped = chart in ('grouped_bar', 'box') and bool(ccol)
+    issues = []
+    try:
+        cats, seriess, data, dropped, empty = vk_chart.grouped_values(rows, xcol, ycol, ccol if grouped else None)
+    except Exception as e:
+        rep.fail('V22', 'significance check cannot regroup the source rows: ' + str(e)[:100], pid)
+        return
+    groups = {}
+    for (c, sr), cell in data.items():
+        lab = '%s|%s' % (c, sr) if grouped else c
+        groups[lab] = list(cell.get('values') or [])
+    names = list(st.get('groups') or []) + list(st.get('untested') or [])
+    try:
+        alpha = float(st.get('alpha') or 0.05)
+    except (TypeError, ValueError):
+        alpha = 0.05
+    rec = vk_stats.compare_groups(names, groups, alpha=alpha)
+    if rec is None:
+        issues.append('recomputed test is undefined (fewer than two groups with n >= 3)')
+    else:
+        if abs(float(rec.get('alpha') or 0) - alpha) > 1e-12:
+            issues.append('alpha %s != %s' % (rec.get('alpha'), alpha))
+        mp = dict(((q['a'], q['b']), q) for q in st.get('pairs') or [])
+        rp = dict(((q['a'], q['b']), q) for q in rec.get('pairs') or [])
+        if set(mp.keys()) != set(rp.keys()):
+            issues.append('pair set differs from recomputation (%d vs %d pairs)' % (len(mp), len(rp)))
+        else:
+            for k in sorted(mp.keys()):
+                a, b = mp[k], rp[k]
+                for f in ('p_raw', 'p_adj', 'diff', 't', 'df', 'cohen_d'):
+                    va, vb = a.get(f), b.get(f)
+                    if va is None or vb is None:
+                        if (va is None) != (vb is None):
+                            issues.append('%s vs %s %s missing on one side' % (k[0], k[1], f))
+                    elif abs(float(va) - float(vb)) > 1e-6 * max(1.0, abs(float(vb))):
+                        issues.append('%s vs %s %s = %s but recomputes to %.6g' % (k[0], k[1], f, va, vb))
+                if a.get('stars') != b.get('stars'):
+                    issues.append('%s vs %s stars %r != %r' % (k[0], k[1], a.get('stars'), b.get('stars')))
+                if bool(a.get('significant')) != bool(b.get('significant')):
+                    issues.append('%s vs %s significance decision differs from recomputation' % (k[0], k[1]))
+                ca = a.get('ci95') or []
+                cb = b.get('ci95') or []
+                if len(ca) != 2 or len(cb) != 2 or max(abs(float(x) - float(y)) for x, y in zip(ca, cb)) > 1e-6 * max(1.0, abs(float(cb[0])), abs(float(cb[1]))):
+                    issues.append('%s vs %s 95%% CI %r != %r' % (k[0], k[1], ca, cb))
+        if (rec.get('letters') or {}) != (st.get('letters') or {}):
+            issues.append('letter display does not match recomputed grouping')
+        if sorted(rec.get('untested') or []) != sorted(st.get('untested') or []):
+            issues.append('untested group list differs from recomputation')
+        om_a, om_b = st.get('omnibus') or {}, rec.get('omnibus') or {}
+        if om_a.get('method') != om_b.get('method'):
+            issues.append('omnibus method %r != %r' % (om_a.get('method'), om_b.get('method')))
+        elif om_a:
+            key = 'F' if om_a.get('method') == 'one_way_anova' else ('statistic' if om_a.get('method') == 'welch_t' else 'H')
+            va, vb = om_a.get(key), om_b.get(key)
+            if va is None or vb is None or abs(float(va) - float(vb)) > 1e-6 * max(1.0, abs(float(vb))):
+                issues.append('omnibus %s %r != %r' % (key, va, vb))
+            pa, pb = om_a.get('p'), om_b.get('p')
+            if pa is None or pb is None or abs(float(pa) - float(pb)) > 1e-6 * max(1.0, abs(float(pb))):
+                issues.append('omnibus p %r != %r' % (pa, pb))
+            if om_a.get('method') == 'one_way_anova':
+                ea, eb = om_a.get('eta2'), om_b.get('eta2')
+                if ea is None or eb is None or abs(float(ea) - float(eb)) > 1e-6 * max(1.0, abs(float(eb))):
+                    issues.append('omnibus eta2 %r != %r' % (ea, eb))
+    letters_meta = st.get('letters') or {}
+    drawn = {}
+    sig_els = panel_els(els, pid, 'sig-letter')
+    for el in sig_els:
+        drawn[el['a'].get('data-x') or ''] = (el['text'] or '').strip()
+    for lab, lt in letters_meta.items():
+        if not lt:
+            continue
+        if drawn.get(lab) != lt:
+            issues.append('letter for %r: metadata %r, drawn %r' % (lab, lt, drawn.get(lab)))
+    for lab in drawn:
+        if lab not in letters_meta:
+            issues.append('unexpected significance letter for unknown group %r' % lab)
+    pairs_by_key = dict(((q['a'], q['b']), q) for q in st.get('pairs') or [])
+    brack = panel_els(els, pid, 'sig-bracket')
+    for el in brack:
+        a, b = el['a'].get('data-a'), el['a'].get('data-b')
+        pr = pairs_by_key.get((a, b)) or pairs_by_key.get((b, a))
+        if pr is None or not pr.get('significant'):
+            issues.append('bracket %s vs %s has no significant pair in the metadata' % (a, b))
+            continue
+        if (el['a'].get('data-stars') or '') != (pr.get('stars') or ''):
+            issues.append('bracket %s vs %s stars %r != metadata %r' % (a, b, el['a'].get('data-stars'), pr.get('stars')))
+    sigp = [q for q in st.get('pairs') or [] if q.get('significant')]
+    if brack and not sigp:
+        issues.append('brackets drawn although no pair is significant')
+    cap = ' '.join([el['text'] for el in els if el['a'].get('data-role') == 'caption'])
+    missing = []
+    if cap:
+        if not re.search(r'(?i)welch|kruskal|t-test|anova', cap):
+            missing.append('test name')
+        if not re.search(r'(?i)holm|bonferroni|adjust|corrected', cap):
+            missing.append('multiplicity adjustment')
+        if not re.search(r'(?i)\*|letter', cap):
+            missing.append('star/letter threshold definition')
+    if issues:
+        rep.fail('V22', 'significance annotations: ' + '; '.join(issues[:4]), pid)
+    elif missing:
+        rep.warn('V22', '%d pairwise Welch t-tests with %s adjustment (alpha = %s) and %d letters / %d brackets match the metadata, but the caption does not define: %s' % (len(st.get('pairs') or []), st.get('correction') or 'Holm', alpha, len(drawn), len(brack), ', '.join(missing)), pid)
+    else:
+        rep.ok('V22', '%d pairwise Welch t-tests with %s adjustment (alpha = %s) reproduce from source rows; %d letters and %d brackets match the metadata' % (len(st.get('pairs') or []), st.get('correction') or 'Holm', alpha, len(drawn), len(brack)), pid)
+
+
 def verify_figure(fig_spec, svg_text, load_fn):
     rep = Report()
     try:
@@ -931,6 +1059,7 @@ def verify_figure(fig_spec, svg_text, load_fn):
         else:
             rep.fail('V09', 'unknown chart type in metadata: %r' % chart, pmeta.get('panel'))
         common_checks(rep, pmeta, spec, els, meta)
+        check_significance(rep, pmeta, spec, els, header, rows, pcols)
         tick_checks(rep, pmeta, els)
     return rep.to_dict()
 

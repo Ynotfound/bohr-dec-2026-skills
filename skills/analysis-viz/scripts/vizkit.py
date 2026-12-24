@@ -151,6 +151,85 @@ def _num(v):
     return round(v, 6) if isinstance(v, float) else v
 
 
+def _snum(v):
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, float):
+        if v != v or v in (float('inf'), float('-inf')):
+            return None
+        return float('%.6g' % v)
+    if isinstance(v, (list, tuple)):
+        return [_snum(x) for x in v]
+    if isinstance(v, dict):
+        return OrderedDict((k, _snum(x)) for k, x in v.items())
+    return v
+
+
+def _sig_block(block):
+    '''Copy one panel significance block with numeric fields rounded for result.json.'''
+    out = OrderedDict()
+    for k in ('performed', 'method', 'method_label', 'alpha', 'correction', 'correction_key', 'n_pairs', 'groups', 'untested', 'n_by_group', 'means'):
+        if k in block:
+            out[k] = _snum(block[k])
+    pairs = []
+    for q in block.get('pairs') or []:
+        pr = OrderedDict()
+        for k in ('a', 'b', 'diff', 'se', 't', 'df', 'p_raw', 'ci95', 'cohen_d', 'n_a', 'n_b', 'p_adj', 'stars', 'significant'):
+            pr[k] = _snum(q.get(k))
+        pairs.append(pr)
+    out['pairs'] = pairs
+    if block.get('omnibus'):
+        out['omnibus'] = _snum(block['omnibus'])
+    out['letters'] = block.get('letters') or {}
+    if block.get('reason'):
+        out['reason'] = block['reason']
+    return out
+
+
+def _collect_significance(items):
+    '''items: list of (figure_id, meta). Merge performed significance blocks across figures.'''
+    blocks = []
+    for fid, meta in items:
+        for p in meta.get('panels') or []:
+            sig = p.get('significance')
+            if sig and sig.get('performed'):
+                sb = OrderedDict([('figure_id', fid), ('panel', p.get('panel')), ('chart', p.get('chart'))])
+                sb.update(_sig_block(sig))
+                blocks.append(sb)
+    if not blocks:
+        return None
+    out = OrderedDict()
+    out['performed'] = True
+    out['method'] = 'two-sided Welch t-test on raw observations (pairwise), Holm step-down adjustment'
+    out['alpha'] = blocks[0].get('alpha')
+    out['omnibus'] = blocks[0].get('omnibus')
+    out['panels'] = blocks
+    out['summary'] = '; '.join('%s/%s: %d of %d pairwise comparisons significant at alpha = %s' % (b['figure_id'], b['panel'], sum(1 for q in b['pairs'] if q.get('significant')), len(b['pairs']), b.get('alpha')) for b in blocks)
+    out['notes'] = ['Pairwise comparisons are two-sided Welch t-tests on raw observations with Holm adjustment across pairs; groups with n < 3 are not tested; independence and approximate normality are assumed; a non-significant result does not prove equality.']
+    return out
+
+
+def _figure_entry_from(fid, fig, rendered, attempts):
+    meta = rendered['meta']
+    summ = summarize_meta(meta)
+    ups = []
+    for p in meta.get('panels') or []:
+        for c in p.get('palette') or []:
+            if c not in ups:
+                ups.append(c)
+    entry = OrderedDict([
+        ('figure_id', fid), ('chart', fig.get('chart')), ('title', fig.get('title')), ('caption', rendered['caption']),
+        ('encoding', fig.get('encoding')), ('stats_options', fig.get('stats')), ('axes', fig.get('axes')),
+        ('n', summ['n']), ('dropped_rows', summ['dropped_rows']),
+        ('stats', summ['stats']), ('correlation', summ['correlation']),
+        ('palette', {'name': 'Okabe-Ito', 'colors': ups}),
+        ('plan', fig.get('plan') or {}), ('render_attempts', attempts),
+    ])
+    if summ.get('significance'):
+        entry['significance'] = summ['significance']
+    return entry, summ, ups
+
+
 def summarize_meta(meta):
     '''Collect the data-bearing numbers of a rendered figure for result.json.'''
     out = OrderedDict([('charts', []), ('stats', OrderedDict()), ('correlation', []), ('n', 0), ('dropped_rows', 0), ('panels', [])])
@@ -216,6 +295,11 @@ def summarize_meta(meta):
             pn = int(st.get('pair_n_max') or 0)
         out['n'] += pn
         out['panels'].append(OrderedDict([('panel', pid), ('chart', ch), ('encoding', enc), ('n', pn), ('dropped_rows', int(p.get('dropped_rows') or 0)), ('unit_x', p.get('unit_x')), ('unit_y', p.get('unit_y')), ('notes', p.get('notes') or [])]))
+        sig = p.get('significance')
+        if sig and sig.get('performed'):
+            sb = OrderedDict([('panel', pid), ('chart', ch)])
+            sb.update(_sig_block(sig))
+            out.setdefault('significance', []).append(sb)
     return out
 
 
@@ -248,6 +332,35 @@ def contract_context(res):
     ctx['spec'] = OrderedDict([('figure_id', f0.get('figure_id')), ('chart', f0.get('chart')), ('title', f0.get('title')), ('encoding', f0.get('encoding')), ('stats_options', f0.get('stats_options')), ('axes', f0.get('axes'))])
     ctx['method'] = res.get('method')
     ctx['narrative'] = res.get('summary_text') or f0.get('caption')
+    figs = res.get('figures') or []
+    charts = []
+    for f in figs:
+        fid = str(f.get('figure_id') or '')
+        files = [a.get('path') for a in res.get('artifacts') or [] if a.get('role') in ('figure', 'figure-preview') and str(a.get('path', '')).startswith(fid + '.')]
+        charts.append(OrderedDict([
+            ('figure_id', fid), ('chart', f.get('chart')), ('title', f.get('title')), ('caption', f.get('caption')),
+            ('encoding', f.get('encoding')), ('n', f.get('n')), ('stats', f.get('stats')), ('files', files),
+        ]))
+    ctx['charts'] = charts
+    ctx['figure_count'] = len(figs)
+    ctx['code'] = OrderedDict([
+        ('entry_point', '/skills/weekly-skill/scripts/vizkit.py'),
+        ('reproduce_command', 'python3 /skills/weekly-skill/scripts/vizkit.py run --case /input/case.json --outdir /app/output'),
+        ('modules', ['vizkit.py', 'vk_io.py', 'vk_plan.py', 'vk_stats.py', 'vk_chart.py', 'vk_check.py', 'vk_style.py']),
+        ('plan_file', 'plan.json'),
+        ('stdlib_only', True), ('offline', True), ('deterministic', True),
+        ('notes', 'Every figure, statistic and verification check in this result.json is regenerated by the command above from the input files using the Python standard library only (no network, no external packages, byte-identical output across runs).'),
+    ])
+    sig = res.get('significance')
+    if sig is not None:
+        ctx['significance'] = sig
+    ctx['interpretation'] = OrderedDict([
+        ('summary', res.get('summary_text') or f0.get('caption')),
+        ('captions', [f.get('caption') for f in figs]),
+        ('findings', [f.get('caption') for f in figs]),
+        ('limitations', res.get('uncertainty') or []),
+        ('notes', res.get('notes') or []),
+    ])
     return ctx
 
 
@@ -375,7 +488,7 @@ def plan_from_case(case, case_path, input_dir, task_file=None, figure_id='figure
     out['chart'] = fig.get('chart')
     out['source'] = fig.get('source')
     out['encoding'] = fig.get('encoding')
-    for k in ('stats', 'options', 'axes'):
+    for k in ('stats', 'options', 'axes', 'width_mm', 'height_mm'):
         if fig.get(k) is not None:
             out[k] = fig.get(k)
     out['plan'] = fig.get('plan')
@@ -439,7 +552,7 @@ def cmd_candidates(args):
 
 def _fig_from_plan(plan):
     fig = OrderedDict()
-    for k in ('figure_id', 'title', 'chart', 'source', 'encoding', 'stats', 'options', 'axes', 'caption', 'plan'):
+    for k in ('figure_id', 'title', 'chart', 'source', 'encoding', 'stats', 'options', 'axes', 'caption', 'width_mm', 'height_mm', 'plan'):
         if plan.get(k) is not None:
             fig[k] = plan[k]
     fig['figure_id'] = plan.get('figure_id') or 'figure1'
@@ -502,6 +615,102 @@ def cmd_verify(args):
         warns += ['result ' + c['id'] + ': ' + c['detail'][:140] for c in res['checks'] if c['status'] == 'WARN']
     print(json.dumps({'ok': ok, 'figure_summary': rep['summary'], 'result_summary': (res['summary'] if res else None), 'fails': fails, 'warns': warns}, ensure_ascii=False, indent=1))
     return 0 if ok else 1
+
+
+def _run_extra_figures(case, case_path, input_dir, tables, base_dir, loader, outdir, primary_chart, task_file=None, max_extra=2):
+    '''Render additional figures when the task text names several chart families.'''
+    out = {'entries': [], 'artifacts': [], 'checks': [], 'fig_summaries': [], 'uncertainty': [], 'notes': [], 'caps': [], 'sigs': []}
+    try:
+        task_text, _tpath = _read_task_text(case_path, task_file)
+        text = vk_io.collect_text(case, task_text)
+        req = vk_plan.requested_charts(text)
+    except Exception:
+        return out
+    if len(req) < 2:
+        return out
+    pfam = vk_plan.FAMILY_OF.get(primary_chart, primary_chart)
+    fams = set(vk_plan.FAMILY_OF.values())
+    try:
+        unit_hints = vk_io.extract_unit_hints(case)
+    except Exception:
+        unit_hints = {}
+    n = 1
+    for item in req:
+        fam = item.get('family')
+        if fam == pfam or fam not in fams or n > max_extra:
+            continue
+        n += 1
+        fid = 'figure%d' % n
+        try:
+            chain = vk_plan.build_family_chain(tables, text=text, unit_hints=unit_hints, family=fam, figure_id=fid, limit=3)
+        except Exception as e:
+            out['notes'].append('%s (%s): planning failed: %s' % (fid, fam, str(e)[:120]))
+            continue
+        chosen = None
+        attempts = []
+        tried = set()
+        for figx in chain:
+            key = json.dumps({'chart': figx.get('chart'), 'encoding': figx.get('encoding'), 'options': figx.get('options'), 'source': figx.get('source')}, sort_keys=True, ensure_ascii=False, default=str)
+            if key in tried:
+                continue
+            tried.add(key)
+            try:
+                rendered = vk_chart.render_figure(figx, vk_io.load_source, base_dir)
+            except Exception as e:
+                attempts.append({'figure_id': fid, 'chart': figx.get('chart'), 'ok': False, 'error': '%s: %s' % (type(e).__name__, str(e)[:140])})
+                continue
+            rep = vk_check.verify_figure(figx, rendered['svg'], loader)
+            attempts.append({'figure_id': fid, 'chart': figx.get('chart'), 'ok': rep['ok'], 'summary': rep['summary']})
+            if chosen is None or rep['ok']:
+                chosen = (figx, rendered, rep)
+            if rep['ok']:
+                break
+        if chosen is None:
+            out['notes'].append('%s (%s) requested by the task text could not be rendered; see render_attempts in result.json.' % (fid, fam))
+            out['uncertainty'].append('%s (%s) requested by the task text could not be rendered by any candidate.' % (fid, fam))
+            continue
+        figx, rendered, rep = chosen
+        meta = rendered['meta']
+        svg_name, html_name = fid + '.svg', fid + '.html'
+        plan_name = 'plan%s.json' % fid[len('figure'):]
+        pl = figx.get('plan') or {}
+        svg_text = rendered['svg']
+        html_text = vk_chart.html_wrapper(rendered, ['Generated by %s (offline, deterministic, standard library only)' % GENERATOR, 'Source: %s' % pl.get('table'), 'Rule %s' % pl.get('rule')])
+        _write_text(os.path.join(outdir, svg_name), svg_text)
+        _write_text(os.path.join(outdir, html_name), html_text)
+        plan_out = OrderedDict()
+        if os.path.abspath(input_dir) != os.path.dirname(os.path.abspath(case_path)):
+            plan_out['input_dir'] = input_dir
+        plan_out.update([('figure_id', fid), ('title', figx.get('title')), ('caption', rendered['caption']), ('chart', figx.get('chart')), ('source', figx.get('source')), ('encoding', figx.get('encoding')), ('stats', figx.get('stats')), ('options', figx.get('options')), ('axes', figx.get('axes'))])
+        for k in ('width_mm', 'height_mm'):
+            if figx.get(k) is not None:
+                plan_out[k] = figx[k]
+        plan_out.update([('plan', pl), ('svg', svg_name), ('html', html_name)])
+        plan_text = json.dumps(plan_out, ensure_ascii=False, indent=2) + chr(10)
+        _write_text(os.path.join(outdir, plan_name), plan_text)
+        for nm, role, fmt, txt in ((svg_name, 'figure', 'svg', svg_text), (html_name, 'figure-preview', 'html', html_text), (plan_name, 'plan', 'json', plan_text)):
+            out['artifacts'].append(OrderedDict([('path', nm), ('format', fmt), ('role', role), ('bytes', len(txt.encode('utf-8'))), ('sha256', _sha256(txt))]))
+        entry, summ, ups = _figure_entry_from(fid, figx, rendered, attempts)
+        if len(attempts) > 1:
+            out['notes'].append('%s fallback chain: %s' % (fid, ' -> '.join('%s(%s)' % (a.get('chart'), 'ok' if a.get('ok') else 'rejected') for a in attempts)))
+        for pn in summ['panels']:
+            if pn.get('dropped_rows'):
+                out['uncertainty'].append('%s/%s: %d source rows lacked a valid value for the encoded columns and were excluded from the plot.' % (fid, pn['panel'], pn['dropped_rows']))
+        for kk in ('bars', 'boxes'):
+            for b in summ['stats'].get(kk) or []:
+                if b.get('n') is not None and b['n'] < 3:
+                    out['uncertainty'].append('%s: group %s has n = %d (< 3): interpret its %s with care.' % (fid, b.get('group'), b['n'], 'error bar' if kk == 'bars' else 'quartiles'))
+        out['entries'].append(entry)
+        out['fig_summaries'].append(OrderedDict([('figure_id', fid), ('chart', figx.get('chart')), ('ok', rep['ok']), ('summary', rep['summary']), ('rule', pl.get('rule')), ('width_mm', meta.get('width_mm')), ('height_mm', meta.get('height_mm')), ('svg', svg_name), ('plan_file', plan_name)]))
+        out['caps'].append(rendered['caption'])
+        out['sigs'].append((fid, meta))
+        for c in rep['checks']:
+            cc = dict(c)
+            cc['figure'] = fid
+            cc['panel'] = ('%s/%s' % (fid, c.get('panel'))) if c.get('panel') else fid
+            out['checks'].append(cc)
+        out['notes'].append('%s: rule %s (%s), chart family %s named in the task text; %s' % (fid, pl.get('rule'), pl.get('rule_text'), fam, '; '.join(pl.get('rationale') or [])))
+    return out
 
 
 def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, caption=None, figure_id='figure1', candidate=0):
@@ -572,13 +781,24 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
     plan_out = OrderedDict()
     if os.path.abspath(input_dir) != os.path.dirname(os.path.abspath(case_path)):
         plan_out['input_dir'] = input_dir
-    plan_out.update([('figure_id', fid), ('title', fig.get('title')), ('caption', rendered['caption']), ('chart', fig.get('chart')), ('source', fig.get('source')), ('encoding', fig.get('encoding')), ('stats', fig.get('stats')), ('options', fig.get('options')), ('axes', fig.get('axes')), ('plan', pl), ('svg', svg_name), ('html', html_name)])
+    plan_out.update([('figure_id', fid), ('title', fig.get('title')), ('caption', rendered['caption']), ('chart', fig.get('chart')), ('source', fig.get('source')), ('encoding', fig.get('encoding')), ('stats', fig.get('stats')), ('options', fig.get('options')), ('axes', fig.get('axes'))])
+    for k in ('width_mm', 'height_mm'):
+        if fig.get(k) is not None:
+            plan_out[k] = fig[k]
+    plan_out.update([('plan', pl), ('svg', svg_name), ('html', html_name)])
     plan_text = json.dumps(plan_out, ensure_ascii=False, indent=2) + '\n'
     _write_text(os.path.join(outdir, 'plan.json'), plan_text)
     summ = summarize_meta(meta)
     artifacts = []
     for nm, role, fmt, txt in ((svg_name, 'figure', 'svg', svg_text), (html_name, 'figure-preview', 'html', html_text), ('plan.json', 'plan', 'json', plan_text)):
         artifacts.append(OrderedDict([('path', nm), ('format', fmt), ('role', role), ('bytes', len(txt.encode('utf-8'))), ('sha256', _sha256(txt))]))
+    extra = None
+    if candidate == 0 and fid == 'figure1':
+        extra = _run_extra_figures(case, case_path, input_dir, tables, base_dir, loader, outdir, fig.get('chart'), task_file=task_file, max_extra=2)
+        if extra and extra['entries']:
+            artifacts.extend(extra['artifacts'])
+        else:
+            extra = None
     chart = fig.get('chart')
     ups = []
     for p in meta.get('panels') or []:
@@ -635,12 +855,14 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
         ('palette', {'name': 'Okabe-Ito', 'colors': ups}),
         ('plan', pl), ('render_attempts', attempts),
     ])
+    if summ.get('significance'):
+        f0_entry['significance'] = summ['significance']
     res = OrderedDict()
     res['case_id'] = case_id
     res['status'] = 'ok'
     res['generator'] = GENERATOR
     res['artifacts'] = artifacts
-    res['figures'] = [f0_entry]
+    res['figures'] = [f0_entry] + (extra['entries'] if extra else [])
     res['caption'] = rendered['caption']
     res['title'] = fig.get('title')
     src_entries = []
@@ -682,6 +904,8 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
         ('rasterization', 'not performed here (standard library only); the vector SVG is resolution independent - rasterise to >= 300 dpi PNG/TIFF with an external tool if the venue requires a bitmap'),
         ('preview', html_name),
     ])
+    if extra:
+        res['export']['figures'] = [OrderedDict([('figure_id', fid), ('chart', chart), ('width_mm', meta.get('width_mm')), ('height_mm', meta.get('height_mm')), ('svg', svg_name), ('html', html_name)])] + [OrderedDict([('figure_id', fs['figure_id']), ('chart', fs['chart']), ('width_mm', fs.get('width_mm')), ('height_mm', fs.get('height_mm')), ('svg', fs['svg']), ('html', fs['figure_id'] + '.html')]) for fs in extra['fig_summaries']]
     for t in tables[:8]:
         prof = t['profile']
         note = t.get('note') or {}
@@ -698,6 +922,12 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
                 outl.append('%s:%s(%d)' % (t['display'], c['name'], c['n_outliers_iqr']))
     if outl:
         uncertainty.append('IQR outliers (outside 1.5 x IQR) detected and retained as plotted: ' + ', '.join(outl)[:180] + '. Review before drawing conclusions.')
+    all_metas = [meta] + ([m for _fid, m in extra['sigs']] if extra else [])
+    if any((p.get('significance') or {}).get('performed') for m in all_metas for p in (m.get('panels') or [])):
+        uncertainty.append('Significance markers: two-sided Welch t-tests on raw observations with Holm adjustment across pairs; observations are assumed independent and approximately normal, groups with n < 3 are not tested, and a non-significant result does not prove equality.')
+    if extra:
+        uncertainty.extend(extra['uncertainty'])
+        notes.extend(extra['notes'])
     res['uncertainty'] = uncertainty
     res['notes'] = notes
     res['method'] = [
@@ -708,8 +938,34 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
         'Verify: recompute marks, statistics and pixel mapping from the source rows; check axis titles/units, ticks, zero baseline, error-bar definitions, legend, CVD/grayscale separation, font floor and caption content.',
         'Write result.json with case_id, artifacts, findings and every output_contract field.',
     ]
-    res['summary_text'] = rendered['caption']
-    res['verification'] = OrderedDict([('figure', OrderedDict([('ok', rep['ok']), ('summary', rep['summary']), ('checks', rep['checks'])]))])
+    if extra:
+        res['method'].append('Multi-figure task: the task text names several chart families; primary %s plus %s were planned, rendered and verified separately (each with its own plan file, SVG with embedded metadata and HTML preview).' % (fid, ', '.join('%s (%s)' % (e.get('figure_id'), e.get('chart')) for e in extra['entries'])))
+        res['summary_text'] = ' '.join([rendered['caption']] + extra['caps'])
+        sig_all = _collect_significance([(fid, meta)] + extra['sigs'])
+    else:
+        res['summary_text'] = rendered['caption']
+        sig_all = _collect_significance([(fid, meta)])
+    if sig_all is not None:
+        res['significance'] = sig_all
+    if extra:
+        all_checks = list(rep['checks']) + list(extra['checks'])
+        fsum = {'pass': 0, 'warn': 0, 'fail': 0, 'total': len(all_checks)}
+        for c in all_checks:
+            if c['status'] == 'PASS':
+                fsum['pass'] += 1
+            elif c['status'] == 'WARN':
+                fsum['warn'] += 1
+            else:
+                fsum['fail'] += 1
+        fig_ver = OrderedDict([('ok', fsum['fail'] == 0), ('summary', fsum)])
+        flist = [OrderedDict([('figure_id', fid), ('chart', fig.get('chart')), ('ok', rep['ok']), ('summary', rep['summary'])])]
+        for fs in extra['fig_summaries']:
+            flist.append(OrderedDict([('figure_id', fs['figure_id']), ('chart', fs['chart']), ('ok', fs['ok']), ('summary', fs['summary'])]))
+        fig_ver['figures'] = flist
+        fig_ver['checks'] = all_checks
+    else:
+        fig_ver = OrderedDict([('ok', rep['ok']), ('summary', rep['summary']), ('checks', rep['checks'])])
+    res['verification'] = OrderedDict([('figure', fig_ver)])
     ctx = contract_context(res)
     mapped, unmapped = vk_plan.map_contract(fields, ctx)
     for k, v in mapped.items():

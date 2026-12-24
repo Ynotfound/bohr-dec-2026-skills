@@ -11,14 +11,14 @@ RULES = OrderedDict([
     ('R1', 'Identifier-like columns (row ids, unique integer keys) are excluded from every encoding.'),
     ('R2', 'One categorical column + one numeric column with a comparison / ranking / composition question -> bar chart of the mean (or median), with error bars when groups have replicates; a second categorical factor -> grouped bar.'),
     ('R3', 'Two numeric columns with a relationship question -> scatter plot with OLS line, Pearson r and n annotated.'),
-    ('R4', 'Three to twelve numeric columns with a correlation question -> correlation heatmap (Pearson r on complete pairs, diverging scale, values printed).'),
+    ('R4', 'Three to sixteen numeric columns with a correlation question -> correlation heatmap (Pearson r on complete pairs, diverging scale, values printed; more than nine columns use the 183 mm canvas so every cell value stays legible).'),
     ('R5', 'Date/datetime or monotonic numeric x + numeric y with a trend question -> line chart; never for unordered categories.'),
     ('R6', 'Category + numeric with repeated values and a distribution question -> box plot (median, IQR, 1.5 x IQR whiskers, outliers).'),
     ('R7', 'One numeric column with a distribution question -> histogram (Freedman-Diaconis or Sturges bins).'),
     ('R8', 'More than 8 colour groups -> facet panels or fewer groups instead of cycling colours.'),
     ('R9', 'Length encodings (bars, histograms) always include the zero baseline.'),
     ('R10', 'Log axes only for positive values spanning several orders of magnitude, and never on a bar value axis.'),
-    ('R11', 'Hard limits: heatmap <= 12 fields, colour groups <= 8, box series <= 4.'),
+    ('R11', 'Hard limits: heatmap <= 16 fields, colour groups <= 8, box series <= 4.'),
     ('R12', 'Every figure: caption with n and statistic, CVD-safe Okabe-Ito palette, >= 6 pt text, 89 mm (one panel) or 183 mm (two or more panels) width.'),
 ])
 
@@ -48,6 +48,65 @@ CHART_WORDS = [
     ('line', r'(?i)line chart|line plot|line graph|\u6298\u7ebf\u56fe|\u8d8b\u52bf\u56fe'),
     ('bar', r'(?i)bar chart|bar plot|bar graph|\u67f1\u72b6\u56fe|\u6761\u5f62\u56fe|\u67f1\u5f62\u56fe'),
 ]
+
+FAMILY_OF = {'bar': 'bar', 'grouped_bar': 'bar', 'line': 'line', 'scatter': 'scatter', 'box': 'box',
+             'histogram': 'histogram', 'heatmap_corr': 'heatmap_corr'}
+GROUPED_BAR_RE = r'(?i)grouped (?:bar|column)|clustered (?:bar|column)|grouped bar chart|\u5206\u7ec4\u67f1|\u5206\u7ec4\u6761'
+
+SIG_PATTERNS = [
+    r'(?i)significan', r'(?i)\bp[- ]?values?\b', r'(?i)\bp\s*[<>=]\s*0?\.\d', r'(?i)hypothesis test',
+    r'(?i)statistical test', r'(?i)\bt[- ]tests?\b', r'(?i)\bwelch\b', r'(?i)\banova\b', r'(?i)kruskal',
+    r'(?i)mann[- ]whitney', r'(?i)post[- ]hoc', r'(?i)\bholm\b', r'(?i)bonferroni', r'(?i)tukey', r'(?i)\bdunn\b',
+    r'\u663e\u8457\u6027', r'\u663e\u8457\u5dee\u5f02', r'\u5047\u8bbe\u68c0\u9a8c', r'\u7edf\u8ba1\u68c0\u9a8c',
+    r'\u5dee\u5f02\u68c0\u9a8c', r'\u661f\u53f7', r'\u663e\u8457\u6027\u6807\u8bb0', r'p\s*\u503c', r'\u591a\u91cd\u6bd4\u8f83',
+    r'\u4e24\u4e24\u6bd4\u8f83', r'\u4e8b\u540e\u68c0\u9a8c', r'\u5b57\u6bcd\u6807\u8bb0',
+]
+SIG_ALPHA_RE = re.compile(r'(?i)alpha\s*[=:]\s*(0?\.\d+)|\u663e\u8457\u6027\u6c34\u5e73\s*[=:\uff1a]?\s*(0?\.\d+)')
+
+
+def wants_significance(text):
+    '''True when the task text explicitly asks for significance testing / p-values / markers.'''
+    t = text or ''
+    return any(re.search(p, t) for p in SIG_PATTERNS)
+
+
+def sig_alpha(text, default=0.05):
+    m = SIG_ALPHA_RE.search(text or '')
+    if m:
+        try:
+            v = float(m.group(1) or m.group(2))
+            if 0.0001 <= v <= 0.2:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return default
+
+
+def requested_charts(text):
+    '''Ordered list of chart families named explicitly in the task text (first occurrence order).
+
+    Each entry is {'family': family, 'prefer': chart}; family collapses bar/grouped_bar to
+    'bar' and prefer suggests grouped_bar when the text asks for grouped bars.
+    '''
+    t = text or ''
+    hits = []
+    for chart, pat in CHART_WORDS:
+        m = re.search(pat, t)
+        if not m:
+            continue
+        fam = FAMILY_OF.get(chart, chart)
+        pref = chart
+        if chart == 'bar' and re.search(GROUPED_BAR_RE, t):
+            pref = 'grouped_bar'
+        hits.append((m.start(), fam, pref))
+    hits.sort(key=lambda h: (h[0], h[1]))
+    out, seen = [], set()
+    for pos, fam, pref in hits:
+        if fam in seen:
+            continue
+        seen.add(fam)
+        out.append({'family': fam, 'prefer': pref})
+    return out
 
 
 def detect_intents(text):
@@ -202,6 +261,11 @@ def candidates_for_table(tab, text='', unit_hints=None):
         key = chart + '|' + kk
         if key in batch:
             return
+        if chart in ('bar', 'grouped_bar', 'box') and wants_significance(text):
+            stats = dict(stats or {})
+            stats['significance'] = True
+            stats['alpha'] = sig_alpha(text)
+            why = (why + '; ' if why else '') + 'task text asks for significance testing: pairwise Welch t-tests with Holm adjustment annotated on the plot'
         spec = OrderedDict([('chart', chart), ('source', src), ('encoding', OrderedDict((k, v) for k, v in enc.items() if v))])
         if stats:
             spec['stats'] = stats
@@ -235,7 +299,12 @@ def candidates_for_table(tab, text='', unit_hints=None):
                 r = _pair_r(rows, num_o[i], num_o[j])
                 add('R3', 'scatter', {'x': num_o[i], 'y': num_o[j], 'color': cc}, None, {'regression': True}, None, 0.5, abs(r) if r is not None else None)
     if len(num) >= 3:
-        add('R4', 'heatmap_corr', {}, None, {'fields': num[:12]}, 'pairwise Pearson correlations of %d numeric columns' % min(len(num), 12), 0.9)
+        hf = num[:16]
+        add('R4', 'heatmap_corr', {}, None, {'fields': hf}, 'pairwise Pearson correlations of %d numeric columns' % len(hf), 0.9)
+        hk = 'heatmap_corr|fields=' + ','.join(hf)
+        if len(hf) > 9 and hk in batch:
+            batch[hk]['spec']['width_mm'] = 183.0
+            batch[hk]['spec']['height_mm'] = 150.0 if len(hf) <= 12 else 175.0
     xcols = _prioritize(dates + mono, text)[:2]
     for xc in xcols:
         isd = xc in dates
@@ -350,24 +419,31 @@ def list_candidates(tables, text='', unit_hints=None):
             c['table'] = display
             c['display'] = display
             allc.append(c)
-    return score_candidates(allc, t, intents), intents
+    scored = score_candidates(allc, t, intents)
+    sizes = {}
+    for tab in tables:
+        sizes[tab.get('display') or ''] = (tab.get('profile') or {}).get('n_rows', 0)
+    big = len(tables) > 1 and any(v >= 20 for v in sizes.values())
+    for c in scored:
+        adj = 0.0
+        rows_n = sizes.get(c.get('display'), 0)
+        if big and rows_n < 5:
+            adj -= 3.0
+            c['why'] = list(c.get('why') or []) + ['table %s has only %d rows: likely a lookup/metadata table (-3.0)' % (c.get('display'), rows_n)]
+        disp = c.get('display') or ''
+        stem = disp.split('#')[-1] if '#' in disp else disp
+        if '.' not in stem and _mentions(t, stem):
+            adj += 2.0
+            c['why'] = list(c.get('why') or []) + ['table %s is named in the task text (+2.0)' % disp]
+        if adj:
+            c['score'] = round(c['score'] + adj, 4)
+    scored.sort(key=lambda x: (-x['score'], x['rule'], x['chart'], repr(x['spec'].get('encoding'))))
+    return scored, intents
 
 
-def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None, caption=None, candidate_index=0):
-    """Pick the best (or the candidate_index-th ranked) chart candidate across all loaded tables.
-
-    Returns a figure spec (ready for vk_chart.render_figure) carrying
-    'plan' (intents, rule, rationale, alternatives, avoid) and
-    'plan_candidates' (chosen candidate first, then the next scored candidates for fallback).
-    """
-    t = text or ''
-    scored, intents = list_candidates(tables, t, unit_hints)
-    if not scored:
-        raise ValueError('no chart candidate could be built from the available tables')
-    ci = int(candidate_index or 0)
-    if ci < 0 or ci >= len(scored):
-        raise ValueError('candidate index %d out of range; %d candidates available (0..%d)' % (ci, len(scored), len(scored) - 1))
-    best = scored[ci]
+def _figure_from_choice(scored, best_idx, intents, figure_id='figure1', title=None, caption=None):
+    """Build a figure spec from the scored candidate at best_idx (score-ordered chain included)."""
+    best = scored[best_idx]
     ordered = [best] + [c for c in scored if c is not best]
     spec = OrderedDict()
     spec['figure_id'] = figure_id
@@ -394,6 +470,8 @@ def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None
     avoid.append('encoding identifier-like columns as values (excluded by R1)')
     if best['chart'] in ('bar', 'grouped_bar'):
         avoid.append('a truncated value axis (bars must start at zero, R9)')
+    if (best['spec'].get('stats') or {}).get('significance'):
+        avoid.append('bare asterisks or "NS" labels without stating the test, the alpha level and the multiplicity adjustment')
     spec['plan'] = OrderedDict([
         ('intents', intents or ['comparison']),
         ('chart', best['chart']),
@@ -405,19 +483,58 @@ def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None
         ('alternatives', alts),
         ('avoid', avoid),
         ('candidates_considered', len(scored)),
-        ('candidate_index', ci),
+        ('candidate_index', best_idx),
         ('caption_mode', 'manual' if caption else 'auto'),
     ])
-    spec['plan_candidates'] = [OrderedDict([
-        ('chart', c['chart']), ('rule', c['rule']), ('score', c['score']),
-        ('encoding', dict(c['spec'].get('encoding') or {})),
-        ('options', dict(c['spec'].get('options') or {})),
-        ('stats', dict(c['spec'].get('stats') or {})),
-        ('axes', dict(c['spec'].get('axes') or {})),
-        ('source', c['spec'].get('source')),
-        ('why', c['why']),
-    ]) for c in ordered[:6]]
+    cands_out = []
+    for c in ordered[:6]:
+        entry = OrderedDict([
+            ('chart', c['chart']), ('rule', c['rule']), ('score', c['score']),
+            ('encoding', dict(c['spec'].get('encoding') or {})),
+            ('options', dict(c['spec'].get('options') or {})),
+            ('stats', dict(c['spec'].get('stats') or {})),
+            ('axes', dict(c['spec'].get('axes') or {})),
+            ('source', c['spec'].get('source')),
+            ('why', c['why']),
+        ])
+        for k in ('width_mm', 'height_mm'):
+            if c['spec'].get(k) is not None:
+                entry[k] = c['spec'][k]
+        cands_out.append(entry)
+    spec['plan_candidates'] = cands_out
     return spec
+
+
+def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None, caption=None, candidate_index=0):
+    """Pick the best (or the candidate_index-th ranked) chart candidate across all loaded tables.
+
+    Returns a figure spec (ready for vk_chart.render_figure) carrying
+    'plan' (intents, rule, rationale, alternatives, avoid) and
+    'plan_candidates' (chosen candidate first, then the next scored candidates for fallback).
+    """
+    t = text or ''
+    scored, intents = list_candidates(tables, t, unit_hints)
+    if not scored:
+        raise ValueError('no chart candidate could be built from the available tables')
+    ci = int(candidate_index or 0)
+    if ci < 0 or ci >= len(scored):
+        raise ValueError('candidate index %d out of range; %d candidates available (0..%d)' % (ci, len(scored), len(scored) - 1))
+    return _figure_from_choice(scored, ci, intents, figure_id=figure_id, title=title, caption=caption)
+
+
+def build_family_chain(tables, text='', unit_hints=None, family='bar', figure_id='figure2', limit=3):
+    """Best figure specs of one chart family, highest score first (for figures named in the task text)."""
+    t = text or ''
+    scored, intents = list_candidates(tables, t, unit_hints)
+    idxs = []
+    for i, c in enumerate(scored):
+        ch = c['chart']
+        if ch == family or (family == 'bar' and ch in ('bar', 'grouped_bar')):
+            idxs.append(i)
+    out = []
+    for i in idxs[:max(1, int(limit))]:
+        out.append(_figure_from_choice(scored, i, intents, figure_id=figure_id))
+    return out
 
 
 def candidate_spec(plan, cand):
@@ -434,6 +551,9 @@ def candidate_spec(plan, cand):
         out['options'] = cand['options']
     if cand.get('axes'):
         out['axes'] = cand['axes']
+    for k in ('width_mm', 'height_mm'):
+        if cand.get(k) is not None:
+            out[k] = cand[k]
     if plan.get('caption'):
         out['caption'] = plan['caption']
     out['plan'] = plan.get('plan')
@@ -445,6 +565,7 @@ _FIELD_RULES = [
     ('case_id', lambda n: n in ('case_id', 'caseid', 'id')),
     ('status', lambda n: 'status' in n or n == 'state'),
     ('html', lambda n: 'html' in n),
+    ('charts', lambda n: n in ('charts', 'figures', 'plots', 'graphs', 'visualizations', 'figures_list', 'charts_list', 'chart_list', 'figure_list', 'figure_paths', 'all_figures', 'all_charts', 'figure_set')),
     ('chart', lambda n: ('chart_type' in n or n in ('chart', 'plot_type', 'figure_type', 'diagram_type', 'visualization_type')) and 'spec' not in n),
     ('caption', lambda n: any(w in n for w in ('caption', 'description', 'figure_text', 'legend_text'))),
     ('title', lambda n: 'title' in n),
@@ -452,12 +573,15 @@ _FIELD_RULES = [
     ('alternatives', lambda n: 'alternative' in n),
     ('avoid', lambda n: any(w in n for w in ('avoid', 'anti_pattern', 'pitfall', 'not_use'))),
     ('rule', lambda n: 'rule' in n),
+    ('significance', lambda n: n in ('tests', 'test', 'test_results', 'significance', 'significance_tests', 'significance_test', 'significance_letters', 'significance_markers', 'statistical_tests', 'stat_tests', 'hypothesis_tests', 'hypothesis_testing', 'hypothesis_test', 'inference', 'inferential_stats', 'p_values', 'pvalue', 'p_value_table', 'pairwise_tests', 'pairwise_comparisons', 'posthoc_tests', 'letters') or any(w in n for w in ('significan', 'hypothesis', 'p_value', 'pvalue', 'effect_size', 'confidence_interval', 'statistical_test'))),
+    ('interpretation', lambda n: any(w in n for w in ('interpret', 'conclusion', 'discussion', 'implication'))),
     ('correlation', lambda n: any(w in n for w in ('correlation', 'pearson', 'corr', 'r_value'))),
     ('n', lambda n: n == 'n' or any(w in n for w in ('sample_size', 'n_total', 'n_rows', 'n_obs', 'observations', 'count'))),
     ('cleaning', lambda n: any(w in n for w in ('clean', 'preprocess', 'duplicate', 'missing', 'outlier')) or n == 'data_quality'),
     ('stats', lambda n: any(w in n for w in ('stat', 'finding', 'insight', 'metric', 'descriptive', 'result', 'value'))),
     ('verification', lambda n: any(w in n for w in ('verify', 'verification', 'check', 'qa', 'quality'))),
     ('palette', lambda n: any(w in n for w in ('palette', 'color', 'colour'))),
+    ('code', lambda n: n in ('code', 'code_files', 'code_snippet', 'source_code', 'repro_code', 'reproduction_code', 'scripts', 'script', 'program', 'implementation', 'code_block', 'code_output') or n.startswith('code_') or n.endswith('_code')),
     ('artifacts', lambda n: any(w in n for w in ('svg', 'artifact', 'file', 'path', 'output', 'image', 'deliverable', 'figure'))),
     ('sources', lambda n: any(w in n for w in ('source', 'dataset', 'data_file', 'input'))),
     ('uncertainty', lambda n: any(w in n for w in ('uncertainty', 'limitation', 'caveat', 'risk'))),
@@ -467,6 +591,24 @@ _FIELD_RULES = [
     ('method', lambda n: any(w in n for w in ('method', 'workflow', 'pipeline', 'step', 'reproduc'))),
     ('narrative', lambda n: any(w in n for w in ('summary', 'abstract', 'overview', 'narrative', 'text', 'report'))),
 ]
+
+_SPEC_HINTS = [
+    ('significance', r'(?i)p[- ]?value|significan|hypothesis test|statistical test|effect size|confidence interval'),
+    ('code', r'(?i)\bcode\b|script|reproduc'),
+    ('charts', r'(?i)list of (?:all )?(?:charts|figures)|all (?:charts|figures)|every (?:chart|figure)'),
+    ('interpretation', r'(?i)interpret|conclusion'),
+]
+
+
+def match_field_from_spec(spec, ctx):
+    """Fallback mapping from the field description when the field name alone is ambiguous."""
+    t = str(spec or '')
+    if not t or not ctx:
+        return None
+    for key, pat in _SPEC_HINTS:
+        if re.search(pat, t) and ctx.get(key) not in (None, '', [], {}):
+            return key
+    return None
 
 
 def match_field(fname):
@@ -487,6 +629,8 @@ def map_contract(fields, ctx):
         else:
             name, spec = str(f), ''
         key = match_field(name)
+        if key is None:
+            key = match_field_from_spec(spec, ctx)
         val = ctx.get(key) if key else None
         if key is None or val is None or val == '' or val == [] or val == {}:
             unmapped.append(name)

@@ -525,34 +525,130 @@ def collect_text(case, extra_text=''):
     for p, s in _walk_strings(case):
         if len(s) < 4000 and not s.lower().endswith(DATA_EXTS):
             parts.append(s)
+    try:
+        cfields, _craw = extract_output_contract(case)
+    except Exception:
+        cfields = []
+    for f in cfields:
+        nm = str(f.get('name') if isinstance(f, dict) else f).lower()
+        if nm in ('tests', 'test', 'significance', 'inference', 'p_values') or any(w in nm for w in ('significan', 'hypothesis', 'p_value', 'effect_size', 'confidence_interval')):
+            parts.append('significance tests')
+            break
     return chr(10).join(parts)
 
 
-def extract_output_contract(case):
-    '''Return (fields, raw) where fields is an ordered list of {name, spec}.'''
-    raw = None
-    for p, k, v in _walk_pairs(case):
-        if str(k).lower().replace('-', '_') == 'output_contract':
-            raw = v
-            break
-    if raw is None:
-        return [], None
+CONTRACT_KEYS = ('output_contract', 'output_fields', 'required_output', 'required_outputs',
+                 'required_output_fields', 'required_fields', 'output_schema', 'result_contract',
+                 'result_schema', 'output_requirements')
+CONTRACT_CONTAINERS = ('fields', 'required', 'required_fields', 'properties', 'outputs', 'must_include',
+                       'items', 'contract', 'schema', 'columns', 'field_list')
+CONTRACT_STOPWORDS = {'fields', 'field', 'and', 'or', 'with', 'the', 'a', 'an', 'json', 'result',
+                      'output', 'include', 'includes', 'must', 'return', 'returns', 'list', 'of', 'to'}
+
+
+def _contract_spec(v):
+    if isinstance(v, str):
+        return v.strip()
+    if isinstance(v, dict):
+        for k in ('description', 'spec', 'desc', 'requirement', 'help', 'hint', 'detail', 'details'):
+            if isinstance(v.get(k), str) and v.get(k).strip():
+                extra = ''
+                if v.get('type'):
+                    extra += ' (type: %s)' % str(v.get('type'))[:30]
+                if v.get('required') is not None:
+                    extra += ' (required: %s)' % ('yes' if v.get('required') else 'no')
+                return v.get(k).strip() + extra
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        return '; '.join(str(x) for x in v if isinstance(x, (str, int, float)))
+    return json.dumps(v, ensure_ascii=False)
+
+
+def _contract_field_name(v, fallback):
+    for k in ('name', 'field', 'key', 'id', 'title'):
+        if isinstance(v.get(k), str) and v.get(k).strip():
+            return v.get(k).strip()
+    return fallback
+
+
+def _contract_key_ok(name):
+    n = str(name).strip()
+    if not n or len(n) > 60 or '/' in n or '\\' in n or n.startswith('_'):
+        return False
+    return not n.lower().endswith(('.svg', '.html', '.json', '.csv', '.png', '.pdf', '.md', '.txt', '.db'))
+
+
+def _contract_fields_from(raw, depth=0):
     fields = []
     if isinstance(raw, dict):
+        containers = [(k, v) for k, v in raw.items()
+                      if str(k).lower().replace('-', '_') in CONTRACT_CONTAINERS and isinstance(v, (dict, list))]
+        if containers and depth < 2:
+            for k, v in containers:
+                fields.extend(_contract_fields_from(v, depth + 1))
+            if fields:
+                meta_keys = ('type', 'title', 'description', '$schema', 'additionalproperties', 'definitions', '$defs')
+                for k, v in raw.items():
+                    if not (str(k).lower().replace('-', '_') in CONTRACT_CONTAINERS and isinstance(v, (dict, list))):
+                        if str(k).lower() not in meta_keys and _contract_key_ok(k):
+                            fields.append({'name': str(k).strip(), 'spec': _contract_spec(v)[:400]})
+                return fields
         for k, v in raw.items():
+            if not _contract_key_ok(k):
+                continue
             if isinstance(v, str):
-                spec = v
+                m = re.match(r'^([A-Za-z_][A-Za-z0-9_]{1,40})\s*:\s+(.+)$', v.strip())
+                if m and m.group(1) not in CONTRACT_STOPWORDS:
+                    fields.append({'name': m.group(1), 'spec': m.group(2).strip()[:400]})
+                else:
+                    fields.append({'name': str(k).strip(), 'spec': v.strip()[:400]})
             else:
-                spec = json.dumps(v, ensure_ascii=False)
-            fields.append({'name': str(k), 'spec': spec[:400]})
+                fields.append({'name': str(k).strip(), 'spec': _contract_spec(v)[:400]})
     elif isinstance(raw, list):
         for i, v in enumerate(raw):
             if isinstance(v, str):
-                fields.append({'name': v, 'spec': ''})
+                t = v.strip()
+                if not t:
+                    continue
+                m = re.match(r'^([A-Za-z_][A-Za-z0-9_ .-]{0,48}?)\s*:\s+(.+)$', t)
+                if m:
+                    fields.append({'name': m.group(1).strip(), 'spec': m.group(2).strip()[:400]})
+                elif re.match(r'^[A-Za-z_][A-Za-z0-9_ -]{0,39}$', t):
+                    fields.append({'name': t, 'spec': ''})
             elif isinstance(v, dict):
-                name = v.get('name') or v.get('field') or v.get('key') or ('field_%d' % i)
-                spec = v.get('description') or v.get('spec') or json.dumps(v, ensure_ascii=False)
-                fields.append({'name': str(name), 'spec': str(spec)[:400]})
+                name = _contract_field_name(v, 'field_%d' % i)
+                fields.append({'name': str(name)[:60], 'spec': _contract_spec(v)[:400]})
+    elif isinstance(raw, str):
+        seen = []
+        for tok in re.findall(r'[A-Za-z_][A-Za-z0-9_]{1,40}', raw):
+            if tok.lower() in CONTRACT_STOPWORDS or tok in seen:
+                continue
+            seen.append(tok)
+            fields.append({'name': tok, 'spec': ''})
+    return fields
+
+
+def extract_output_contract(case):
+    '''Return (fields, raw) where fields is an ordered list of {name, spec}.
+
+    Accepts the canonical output_contract key plus common aliases (output_fields,
+    required_fields, output_schema, result_contract, ...) and nested containers such as
+    {"output_contract": {"required_fields": [...]}} or {"output_schema": {"properties": {...}}}.
+    Entries may be plain names, "name: description" strings or dicts with name/field/key plus
+    description/spec (type/required are appended to the spec).
+    '''
+    raw = None
+    pairs = list(_walk_pairs(case))
+    for key in CONTRACT_KEYS:
+        for p, k, v in pairs:
+            if str(k).lower().replace('-', '_').replace(' ', '_') == key and isinstance(v, (dict, list, str)):
+                raw = v
+                break
+        if raw is not None:
+            break
+    if raw is None:
+        return [], None
+    fields = _contract_fields_from(raw)
     return fields, raw
 
 

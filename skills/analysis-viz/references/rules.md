@@ -9,14 +9,14 @@
 | R1 | 标识类列：全整数且唯一且行数 > 8 且非负；或唯一值 > 12 且占比 ≥ 90% 的非混合数值列 | 不参与任何编码，只在 `notes` 中列出 | — |
 | R2 | 一个分类列（2–12 个水平）+ 一个数值列，问题为比较、排序、构成 | 柱状图：x=分类、y=数值；第二分类因子 → 分组柱（颜色 + 纹理） | 默认均值（题面出现 median/中位数改中位数）；默认 SD 误差线（题面出现 SEM/标准误 → SEM；出现 95%/confidence/置信 → 95% t 置信区间） |
 | R3 | 两个数值列，问题为关系/相关 | 散点图 + OLS 拟合线，Pearson r 与 n 标注；分类列 ≤ 8 水平时兼作颜色 | OLS：slope、intercept、r、n；逐系列计算 |
-| R4 | 3–12 个数值列，问题为相关/矩阵 | 相关热图：成对完整观测 Pearson r，发散色标（-1 蓝 / 0 白 / +1 红），格内印数值；颜色条标签 | 每对 (n_min, n_max) 与实际 r |
+| R4 | 3–16 个数值列（取前 16 个），问题为相关/矩阵 | 相关热图：成对完整观测 Pearson r，发散色标（-1 蓝 / 0 白 / +1 红），格内印数值；颜色条标签；字段 > 9 时画布加宽到 183 mm（10–12 字段高 150 mm，13–16 字段高 175 mm） | 每对 (n_min, n_max) 与实际 r |
 | R5 | 日期/时间列，或在分组内严格单调递增的整数列（5 ≤ 唯一值 ≤ 60）+ 数值列，问题为趋势 | 折线图：x=有序轴、y=数值；分类列 ≤ 8 水平时作系列（颜色 + 点形 + 线型） | 每系列点数、x 范围；按 x 排序连线，不外推 |
 | R6 | 分类 + 数值且问分布（箱线图/分布/离散） | 箱线图：中位数、Q1/Q3、1.5×IQR 须、离群点；每组 n | 五数与离群点数 |
 | R7 | 单数值列且问分布 | 直方图：Freedman–Diaconis 或 Sturges 分箱，组距与规则写进图注 | 分箱数、组距、n |
 | R8 | 颜色组 > 8 | 不循环配色：合并小类或分面；分类列 > 12 水平不进入分类候选 | — |
 | R9 | 柱状/分组柱/直方图等长度编码 | 值轴必须包含 0；确需截断时写 `options.zero_justification`（V14 降为 WARN） | — |
 | R10 | 对数轴仅用于正值且跨多个数量级；柱状值轴不使用对数 | 折线/散点可用 `options.x_scale: "log"` 或 `options.y_scale: "log"` 启用对数轴（非正值会报错）；柱状/分组柱/直方图值轴使用对数会缺少零基线并触发 V14 | — |
-| R11 | 硬上限：热图 ≤ 12 字段；颜色系列 ≤ 8；箱线系列 ≤ 4 | 超限时截断或回退到其他候选 | — |
+| R11 | 硬上限：热图 ≤ 16 字段；颜色系列 ≤ 8；箱线系列 ≤ 4 | 超限时截断或回退到其他候选（热图 > 16 字段由 `chart_heatmap_corr` 报错，可用 `options.fields` 取子集） | — |
 | R12 | 所有图 | 图注含 n 与统计量；Okabe-Ito 配色；字号 ≥ 6 pt；单面板 89 mm、多面板 183 mm | — |
 
 补充：小基数、可重复的非负整数列（2–12 个水平、观测数 ≥ 2×水平数、非 id-like、不在分组内单调递增；如 wine 的 `class` 1/2/3）在候选生成时按分组因子处理：可作 R2/R6 的 x、R2 分组柱的 color、R3/R5 的 color，但不作 R3/R5/R7 的数值轴；R4 热图仍包含这些列。演示数据中的 `cycle`（每组内严格递增）属于 R5 的有序数值轴，不当作分组因子。
@@ -27,7 +27,9 @@
 
 - 意图 `trend`（趋势/时间序列/走势/over time/monthly…）、`correlation`（相关/关系/影响因素/correlat/relationship…）、`distribution`（分布/直方图/箱线/distribution/histogram…）、`composition`（占比/构成/份额/share/proportion…）、`ranking`（排名/最高/最低/rank/top…）、`comparison`（比较/对比/差异/组间/compar/versus…）。中英文模式均可命中；按首次出现位置排序，最多取前 3 个加权（1.0 / 0.45 / 0.2）。无意图命中时按 `comparison` 处理。
 - 基础分：bar 0.6、grouped_bar 0.8、scatter 0.5、heatmap 0.9、line 0.9、box 0.6、histogram 0.4，另有统一基数 1.0。
-- 加分：意图加成（如 trend→line +3、correlation→scatter +2.5 / heatmap +2.4、distribution→histogram +3 / box +2.4、comparison→bar +2.6、ranking→bar +2.8、composition→bar +2.2）；题目点名图型族 +6（中英文“折线图/柱状图/箱形图/散点图/直方图/热图/line chart/bar chart/…”）；题目提到编码列名每个 +1.5；热图在出现 matrix/pairwise/多变量 时 +1.5；散点加 2×|Pearson r|，|r| < 0.15 再 −1.0。
+- 加分：意图加成（如 trend→line +3、correlation→scatter +2.5 / heatmap +2.4、distribution→histogram +3 / box +2.4、comparison→bar +2.6、ranking→bar +2.8、composition→bar +2.2）；题目点名图型族 +6（中英文“折线图/柱状图/箱形图/散点图/直方图/热图/line chart/bar chart/…”）；题目提到编码列名每个 +1.5；热图在出现 matrix/pairwise/多变量 时 +1.5；散点加 2×|Pearson r|，|r| < 0.15 再 −1.0。多表时，行数 < 5 的小表（另一表 ≥ 20 行）−3.0（`why` 注明疑似查找/元数据表），题面点名的表名（非 SQLite `文件#表`） +2.0。
+- 显著性开关：`wants_significance(text)` 在题面出现 `significan`、`p-value`/`p 值`/`p < 0.05`、`hypothesis test`/`statistical test`/`t-test`/`welch`/`anova`/`kruskal`/`mann-whitney`/`post-hoc`/`holm`/`bonferroni`/`tukey`/`dunn`、`显著性`/`显著差异`/`假设检验`/`统计检验`/`差异检验`/`星号`/`显著性标记`/`多重比较`/`两两比较`/`事后检验`/`字母标记`，或 `output_contract` 字段名含 tests/significance/p_values/inference/hypothesis/effect_size/confidence_interval 等时为真；此时柱状/分组柱/箱线候选自动带 `stats.significance: true`，`sig_alpha` 解析 `alpha = 0.01` / `显著性水平 0.01`（0.0001–0.2，默认 0.05）写入 `stats.alpha`。
+- 多图族识别：`requested_charts(text)` 按首次出现顺序返回 `[{"family", "prefer"}]`（`bar`/`grouped_bar` 归并为 `bar`；`grouped bar`/`分组柱` 等措辞使 `prefer` 为 `grouped_bar`）；`run` 对主图族之外的族各生成一张追加图（至多 2 张）。
 - 候选生成：题目文本点名的列优先排入 R2/R3/R5/R6/R7 的候选（`_prioritize`；英文列名匹配不区分大小写并容许复数后缀 `s`/`es`，如 `sites` 命中 `site`；列名含 `_` 时也尝试按词元匹配）；R3/R5 跳过 `y == x` 的自相关组合；散点颜色取优先级最高的分组因子（≤ 8 水平）。
 - 排序键 `(-score, rule, chart, repr(encoding))`，完全确定；`list_candidates` 返回全部候选并降序排序，`candidates` 子命令列出 `[index] chart rule score table encoding`；`plan_candidates` 把选中的候选（`candidate_index`/`--candidate N`，默认 0）排第一，其后是其余得分最高的候选（共 6 个），`run` 最多尝试前 4 个候选作为回退。`--candidate` 越界时返回可读错误（`plan` 退出码 2）。
 
@@ -46,6 +48,7 @@
 - 色觉与灰度：在 CIE Lab 下计算正常、绿色盲（deutan）、红色盲（protan）、蓝色盲（tritan）模拟的最小色差 ΔE76 与最小亮度差 ΔL*；要求 protan 与 deutan 的最小 ΔE ≥ 12；ΔL* < 10 时必须有纹理/线型/点形等非颜色通道；tritan < 10 记 WARN。发散色标锚点 `#2166AC` → `#F7F7F7` → `#B2182B`。
 - 坐标轴：线性轴用 1/2/5×10^k 的 nice step；对数轴只在正值跨度大时启用（按数量级给刻度，十年内给次刻度）；柱状/直方图/箱线值轴包含 0，散点/折线按数据范围加边距。刻度标签按步长自动取小数位；每根轴有标目与单位（来自列名括号、`split_unit` 或 `case.json` 的 `columns` 单位提示）。
 - 图注：自动图注包含图型、编码、统计量与误差线定义、n、剔除行数与来源说明；也可用 `--caption` 或 plan 的 `caption` 覆盖。图注同时写入 SVG `<desc>`、`<metadata>` 与可见文本。
+- 显著性标注（`stats.significance` 或 `options.significance`，柱状/分组柱/箱线）：两两双侧 Welch t 检验（原始观测，假定独立且近似正态），Holm 校正；星号 `***` p_adj < alpha/100、`**` < alpha/5、`*` < alpha，否则 `ns`；k = 2 时 omnibus 为 Welch t，k ≥ 3 时给 one-way ANOVA（F、df1、df2、p、eta2）并附 Kruskal-Wallis（H、df、p）；紧凑字母由最大团算法生成（≤ 8 组）；每组/系列 n < 3 不检验并列入 `untested`；分组柱标签为 `x|series`。字母标在柱顶/须顶上方（负值在下方），简单柱状图另对显著对画嵌套括号并标星号（分组柱与对数轴只标字母）；标注写入 `data-role="sig-letter"`/`sig-bracket`/`sig-stars` 与面板元数据 `significance`；图注追加检验方法、校正、总览、显著对数与字母/星号/阈值定义。
 - 导出规格：`<svg>` 以 mm 定宽（89 或 183，按面板数），带 `viewBox`、`role="img"`、`<title>`、`<desc>`、内嵌 `<metadata id="vizkit-meta">` 与 `generator: vizkit 1.0`；自包含，不含 `<script>`、`<image>`、`<foreignObject>` 或外部链接。字体栈含通用 `sans-serif` 与 CJK 字族（Noto Sans CJK / Source Han / WenQuanYi / YaHei / PingFang），最小 6 pt；刻度标签字号自动下限保护。`figure1.html` 内联同一 SVG（无 `<?xml` 声明）并列出面板表与来源说明，便于浏览与打印为 PDF。`result.json` 的 `export` 节记录 figure_id、矢量格式、宽高 mm、画布 px、基准字号、6 pt 下限、配色与栅格化说明；`sources[].sha256`/`bytes` 与 `cleaning` 节提供原始快照与清洗证据。
 
 ## 5. 图件校验项（verify_figure / verify_all）
@@ -60,7 +63,7 @@
 | V05 | 图注存在于 `<desc>`、metadata 与可见文本，且可见文本不过短 | FAIL / WARN |
 | V06 | metadata 面板数与图规格一致 | FAIL |
 | V09 | 从源文件重新加载数据、图型已知 | FAIL |
-| V10 | 由源行重算每根柱的 n、均值/中位数、误差（与图元 `data-*` 比对）；散点重算 r/斜率/截距（V10f） | FAIL |
+| V10 | 由源行重算每根柱的 n、均值/中位数、误差（与图元 `data-*` 比对）；组内 n < 2 时重算无误差线，若图元却带误差值则报错；散点重算 r/斜率/截距（V10f） | FAIL |
 | V11 | 每个图元的像素坐标与 metadata 中的尺度映射一致（容差 0.6 px） | FAIL |
 | V12 | 误差线端点几何与数值一致 | FAIL |
 | V13 | 轴标目与单位存在并与 spec 一致；刻度单调、数量与声明一致（V13t） | FAIL |
@@ -72,6 +75,7 @@
 | V19 | 各柱 n 之和等于 `n_values`；剔除行 > 20% 时 WARN（V19w） | FAIL / WARN |
 | V20 | 几何数值均为有限数 | FAIL |
 | V21 | 热图颜色条（唯一、范围与声明一致、至少 3 个刻度标签）与每格印出的数值标签数量（热图 r 与成对 n 的复算在 V10，格位在 V11，格数在 V19） | FAIL |
+| V22 | 显著性：spec 或元数据请求显著性时面板必须带 `significance` 块；由源行重算 `compare_groups` 并核对每组 n/均值、逐对 p_raw/p_adj/t/df/diff/cohen_d/ci95/stars/significant、omnibus、字母与 `untested`；核对图上 `sig-letter` 与 `sig-bracket` 和元数据一致（多余/篡改的字母或非显著对括号均报错）；图注需含检验名（Welch/ANOVA/Kruskal）、校正名（Holm）与星号/字母阈值说明（缺定义仅 WARN） | FAIL / WARN |
 
 ## 6. 结果契约校验项（verify_result）
 
@@ -83,8 +87,9 @@
 | R04 | `sources`、`uncertainty`、`notes` 为非空列表/结构（逐项缺失给 WARN） | WARN |
 | R05 | `output_contract` 每个字段都出现在结果中：缺失 → FAIL；值为 unmapped 占位 → WARN；无契约字段 → WARN | FAIL / WARN |
 
-## 7. 复数与多面板
+## 7. 多图与多面板
 
 - 单图默认 89 mm；`vk_chart.render_figure({"figure_id": ..., "title": ..., "panels": [spec_a, spec_b]})` 生成 183 mm 多面板图（面板编号 p1、p2…），每个面板可来自不同源表；`verify_figure` 逐面板执行 V09–V21 与公共项。
 - 箱线图每组叠画原始散点；分组柱同时给出颜色与纹理（如 3 个水平），超过 8 个系列违反 R8/R11。
-- 追加图件：`candidates` 查看候选，`plan --candidate N --figure-id figure2` + `render` 生成 `figure2.*` 并单独 `verify`；补登进 `result.json` 的 `artifacts`/`figure_files` 并在 `notes` 说明用途。
+- 自动多图：题面点名 ≥ 2 个图型族时，`run` 在主图通过后对每个其余族用 `build_family_chain`（族内最佳候选 + 最多 3 个回退）生成 `figure2.svg`/`figure2.html`/`plan2.json`（至多再一张 `figure3`），跳过同族与全部候选失败的族，并把 `figures`、`artifacts`、`export.figures`、`verification.figure`（含 `figures` 汇总与 `figureN/p1` 前缀的检查项）、`notes`、`uncertainty` 合并进主 `result.json`。
+- 手工追加图件：`candidates` 查看候选，`plan --candidate N --figure-id figure2` + `render` 生成 `figure2.*` 并单独 `verify`；补登进 `result.json` 的 `artifacts`/`figure_files` 并在 `notes` 说明用途。

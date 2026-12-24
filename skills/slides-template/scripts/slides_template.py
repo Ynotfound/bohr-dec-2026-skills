@@ -55,18 +55,57 @@ def _rel(base, path):
         return Path(path).name
 
 
+_CONTRACT_META = {'required_fields', 'fields', 'required', 'required_outputs', 'output_fields', 'result_fields',
+                  'keys', 'must_include', 'description', 'notes', 'note', 'format', 'path', 'file', 'filename',
+                  'type', 'schema', 'result_file', 'version', 'schema_version', 'contract_version', 'title',
+                  'task', 'deliverables', 'outputs', 'instructions', 'example', 'min_fields'}
+
+
+def _contract_fields(val):
+    out = []
+    if isinstance(val, str):
+        for part in re.split(r'[,\s]+', val.strip()):
+            if part:
+                out.append(part)
+    elif isinstance(val, dict):
+        for k in val:
+            if isinstance(k, str) and k.strip():
+                out.append(k.strip())
+    elif isinstance(val, (list, tuple)):
+        for x in val:
+            if isinstance(x, dict):
+                nm = x.get('name') or x.get('field') or x.get('key') or x.get('id') or x.get('path')
+                if nm:
+                    out.append(str(nm))
+            elif isinstance(x, (str, int)):
+                for part in re.split(r'[,\s]+', str(x).strip()):
+                    if part:
+                        out.append(part)
+    seen, uniq = set(), []
+    for x in out:
+        if x not in seen:
+            seen.add(x)
+            uniq.append(x)
+    return uniq
+
+
 def _norm_contract(oc):
     if isinstance(oc, dict):
         out = dict(oc)
-        fields = oc.get('required_fields')
+        fields = None
+        for k in ('required_fields', 'fields', 'required', 'required_outputs', 'output_fields', 'result_fields', 'keys', 'must_include'):
+            if oc.get(k) not in (None, '', [], {}):
+                fields = oc.get(k)
+                break
         if fields is None:
-            fields = oc.get('fields') if oc.get('fields') is not None else oc.get('required')
-        if isinstance(fields, str):
-            fields = [fields]
-        out['required_fields'] = [str(x) for x in (fields or []) if isinstance(x, (str, int))]
+            inferred = [k for k in oc
+                        if isinstance(k, str) and k not in _CONTRACT_META and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', k)]
+            if inferred:
+                fields = inferred
+        out['required_fields'] = _contract_fields(fields)
         return out
-    if isinstance(oc, list):
-        return {'required_fields': [str(x) for x in oc if isinstance(x, (str, int))]}
+    if isinstance(oc, (list, str)):
+        return {'required_fields': _contract_fields(oc)}
     return {}
 
 
@@ -76,11 +115,14 @@ def _short_val(v):
     return str(v)[:160]
 
 
-_TASK_AT_MOST = [r'(?:at most|no more than|up to|max(?:imum)?)\s*(\d{1,2})\s*(?:[- ]?(?:content\s+|total\s+)?slides?|pages?|\u9875)',
-                 r'(?:\u4e0d\u8d85\u8fc7|\u6700\u591a)\s*(\d{1,2})\s*(?:\u5f20|\u9875)']
-_TASK_FIXED = [r'(?:exactly|precisely|fixed(?:\s+at)?|required)\s*(\d{1,2})\s*(?:[- ]?(?:content\s+|total\s+)?slides?|pages?)',
+_TASK_AT_MOST = [r'(?:at most|no more than|up to|max(?:imum)?(?:\s+of)?|within|not\s+exceed(?:ing)?)\s*(\d{1,2})\s*(?:[- ]?(?:(?:content|body|main|total)\s+)?(?:slides?|pages?)|\u9875)',
+                 r'(\d{1,2})\s*(?:[- ]?(?:content\s+)?slides?|pages?)\s*(?:max(?:imum)?|or\s+fewer|or\s+less|at\s+most)',
+                 r'(?:\u4e0d\u8d85\u8fc7|\u6700\u591a|\u81f3\u591a)\s*(\d{1,2})\s*(?:\u5f20|\u9875)']
+_TASK_FIXED = [r'(?:exactly|precisely|fixed(?:\s+at)?|required)\s*(\d{1,2})\s*(?:[- ]?(?:(?:content|total)\s+)?slides?|pages?)',
+               r'(?:deck|presentation|talk)\s+(?:of|with|should\s+have|must\s+have)\s+(\d{1,2})\s+(?:content\s+|total\s+)?slides?',
+               r'(\d{1,2})[- ]slides?(?:\s+(?:deck|presentation|talk))?',
                r'(?:\u6070\u597d|\u56fa\u5b9a|\u5171)\s*(\d{1,2})\s*(?:\u9875|\u5f20)',
-               r'(?:slide[_ ]?count|total slides|number of slides|\u5e7b\u706f\u7247\u6570\u91cf|\u9875\u6570)\s*[:\uff1a=]?\s*(\d{1,2})',
+               r'(?:slide[_ ]?count|total\s+slides|number\s+of\s+slides|max[_ ]?slides|\u5e7b\u706f\u7247\u6570\u91cf|\u9875\u6570)\s*[:\uff1a=]?\s*(\d{1,2})',
                r'(?m)^\s*(\d{1,2})\s*(?:slides?|pages?)\b',
                r'(\d{1,2})\s*(?:[- ]?slides?|[- ]?page\b|\u9875\u5e7b\u706f\u7247)']
 
@@ -103,14 +145,14 @@ def _task_constraints(text):
             if v and 2 <= int(v) <= 80:
                 c['slide_count'] = int(v)
                 break
-    v = grab(r'(\d{1,3})\s*(?:minutes?|mins?\b|\u5206\u949f)')
+    v = grab(r'(\d{1,3})[\s-]*(?:minutes?|mins?\b|\u5206\u949f)')
     if v and 1 <= int(v) <= 240:
         c['minutes'] = int(v)
-    v = grab(r'audience\s*[:\uff1a]\s*([^\n]{2,80})')
+    v = grab(r'audience\s*[:\uff1a]\s*([^\n]{2,80})') or grab(r'audience\s+(?:is|will\s+be)\s+([^\n]{2,80})')
     if v:
         c['audience'] = v.strip(' .;')
     v = grab(r'footer(?:_text)?\s*[:\uff1a]\s*([^\n]{2,80})')
-    if v:
+    if v and v.strip().lower() not in ('none', 'off', 'no', 'n/a'):
         c['footer_text'] = v.strip()
     v = grab(r'language\s*[:\uff1a]\s*([A-Za-z\u4e00-\u9fff-]{2,12})')
     if v:
@@ -161,9 +203,10 @@ def _discover_file(base, kind, taken):
                 continue
         return None
     if kind == 'template':
-        f = pick(lambda q: q.suffix.lower() == '.pptx' and re.search(r'templ|tpl|master|theme|layout', nm(q)))
+        tpl_ext = ('.pptx', '.potx')
+        f = pick(lambda q: q.suffix.lower() in tpl_ext and re.search(r'templ|tpl|master|theme|layout', nm(q)))
         if f is None:
-            cands = [q for q in files if q.suffix.lower() == '.pptx' and key(q) not in ex]
+            cands = [q for q in files if q.suffix.lower() in tpl_ext and key(q) not in ex]
             if len(cands) == 1 and not re.search(r'deck|slide|start|old|draft|source', nm(cands[0])):
                 f = cands[0]
         return f
@@ -178,7 +221,7 @@ def _discover_file(base, kind, taken):
     if kind == 'paper':
         rank = {'.pdf': 0, '.docx': 1, '.md': 2, '.txt': 3}
         cands = [q for q in files if q.suffix.lower() in rank and key(q) not in ex
-                 and not re.search(r'^(task|readme|license|skill|submission|case)\b', nm(q))]
+                 and not re.search(r'^(task|readme|license|skill|submission|case|brief|rubric|instruction|guide|prompt|constraint|evaluation|checklist|environment|grader|manifest|requirements|changelog|notice)\b', nm(q))]
         named = [q for q in cands if re.search(r'paper|manuscript|article|material|source|report|study|abstract|research', nm(q))]
         pool = named or cands
         if pool:
@@ -198,7 +241,7 @@ def load_case(case_path):
     raw_cons = case.get('constraints')
     cons = dict(raw_cons) if isinstance(raw_cons, dict) else {}
     pools = [case]
-    for k in ('source', 'inputs', 'input'):
+    for k in ('source', 'inputs', 'input', 'task', 'settings', 'config', 'options'):
         v = case.get(k)
         if isinstance(v, dict):
             pools.append(v)
@@ -222,7 +265,9 @@ def load_case(case_path):
     tc = _task_constraints(_task_text(base))
     for k, v in tc.items():
         cons.setdefault(k, v)
-    tpl_spec = pick(('template_pptx', 'template', 'layout_template', 'template_path', 'template_file', 'tpl', 'master_pptx'))
+    tpl_spec = pick(('template_pptx', 'template', 'layout_template', 'template_path', 'template_file', 'tpl', 'master_pptx',
+                     'template_deck', 'slide_template', 'input_template', 'template_slide', 'template_pptx_path',
+                     'master_template', 'template_source'))
     tpl_path, tpl_inline = None, None
     if isinstance(tpl_spec, dict):
         if tpl_spec.get('path') or tpl_spec.get('file'):
@@ -239,7 +284,9 @@ def load_case(case_path):
             auto['template'] = f.name
     deck_inline, deck_path, declared_deck = None, None, None
     dv = pick(('source_deck', 'starting_deck', 'deck_pptx', 'source_pptx', 'deck', 'source_file',
-               'deck_file', 'old_deck', 'draft_deck', 'starting_deck_pptx', 'input_deck'))
+               'deck_file', 'old_deck', 'draft_deck', 'starting_deck_pptx', 'input_deck',
+               'starting_deck_path', 'source_deck_path', 'existing_deck', 'starting_slides',
+               'deck_source', 'draft_slides', 'input_slides'))
     if isinstance(dv, list):
         deck_inline = {'slides': dv}
     elif isinstance(dv, dict):
@@ -251,20 +298,26 @@ def load_case(case_path):
     elif isinstance(dv, str) and dv:
         declared_deck = dv
         deck_path = _find_file(base, dv)
-    if deck_inline is None and deck_path is None and declared_deck is None and isinstance(case.get('slides'), list):
-        deck_inline = {'slides': case['slides']}
-    if deck_inline is None and deck_path is None and declared_deck is None and not isinstance(case.get('slides'), list):
+    if deck_inline is None and deck_path is None and declared_deck is None:
+        cs = case.get('slides')
+        if isinstance(cs, list):
+            deck_inline = {'slides': cs}
+        elif isinstance(cs, dict) and isinstance(cs.get('slides'), list):
+            deck_inline = cs
+    if deck_inline is None and deck_path is None and declared_deck is None:
         if isinstance(case.get('source'), str) and case['source'].lower().endswith(('.pptx', '.json')):
             declared_deck = case['source']
             deck_path = _find_file(base, declared_deck)
-    if deck_inline is None and deck_path is None and declared_deck is None and not isinstance(case.get('slides'), list):
+    if deck_inline is None and deck_path is None and declared_deck is None:
         f = _discover_file(base, 'deck', [tpl_path])
         if f is not None:
             deck_path = f
             auto['deck'] = f.name
     paper_path, declared_paper = None, None
     pv = pick(('paper', 'material', 'paper_path', 'source_md', 'manuscript', 'paper_pdf', 'source_paper',
-               'paper_file', 'article', 'source_material'))
+               'paper_file', 'article', 'source_material', 'research_paper', 'source_document', 'document',
+               'paper_document', 'paper_source', 'input_paper', 'manuscript_file', 'material_file',
+               'source_pdf', 'pdf_paper', 'input_material', 'reference_paper'))
     if isinstance(pv, str) and pv:
         declared_paper = pv
         paper_path = _find_file(base, pv)
@@ -292,8 +345,14 @@ def load_case(case_path):
         missing.append({'field': 'deck', 'value': _short_val(declared_deck)})
     if declared_paper is not None and paper_path is None and paper_text is None:
         missing.append({'field': 'paper', 'value': _short_val(declared_paper)})
+    oc_raw = case.get('output_contract')
+    if oc_raw in (None, '', [], {}):
+        for k in ('required_fields', 'output_fields', 'result_fields', 'output_contract_fields', 'result_contract', 'contract'):
+            if case.get(k) not in (None, '', [], {}):
+                oc_raw = case.get(k)
+                break
     return {'case_id': case.get('case_id') or case.get('id') or 'unknown-case', 'case': case, 'base': base,
-            'constraints': cons, 'output_contract': _norm_contract(case.get('output_contract')),
+            'constraints': cons, 'output_contract': _norm_contract(oc_raw),
             'template_path': tpl_path, 'template_inline': tpl_inline, 'deck_path': deck_path,
             'deck_inline': deck_inline, 'paper_path': paper_path, 'paper_text': paper_text,
             'missing_inputs': missing, 'auto_discovered': auto, 'task_constraints': tc}
@@ -606,16 +665,21 @@ def auto_evidence(slide, paper, slide_index):
     if ev:
         return ev
     if paper is not None:
-        words = set(w.lower() for w in re.findall(r'[A-Za-z][A-Za-z-]{2,}', ' '.join([slide.get('title') or ''] + (slide.get('bullets') or []))))
+        def toks(x):
+            wt = set(w.lower() for w in re.findall(r'[A-Za-z][A-Za-z-]{2,}', x))
+            wt |= set(re.findall(r'[\u4e00-\u9fff]', x))
+            wt |= set(re.findall(r'\d{2,}', x))
+            return wt
+        words = toks(' '.join([slide.get('title') or ''] + (slide.get('bullets') or [])))
         best, best_score = None, 0
         for s in paper['sections']:
-            sw = set(w.lower() for w in re.findall(r'[A-Za-z][A-Za-z-]{2,}', s['title'] + ' ' + s['text'][:400]))
+            sw = toks(s['title'] + ' ' + s['text'][:400])
             score = len(words & sw) + (2 if s['title'] and s['title'].lower() in (slide.get('title') or '').lower() else 0)
             if score > best_score:
                 best, best_score = s, score
         if best is not None and best_score > 0:
             q = _first_sentence(best['text'])
-            return [{'locator': 'paper.md#' + best['id'], 'quote': q if q in paper['flat'] else None}]
+            return [{'locator': '%s#%s' % (paper.get('name') or 'paper.md', best['id']), 'quote': q if q in paper['flat'] else None}]
     return [{'locator': 'source_deck#slide-%d' % slide_index, 'quote': None}]
 
 
@@ -820,6 +884,7 @@ def _fuzzy_field(field, result, aliases):
     f = str(field).lower()
     table = [('cover', 'source_coverage'), ('evidence', 'evidence_map'), ('citation', 'evidence_map'),
              ('outline', 'outline'), ('plan', 'outline'), ('slide', 'slides'),
+             ('main', 'outline'), ('summary', 'outline'), ('quote', 'evidence_map'), ('source_locator', 'evidence_map'),
              ('template', 'template_report'), ('layout', 'layout_report'), ('figure', 'figure_report'),
              ('render', 'render_record'), ('preview', 'preview'), ('pdf', 'preview'),
              ('deck', 'deck_pptx'), ('pptx', 'deck_pptx'), ('presentation', 'deck_pptx'),
@@ -1116,6 +1181,11 @@ def execute(case_path, outdir, renderer='auto'):
                'constraints': plan['constraints'], 'footer': plan['footer'],
                'changes': plan['changes'], 'limitations': limitations,
                'template': result.get('template'), 'source': plan['source'],
+               'main_result': outline, 'primary_result': outline, 'result_summary': outline,
+               'evidence': evidence_map, 'citations': evidence_map, 'sources': evidence_map,
+               'uncertainties': unc, 'naive': naive_cmp, 'preview_pdf': 'preview.pdf',
+               'render_record_file': 'render_record.json', 'evidence_map_file': 'evidence_map.json',
+               'source_coverage_file': 'source_coverage.json',
                'verification': None, 'error': None}
     for f in (info['output_contract'].get('required_fields') or []):
         if f not in result:

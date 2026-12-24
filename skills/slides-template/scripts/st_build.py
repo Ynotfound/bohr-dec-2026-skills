@@ -1,5 +1,5 @@
 """Deterministic OOXML writer, template package builder and HTML fallback preview (stdlib only)."""
-import zipfile, posixpath, struct, zlib, base64, html
+import zipfile, posixpath, struct, zlib, base64, html, re
 from pathlib import Path
 import st_core as C
 
@@ -14,7 +14,9 @@ GRP = ('<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpS
 
 
 def esc(s):
-    return html.escape(str(s), quote=True)
+    t = str(s)
+    t = ''.join(ch for ch in t if ch in '\t\n\r' or (0x20 <= ord(ch) <= 0xD7FF) or (0xE000 <= ord(ch) <= 0xFFFD) or ord(ch) >= 0x10000)
+    return html.escape(t, quote=True)
 
 
 def xfrm(box):
@@ -184,7 +186,18 @@ def template_package(template, template_path=None):
         for n in list(parts):
             if n.startswith('ppt/slideLayouts/') and not n.endswith('.rels') and n not in keep_layouts:
                 del parts[n]
-        return {'parts': parts, 'masters': layout_map, 'theme_part': sorted(n for n in parts if n.startswith('ppt/theme/theme'))[0] if any(n.startswith('ppt/theme/theme') for n in parts) else 'ppt/theme/theme1.xml'}
+        ct_defaults = dict(template.get('ct_defaults') or {})
+        if not ct_defaults:
+            try:
+                raw_ct = z.read('[Content_Types].xml').decode('utf8', 'ignore')
+                for m in re.finditer(r'<Default[^>]*Extension="([^"]+)"[^>]*ContentType="([^"]+)"', raw_ct):
+                    ct_defaults[m.group(1).lower()] = m.group(2)
+                for m in re.finditer(r'<Default[^>]*ContentType="([^"]+)"[^>]*Extension="([^"]+)"', raw_ct):
+                    ct_defaults[m.group(2).lower()] = m.group(1)
+            except Exception:
+                pass
+        return {'parts': parts, 'masters': layout_map, 'ct_defaults': ct_defaults,
+                'theme_part': sorted(n for n in parts if n.startswith('ppt/theme/theme'))[0] if any(n.startswith('ppt/theme/theme') for n in parts) else 'ppt/theme/theme1.xml'}
     # synthetic from spec
     theme = template['theme']
     parts['ppt/theme/theme1.xml'] = theme_xml(theme)
@@ -203,7 +216,7 @@ def template_package(template, template_path=None):
     parts['ppt/presProps.xml'] = HEAD + '<p:presentationPr xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"/>' % (A_NS, R_NS, P_NS)
     parts['ppt/viewProps.xml'] = HEAD + '<p:viewPr xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:normalViewPr><p:restoredLeft sz="15620"/><p:restoredTop sz="94660"/></p:normalViewPr><p:slideViewPr><p:cSldViewPr><p:cViewPr varScale="1"><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:cSldViewPr></p:slideViewPr><p:notesTextViewPr><p:cViewPr><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:notesTextViewPr></p:viewPr>' % (A_NS, R_NS, P_NS)
     parts['ppt/tableStyles.xml'] = HEAD + '<a:tblStyleLst xmlns:a="%s" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>' % A_NS
-    return {'parts': parts, 'masters': [(mpart, layout_parts)], 'theme_part': 'ppt/theme/theme1.xml'}
+    return {'parts': parts, 'masters': [(mpart, layout_parts)], 'theme_part': 'ppt/theme/theme1.xml', 'ct_defaults': {}}
 
 
 def slide_xml(template, slide, slide_no, naive=False, palette=None):
@@ -246,14 +259,14 @@ def slide_xml(template, slide, slide_no, naive=False, palette=None):
         if naive or not sub.get('inherited', bool((slide.get('layout') or {}).get('ph_subtitle'))):
             sps.append(sp_box(nid(), 'Subtitle', sub['box'], paras, anchor='t'))
         else:
-            sps.append(sp_ph(nid(), 'Subtitle', 'subTitle', sub.get('ph_idx') or '0', paras, anchor='t'))
+            sps.append(sp_ph(nid(), 'Subtitle', sub.get('ph_type') or 'subTitle', sub.get('ph_idx') or '0', paras, anchor='t'))
     b = slide.get('body')
     if b:
         use_ph = (b.get('mode') in ('ph', 'two-col-ph')) and not naive
         for part in b.get('parts', []):
             paras = [{'text': it['text'], 'pt': part['pt'], 'color': '000000' if naive else tx, 'font': body_font, 'ea': body_ea, 'bullet': True} for it in part['items']]
             if use_ph and part.get('ph_idx') is not None:
-                sps.append(sp_ph(nid(), 'Body', 'body', part['ph_idx'], paras, anchor='t'))
+                sps.append(sp_ph(nid(), 'Body', part.get('ph_type') or 'body', part['ph_idx'], paras, anchor='t'))
             else:
                 sps.append(sp_box(nid(), 'Body', part['box'], paras, anchor='t'))
     cl = slide.get('claim')
@@ -320,10 +333,17 @@ def notes_slide_xml(text):
             % (A_NS, R_NS, P_NS, GRP, ''.join(paras)))
 
 
-def content_types(parts):
+def content_types(parts, extra_defaults=None):
     P = 'application/vnd.openxmlformats-officedocument.presentationml.'
     mime = {'rels': 'application/vnd.openxmlformats-package.relationships+xml', 'xml': 'application/xml',
-            'png': 'image/png', 'jpeg': 'image/jpeg', 'jpg': 'image/jpeg', 'gif': 'image/gif', 'svg': 'image/svg+xml', 'bmp': 'image/bmp'}
+            'png': 'image/png', 'jpeg': 'image/jpeg', 'jpg': 'image/jpeg', 'gif': 'image/gif', 'svg': 'image/svg+xml', 'bmp': 'image/bmp',
+            'emf': 'image/x-emf', 'wmf': 'image/x-wmf', 'tif': 'image/tiff', 'tiff': 'image/tiff',
+            'wdp': 'image/vnd.ms-photo', 'ico': 'image/x-icon', 'webp': 'image/webp',
+            'bin': 'application/octet-stream', 'mp4': 'video/mp4'}
+    for k, v in (extra_defaults or {}).items():
+        kk = str(k or '').lower().lstrip('.')
+        if kk and kk not in mime and v:
+            mime[kk] = v
     exts = sorted({n.rsplit('.', 1)[-1].lower() for n in parts if '.' in n})
     defaults = ''.join('<Default Extension="%s" ContentType="%s"/>' % (e, mime[e]) for e in exts if e in mime)
     overrides = []
@@ -415,7 +435,7 @@ def build_template_pptx(template, out_path):
     parts['docProps/core.xml'] = core_props(template.get('name', 'template'))
     parts['docProps/app.xml'] = app_props(0)
     parts['_rels/.rels'] = root_rels()
-    parts['[Content_Types].xml'] = content_types(parts)
+    parts['[Content_Types].xml'] = content_types(parts, pkg.get('ct_defaults'))
     return write_parts_package(parts, out_path)
 
 
@@ -469,7 +489,7 @@ def build_pptx(template, plan, out_path, media, template_path=None, naive=False)
     parts['docProps/core.xml'] = core_props(plan.get('title', 'deck'))
     parts['docProps/app.xml'] = app_props(len(slides))
     parts['_rels/.rels'] = root_rels()
-    parts['[Content_Types].xml'] = content_types(parts)
+    parts['[Content_Types].xml'] = content_types(parts, pkg.get('ct_defaults'))
     write_parts_package(parts, out_path)
     raw = Path(out_path).read_bytes()
     return {'path': Path(out_path).name, 'bytes': len(raw), 'sha256': C.sha_bytes(raw), 'slides': len(slides),

@@ -1,5 +1,5 @@
 """Core IO, template/deck parsing and shared helpers for slides-template (Python stdlib only)."""
-import io, json, re, struct, zipfile, hashlib, posixpath, zlib
+import base64, io, json, re, struct, zipfile, hashlib, posixpath, zlib
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -145,11 +145,16 @@ def read_theme(z):
     if cs is not None:
         for ch in cs:
             name = ch.tag.split('}')[-1]
-            val = None
+            picked = None
             for c in ch:
-                val = c.get('val') or c.get('lastClr')
-            if val:
-                theme['colors'][name] = val.upper()
+                for val in (c.get('lastClr'), c.get('val')):
+                    if val and re.fullmatch(r'[0-9A-Fa-f]{6}', val.strip()):
+                        picked = val.strip().upper()
+                        break
+                if picked:
+                    break
+            if picked:
+                theme['colors'][name] = picked
     for k in ('bg1', 'tx1'):
         theme['colors'].setdefault(k, theme['colors'].get('lt1' if k == 'bg1' else 'dk1', 'FFFFFF'))
     theme['colors']['bg1'] = theme['colors'].get('lt1', theme['colors'].get('bg1', 'FFFFFF'))
@@ -212,24 +217,49 @@ def parse_pptx_template(path):
                 phs = _ph_shapes(lroot.find('.//p:cSld/p:spTree', NS), lpart, z)
                 for p in phs:
                     if p['geo'] is None:
-                        g = mgeo.get((p['type'], p['idx']))
-                        if g is None and p['type'] == 'ctrTitle':
-                            g = mgeo.get(('title', '0')) or mgeo.get(('ctrTitle', '0'))
-                        if g is None and p['type'] == 'subTitle':
-                            g = mgeo.get(('body', '1'))
+                        pt, pi = p['type'], p['idx']
+                        g = mgeo.get((pt, pi))
+                        tries = []
+                        if pt in ('obj', 'body'):
+                            tries = [('body', pi), ('obj', pi), ('body', '1'), ('obj', '1')]
+                        elif pt == 'title':
+                            tries = [('title', '0'), ('ctrTitle', '0')]
+                        elif pt == 'ctrTitle':
+                            tries = [('title', '0'), ('ctrTitle', '0')]
+                        elif pt == 'subTitle':
+                            tries = [('subTitle', '0'), ('body', '1'), ('body', '0')]
+                        elif pt in ('ftr', 'dt', 'sldNum', 'hdr'):
+                            tries = [(pt, '0')]
+                        for key in tries:
+                            if g is None:
+                                g = mgeo.get(key)
                         p['geo'] = g
                         p['geo_from_master'] = bool(g)
                 layouts.append({'part': lpart, 'name': lname, 'type': lroot.get('type', 'custom'),
                                 'placeholders': phs, 'sha256': sha_bytes(z.read(lpart))})
             masters.append({'part': mpart, 'sha256': sha_bytes(z.read(mpart)), 'layouts': layouts})
         theme = read_theme(z)
+        ct_defaults = {}
+        if '[Content_Types].xml' in names:
+            try:
+                ctr = ET.fromstring(z.read('[Content_Types].xml'))
+                for el in ctr:
+                    tag = el.tag.split('}')[-1]
+                    if tag == 'Default' and el.get('Extension') and el.get('ContentType'):
+                        ct_defaults[el.get('Extension').lower()] = el.get('ContentType')
+            except Exception:
+                ct_defaults = {}
     layouts_all = [dict(l, master_part=m['part']) for m in masters for l in m['layouts']]
     return {'kind': 'pptx', 'name': path.name, 'source': str(path.name), 'sha256': sha_bytes(raw),
-            'size': size, 'theme': theme, 'masters': masters, 'layouts': layouts_all}
+            'size': size, 'theme': theme, 'masters': masters, 'layouts': layouts_all,
+            'ct_defaults': ct_defaults}
 
 
 def _para_text(p):
     return ''.join(t.text or '' for t in p.findall('.//a:t', NS))
+
+
+_DECK_CAP_RE = re.compile(r'^(?:Fig(?:ure)?\.?|图)\s*(\d{1,2})\s*[.:：\-–—]\s+(.{4,})$')
 
 
 def parse_pptx_deck(path):
@@ -293,6 +323,10 @@ def parse_pptx_deck(path):
                     continue
                 ptype = ph.get('type', 'obj') if ph is not None else 'text'
                 nm_low = nm.strip().lower()
+                if ptype in ('ftr', 'sldNum', 'dt', 'hdr'):
+                    continue
+                if ph is None and re.search(r'footer|slide\s*number|page\s*number|date\s*placeholder', nm_low):
+                    continue
                 if ptype in ('title', 'ctrTitle') and not title:
                     title = ' '.join(ps)
                 elif ptype == 'subTitle' and not subtitle:
@@ -327,9 +361,20 @@ def parse_pptx_deck(path):
                 data = z.read(mpart)
                 media[mpart] = data
                 w, h = image_dims(data)
+                if (0 < w < 24) or (0 < h < 24):
+                    continue
                 figures.append({'media_part': mpart, 'bytes': len(data), 'px_w': w, 'px_h': h, 'sha256': sha_bytes(data)})
-            if captions and len(captions) >= len(figures):
+            cap_paras = []
+            for ptxt in paras:
+                mc = _DECK_CAP_RE.match(ptxt)
+                if mc:
+                    cap_paras.append((int(mc.group(1)), mc.group(2).strip()))
+            if figures and cap_paras:
+                paras = [ptxt for ptxt in paras if not _DECK_CAP_RE.match(ptxt)]
+            if captions and figures:
                 for i, fg in enumerate(figures):
+                    if i >= len(captions):
+                        break
                     cap = captions[i]
                     m = re.match(r'^(Fig\.?\s*\d+)\s*\u00b7\s*(.*)$', cap)
                     if m:
@@ -343,6 +388,15 @@ def parse_pptx_deck(path):
                         fg['source'] = m2.group(2).strip()
                     else:
                         fg['caption'] = rest
+            if figures and cap_paras:
+                for i, fg in enumerate(figures):
+                    if fg.get('caption'):
+                        continue
+                    item = cap_paras[i] if i < len(cap_paras) else None
+                    if item is None:
+                        continue
+                    fg['label'] = 'Fig. %d' % item[0]
+                    fg['caption'] = item[1]
             for t, tgt in srels.values():
                 if t == 'notesSlide':
                     npart = _resolve(spart, tgt)
@@ -394,6 +448,8 @@ LIGATURES = {'\ufb00': 'ff', '\ufb01': 'fi', '\ufb02': 'fl', '\ufb03': 'ffi', '\
 
 def clean_extracted_text(text):
     t = str(text or '')
+    t = ''.join(ch for ch in t if ch in '\n\t\r' or (0x20 <= ord(ch) <= 0xD7FF) or (0xE000 <= ord(ch) <= 0xFFFD) or ord(ch) >= 0x10000)
+    t = t.replace('\ufeff', '')
     for k, v in LIGATURES.items():
         t = t.replace(k, v)
     t = t.replace('\x0c', '\n')
@@ -569,7 +625,7 @@ def attach_ladder(template, spec=None):
 
 def load_template(path, spec=None):
     path = Path(path)
-    if path.suffix.lower() == '.pptx':
+    if path.suffix.lower() in ('.pptx', '.potx'):
         return attach_ladder(parse_pptx_template(path), spec)
     if path.suffix.lower() == '.json':
         return normalize_template(load_json(path), path.name)
@@ -641,6 +697,105 @@ def layout_ph(layout, types):
 from st_fit import normalize_hex  # re-exported for writer modules
 
 
+def _pdf_filter_names(head):
+    ms = list(re.finditer(rb'/Filter\s*(\[[^\]]*\]|/[A-Za-z0-9]+)', head or b''))
+    if not ms:
+        return []
+    try:
+        body = ms[-1].group(1)
+        return [x.decode('latin-1') for x in re.findall(rb'/([A-Za-z0-9]+)', body)]
+    except Exception:
+        return []
+
+
+def _pdf_lzw_decode(data):
+    out = bytearray()
+    table = [bytes([i]) for i in range(256)] + [None, None]
+    buf = nbits = 0
+    code_len = 9
+    prev = None
+    for byte in data:
+        buf = (buf << 8) | byte
+        nbits += 8
+        while nbits >= code_len:
+            nbits -= code_len
+            code = (buf >> nbits) & ((1 << code_len) - 1)
+            buf &= (1 << nbits) - 1 if nbits else 0
+            if code == 256:
+                table = table[:258]
+                code_len = 9
+                prev = None
+                continue
+            if code == 257:
+                return bytes(out)
+            if prev is None:
+                if code >= len(table) or table[code] is None:
+                    return None
+                entry = table[code]
+            elif code < len(table) and table[code] is not None:
+                entry = table[code]
+                table.append(prev + entry[:1])
+            elif code == len(table):
+                entry = prev + prev[:1]
+                table.append(entry)
+            else:
+                return None
+            out.extend(entry)
+            prev = entry
+            if len(table) + 1 >= (1 << code_len) and code_len < 12:
+                code_len += 1
+    return bytes(out)
+
+
+def _pdf_decode_stream(raw, filters):
+    data = bytes(raw)
+    for f in filters or []:
+        try:
+            if f in ('ASCII85Decode', 'A85'):
+                s = re.sub(rb'\s+', b'', data)
+                if s.startswith(b'<~'):
+                    s = s[2:]
+                if s.endswith(b'~>'):
+                    s = s[:-2]
+                data = base64.a85decode(s)
+            elif f in ('ASCIIHexDecode', 'AHx'):
+                h = re.sub(rb'[^0-9A-Fa-f]', b'', data.split(b'>')[0])
+                if len(h) % 2:
+                    h += b'0'
+                data = bytes.fromhex(h.decode('ascii'))
+            elif f in ('FlateDecode', 'Fl'):
+                try:
+                    data = zlib.decompress(data)
+                except Exception:
+                    data = zlib.decompressobj().decompress(data)
+            elif f in ('RunLengthDecode', 'RL'):
+                dec, i = bytearray(), 0
+                while i < len(data):
+                    n = data[i]
+                    i += 1
+                    if n == 128:
+                        break
+                    if n < 128:
+                        dec.extend(data[i:i + n + 1])
+                        i += n + 1
+                    elif i < len(data):
+                        dec.extend(bytes([data[i]]) * (257 - n))
+                        i += 1
+                data = bytes(dec)
+            elif f in ('LZWDecode', 'LZW'):
+                dec = _pdf_lzw_decode(data)
+                if dec is None:
+                    return None
+                data = dec
+            elif f in ('DCTDecode', 'DCT', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode'):
+                break
+            else:
+                break
+        except Exception:
+            return None
+    return data
+
+
 def _pdf_streams(data):
     out = []
     for m in re.finditer(rb'stream\r?\n', data):
@@ -648,17 +803,17 @@ def _pdf_streams(data):
         end = data.find(b'endstream', start)
         if end < 0:
             continue
-        raw = data[start:end].rstrip(b'\r\n')
+        raw = data[start:end]
+        if raw.endswith(b'\r\n'):
+            raw = raw[:-2]
+        elif raw.endswith(b'\n') or raw.endswith(b'\r'):
+            raw = raw[:-1]
         if not raw or len(raw) > 8 * 1024 * 1024:
             continue
-        head = data[max(0, m.start() - 900):m.start()]
-        try:
-            txt = zlib.decompress(raw) if b'FlateDecode' in head else raw
-        except Exception:
-            try:
-                txt = zlib.decompressobj().decompress(raw)
-            except Exception:
-                continue
+        head = data[max(0, m.start() - 1500):m.start()]
+        txt = _pdf_decode_stream(raw, _pdf_filter_names(head))
+        if txt is None:
+            continue
         out.append(txt)
     return out
 
@@ -782,6 +937,9 @@ def _pdf_tokens(txt):
         j = i
         while j < n and txt[j] not in stops:
             j += 1
+        if j == i:
+            i += 1
+            continue
         tok = txt[i:j]
         if re.fullmatch(rb'[+-]?(?:\d+\.?\d*|\.\d+)', tok):
             yield ('num', float(tok))
@@ -798,17 +956,24 @@ def _pdf_extract_text(stream_txt, cmap):
         if b[:2] == b'\xfe\xff':
             return b[2:].decode('utf-16-be', 'ignore')
         if cmap:
-            if max(cmap) > 255 and len(b) % 2 == 0:
-                s = ''.join(cmap.get((b[k] << 8) | b[k + 1], '') for k in range(0, len(b), 2))
+            if max(cmap) > 255:
+                if len(b) % 2 == 0:
+                    s = ''.join(cmap.get((b[k] << 8) | b[k + 1], '') for k in range(0, len(b), 2))
+                    if len(s) >= max(1, len(b) // 4):
+                        return s
+                s = ''.join(cmap.get(x, chr(x) if 32 <= x < 127 else '') for x in b)
                 if s:
                     return s
-            elif max(cmap) <= 255:
+            else:
                 s = ''.join(cmap.get(x, chr(x) if 32 <= x < 127 else '') for x in b)
                 if s:
                     return s
         if len(b) >= 2 and b.count(0) > len(b) // 3:
             return b.decode('utf-16-be', 'ignore')
-        return b.decode('latin-1')
+        try:
+            return b.decode('cp1252')
+        except Exception:
+            return b.decode('latin-1')
 
     for kind, val in _pdf_tokens(stream_txt):
         if kind == 'op':
@@ -930,43 +1095,46 @@ def _pdf_images(data, max_images=12, min_w=120, min_h=80):
         W, H = int(wm.group(1)), int(hm.group(1))
         if W < min_w or H < min_h:
             continue
-        filt = re.search(rb'/Filter\s*(\[[^\]]*\]|/\w+)', head)
-        f = (filt.group(1) if filt else b'').decode('latin-1')
+        filters = _pdf_filter_names(head)
+        f = ' '.join(filters)
         start = stream_at + 6
         if data[start:start + 2] == b'\r\n':
             start += 2
         elif data[start:start + 1] in (b'\n', b'\r'):
             start += 1
+        exact = False
         ln = re.search(rb'/Length\s+(\d+)(?!\s*\d+\s+R)', head)
         if ln:
             end = start + int(ln.group(1))
-            if end > len(data) or b'endstream' not in data[end:end + 32]:
+            if end <= len(data) and b'endstream' in data[end:end + 32]:
+                exact = True
+            else:
                 e = data.find(b'endstream', start)
                 end = e if e > 0 else len(data)
         else:
             e = data.find(b'endstream', start)
             end = e if e > 0 else len(data)
-        raw = data[start:end].rstrip(b'\r\n')
+        raw = data[start:end]
+        if not exact:
+            if raw.endswith(b'\r\n'):
+                raw = raw[:-2]
+            elif raw.endswith(b'\n') or raw.endswith(b'\r'):
+                raw = raw[:-1]
         if not raw:
             continue
         img, ext = None, None
-        if 'DCTDecode' in f:
-            if raw[:2] == b'\xff\xd8':
-                img, ext = raw, 'jpeg'
-        elif 'FlateDecode' in f:
+        dec = _pdf_decode_stream(raw, filters)
+        if dec is None:
+            dec = raw
+        if (('DCTDecode' in f) and dec[:2] == b'\xff\xd8') or ((not filters) and dec[:2] == b'\xff\xd8'):
+            img, ext = dec, 'jpeg'
+        elif 'FlateDecode' in f or 'LZWDecode' in f or 'RunLengthDecode' in f:
             cs = re.search(rb'/ColorSpace\s*(/\w+|\[[^\]]*\])', head)
             cs = cs.group(1) if cs else b''
             ch = 3 if (b'RGB' in cs) else (1 if b'DeviceGray' in cs else 0)
             bpc = re.search(rb'/BitsPerComponent\s+(\d+)', head)
             bits = int(bpc.group(1)) if bpc else 8
             if ch and bits == 8:
-                try:
-                    dec = zlib.decompress(raw)
-                except Exception:
-                    try:
-                        dec = zlib.decompressobj().decompress(raw)
-                    except Exception:
-                        dec = b''
                 if b'/DecodeParms' in head:
                     if len(dec) >= H * (W * ch + 1):
                         dec = _png_unfilter(dec, W, H, ch)
@@ -984,7 +1152,7 @@ def _pdf_images(data, max_images=12, min_w=120, min_h=80):
     return out
 
 
-_FIG_CAP_RE = re.compile(r'(?i)^\s*(?:figure|fig\.?)\s*(\d{1,2})\s*[.:–—-]\s+(.{4,240})$')
+_FIG_CAP_RE = re.compile(r'(?i)^\s*(?:figure|fig\.?|图)\s*(\d{1,2})\s*[.:：–—-]\s+(.{4,240})$')
 
 
 def _pdf_figures(text, images):
@@ -1016,6 +1184,14 @@ def _pdf_figures(text, images):
     return figs
 
 
+def _pdf_looks_like_content(s):
+    if not s or len(s) > 4 * 1024 * 1024:
+        return False
+    sample = s[:4096]
+    good = sum(1 for b in sample if 9 <= b <= 13 or b >= 32)
+    return good >= len(sample) * 0.85
+
+
 def extract_pdf_text(data):
     if not data[:5].startswith(b'%PDF'):
         return {'format': 'pdf', 'method': 'none', 'text': '', 'chars': 0, 'streams': 0}
@@ -1028,7 +1204,7 @@ def extract_pdf_text(data):
     for s in streams:
         if b'beginbfchar' in s or b'beginbfrange' in s:
             continue
-        if b'BT' in s and (b'Tj' in s or b'TJ' in s):
+        if b'BT' in s and (b'Tj' in s or b'TJ' in s) and _pdf_looks_like_content(s):
             chunks.append(_pdf_extract_text(s, cmap))
     text = clean_extracted_text('\n'.join(chunks))
     text = re.sub(r'[ \t]+\n', '\n', text)

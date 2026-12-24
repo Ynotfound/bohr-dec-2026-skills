@@ -18,6 +18,7 @@
 | summary | 总结页 | 单正文版式 | title + body |
 | closing | 结束页 | 无正文/仅标题版式 | ctrTitle |
 
+- 图页区域优先取版式 `pic` 占位符几何；没有 `pic` 时才退回 `body` 占位符区域，避免组合图片版式把图压进窄正文占位符。
 - 得分并列时取模板中靠前的版式；全部得分 ≤0 记为 `fallback_used=true`，写入 `layout_report.json` 的 `placeholder_gaps`。
 - 版式找不到所需占位符时，用模板几何回退：标题缺失 → `x=margin, y=0.35, w=W-2m, h=0.95`；正文缺失 → 标题下方到页脚上方的整块区域。回退几何同样写入 `placeholder_gaps` 且 `fallback=true`。
 - 页脚/页码回退盒取模板中第一个 `ftr`/`sldNum` 占位符的几何；模板没有时使用 `y=H-0.42, h=0.3`、页脚 `w=0.6W`、页码 `w=1.0`（右对齐）。
@@ -58,11 +59,13 @@
 - 模板为 `.pptx` 时，版式部件从模板逐字节复制，`template_report.json#inheritance` 比对每个版式的 sha256；模板为 `.json` 时由同一 `layout_xml` 生成并计算 sha256。`verify` 的 V03 会再次独立比对。
 - 占位符继承只指“幻灯片形状写 `<p:ph>` 且不带 xfrm”，几何来自版式；分析器按 `idx`（非 0）或 `type` 查表解析。
 - V03 除比对版式 sha256 外，还要求 `layout_report.json` 中每页 `inherited_placeholders` 与独立分析器重算的逐页继承计数完全相等（`exact_match=true`）；`inherited_refs` 列出每页继承的占位符（`title:0`、`body:1`、`ftr:0`、`sldNum:0` 等）。显式盒不计入继承数。
-- 主题字体与配色：模板主题的 East Asian 字体写入 `<a:ea>`（缺省 Microsoft YaHei），`font_plan` 记录字体及 `*_safe` 标记；主题色按 WCAG 对比度检查（正文/次要 ≥ 4.5，强调 ≥ 3.0），不达标的候选会被安全色替换并在 `color_plan.adjusted` 标记，`declared` 保留模板声明值。
+- 主题字体与配色：模板主题的 East Asian 字体写入 `<a:ea>`（缺省 Microsoft YaHei），`font_plan` 记录字体及 `*_safe` 标记；主题色解析兼容 `sysClr`（优先 6 位 `lastClr`，否则取 `val`），`bg1`/`tx1` 由 `lt1`/`dk1` 回填；对比度检查以模板背景色 `bg1` 为基准（正文/次要 ≥ 4.5，强调 ≥ 3.0），不达标的候选会被安全色替换并在 `color_plan.adjusted` 标记，`declared` 保留模板声明值。
+- 模板包保真：`.pptx`/`.potx` 模板保留原 `[Content_Types].xml` 的 Default 声明，并为 EMF/WMF/TIFF/TIF/WDP/ICO/WebP/BIN/MP4 补默认内容类型，避免继承模板媒体后 V01 报缺失内容类型；版式占位符缺 xfrm 时按 `type`/`idx` 从母版占位符几何回退并记 `geo_from_master=true`；`subTitle`、`body`/`obj` 占位符类型在写出幻灯片时原样保留。
 
 ## 5. 证据与数字可追溯
 
-- 材料来源：`.md`/`.txt` 按 UTF-8→GB18030→UTF-16（需 BOM）→Latin-1 顺序解码，含 NUL 或大量控制字符的二进制内容判为不可解析；`.pdf` 扫描压缩流（FlateDecode）并按 ToUnicode CMap（bfchar/bfrange）与 `Tj/TJ/'/"`、`Td/TD/T*/Tm` 定位抽取文本（CID 字体走 2 字节编码），同时解析 `/Subtype /Image` 图像（DCTDecode 原始 JPEG 或 8-bit FlateDecode RGB/Gray，支持 PNG 行滤波还原）并按文档顺序与 `Fig. N`/`Figure N:` 形态的图注配对（要求编号后有 `.`/`:`/`-` 分隔符，避免把正文 “Figure 1 shows…” 误当图注）；`.docx` 读取 `word/document.xml` 中的 `w:t` 段落。解析文本不足 40 字符视为 `material_unparsed`：不写 `material.txt`、`status=partial` 并记 `uncertainty.kind=material_unparsed`。
+- 材料来源：`.md`/`.txt` 按 UTF-8→GB18030→UTF-16（需 BOM）→Latin-1 顺序解码，含 NUL 或大量控制字符的二进制内容判为不可解析；`.pdf` 支持流过滤链 `ASCII85Decode/A85`、`ASCIIHexDecode/AHx`、`FlateDecode/Fl`、`RunLengthDecode/RL`、`LZWDecode/LZW`（含层叠过滤链）解码，按 ToUnicode CMap（bfchar/bfrange）与 `Tj/TJ/'/"`、`Td/TD/T*/Tm` 定位抽取文本（CID 字体走 2 字节编码，多字节解码不成立时回退 cp1252/latin-1；含 `BT`/`Tj` 但可打印比例低于 85% 的二进制流按保护规则跳过，避免误抽或死循环），同时解析 `/Subtype /Image` 图像（DCTDecode 原始 JPEG 或 8-bit FlateDecode RGB/Gray，支持 PNG 行滤波还原）并按文档顺序与 `Fig. N`/`Figure N:`/`图 N：` 形态的图注配对（要求编号后有 `.`/`:`/`：`/`-` 分隔符，避免把正文 “Figure 1 shows…” 误当图注）；`.docx` 读取 `word/document.xml` 中的 `w:t` 段落。抽取文本中的非法 XML 1.0 控制字符/孤立代理项会先清洗。解析文本不足 40 字符视为 `material_unparsed`：不写 `material.txt`、`status=partial` 并记 `uncertainty.kind=material_unparsed`。
+- 已有 `.pptx` 源 deck 读取：跳过 `ftr`/`sldNum`/`dt`/`hdr` 占位符与页脚/页码/日期命名的形状，忽略小于 24px 的小图标；命名 `Figure Caption` 形状支持 `Fig. N · 说明 (来源)` 拆出标签、说明与来源；正文中符合 `Fig. N`/`图 N` + 分隔符的图注段落在存在图片时从要点中剥离，并与未命名图注按顺序配对。
 - 文本清洗与标题识别：抽取文本先归一化连字（`ﬁ`/`ﬂ` 等）、合并跨行断词（行尾连字符加换行）、折叠空白并丢弃纯页码行；纯文本/PDF 材料用启发式识别标题（Abstract/Introduction/Results/Conclusion/References 等常见章节名、`1.`/`2.1` 编号标题、短大写行），识别到至少两个标题时以前言第一行作标题、下一行作副标题并写入 `paper` 的 `title`/`subtitle`/`headings_detected=true`；否则回退 `ensure_paper_sections` 合成章节（`synthetic_sections=true`）。从材料抽取的邮箱、`ghp_`/`sk-` 令牌、`TOKEN`/`PASSWORD` 类环境变量赋值与盘符路径会脱敏为 `[email]`/`[token]`/`[redacted]`/`[path]`，`material.redacted` 标记是否改动。
 - `material.txt` 是归一化后的材料全文；无二级标题时 `ensure_paper_sections` 生成合成章节锚点，`evidence_map.json#material.locator_scheme` 说明 `paper.md#<section-id>` 的含义（`material.format/method/chars/sections/synthetic_sections` 记录抽取方式）。
 - `evidence_map.json` 每页至少一条 slide 级证据：优先使用源 deck 提供的 locator/quote；缺失时用 paper 章节与标题/要点词重叠度自动匹配，并取该章节首句。每页另有 `elements[]`（title/subtitle/claim/bullet/figure/table 逐元素），每个元素都有非空 locator，能逐字在材料中找到的文本附带 `quote` 与 `quote_verified=true`；V09 核对 slide 级证据齐全、逐元素 locator 非空、元素 quote 均在材料中。 同时核对 `source_coverage.json` 汇总由 `units[]` 重算一致、与 `result.json#source_coverage` 一致。
@@ -91,4 +94,5 @@
 
 - 未显式声明 template/deck/paper 时按文件名自动发现（规则见 `contract.md`），仅在该槽位未声明时触发并记入 `result.json#auto_discovered`；同目录 `task.md`/`TASK.md`/`brief.md`/`/input/task.md` 解析页数/时长/受众/页脚/语言为约束，显式字段优先，结果记 `result.json#parsed_task_constraints`。
 - `deck_from_paper`：标题取论文标题/副标题；章节取 level>=2（过滤 References/Acknowledg/Funding/Conflict/Appendix），按 `slide_count`/`max_slides`（缺省 12）预算，评分 = 关键词章节 2 + 结果类词 1 + 有图 1；页数有余时把长章节按句对半拆续页（标题加 `(cont.)`），仍不足补 `Backup: source details (N)` 页；`slide_count < 6` 不生成目录页；含已知图号 `Fig. N` 引用的章节生成图页，未知图号引用句被过滤（全被过滤时把引用替换为 `the study`）。
-- 输出契约字段映射：先按别名表；未知字段按子串模糊匹配 `coverage`→`source_coverage`、`evidence`→`evidence_map`、`preview`/`pdf`/`html`/`presentation`/`pptx`、`render`、`slides`/`outline`、`template`、`font`/`color`/`palette`、`verification`、`notes` 等类别，仍无则置 null。
+- 输出契约字段映射：`output_contract` 接受 `{required_fields:[...]}` 及 `fields`/`required` 等别名、纯字段名列表、逗号/空格分隔字符串、`{field/name/key/id}` 列表或说明式字典（未出现在元键集合中的标识符键按声明顺序推断为字段；顶层 `required_fields`/`output_fields`/`result_fields`/`output_contract_fields`/`result_contract`/`contract` 可回退）；先按别名表（含 `main_result`/`primary_result`/`result_summary`→outline、`evidence`/`citations`/`sources`→evidence_map、`uncertainties`→uncertainty、`naive`→naive_comparison、`preview_pdf`、`render_record_file`、`evidence_map_file`、`source_coverage_file` 等）；未知字段按子串模糊匹配 `coverage`→`source_coverage`、`evidence`/`citation`/`quote`/`source_locator`→`evidence_map`、`preview`/`pdf`/`html`/`presentation`/`pptx`、`render`、`slides`/`outline`/`main`/`summary`、`template`、`font`/`color`/`palette`、`verification`、`notes`/`script` 等类别，仍无则置 null。
+- `task.md` 约束解析补充：支持 `no more than`/`up to`/`not exceed`/`N-slide deck`/`deck of N slides`、中文 `不超过`/`恰好`/`固定`/`共 N 页`，分钟支持 `10-minute`/`10 mins`/`10 分钟`，受众支持 `Audience:` 与 `Audience is/will be`，`Footer: none/off/no/n/a` 不设置页脚。模板/源 deck/论文自动发现兼容 `.potx` 模板键与更多别名，并扩展论文排除词表（brief/rubric/instruction/guide/prompt/constraint/evaluation/checklist/environment/grader/manifest/requirements/changelog/notice）。

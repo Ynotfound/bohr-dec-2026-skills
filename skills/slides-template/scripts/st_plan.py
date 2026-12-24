@@ -208,10 +208,10 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
         else:
             tbox = {'x': m, 'y': 0.35, 'w': round(W - 2 * m, 4), 'h': 0.95}
             gaps.append({'slide': idx, 'kind': 'title_placeholder_missing', 'fallback': True, 'detail': 'explicit title box'})
-        if body_phs:
-            region = dict(body_phs[0]['geo'])
-        elif role == 'figure' and pic_ph and pic_ph.get('geo'):
+        if role == 'figure' and pic_ph and pic_ph.get('geo'):
             region = dict(pic_ph['geo'])
+        elif body_phs:
+            region = dict(body_phs[0]['geo'])
         else:
             top = round(tbox['y'] + tbox['h'] + 0.15, 4)
             region = {'x': m, 'y': top, 'w': round(W - 2 * m, 4), 'h': round(H - top - m - 0.45, 4)}
@@ -241,7 +241,7 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
             sf = F.fit_text(stext, max(0.5, sbox['w'] - 0.16), max(0.2, sbox['h'] - 0.06), _ladder(ladder['body'], min_body), min_body, spacing)
             sub_plan = {'text': sf['text'], 'pt': sf['pt'], 'box': sbox, 'align': 'ctr', 'lines': sf['lines'], 'fits': sf['fits'],
                         'shortened': sf['shortened'], 'full': stext, 'inherited': bool(sub_ph and sub_ph.get('geo')),
-                        'ph_type': 'subTitle', 'ph_idx': sub_ph['idx'] if sub_ph else '0'}
+                        'ph_type': (sub_ph['type'] if sub_ph else 'subTitle'), 'ph_idx': sub_ph['idx'] if sub_ph else '0'}
             if sf['shortened']:
                 shortened.append({'slide': idx, 'field': 'subtitle', 'full': stext, 'shown': sf['text'], 'pt': sf['pt']})
         claim_plan = None
@@ -381,7 +381,7 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
                         continue
                     box = dict(ph['geo'])
                     fb2 = F.fit_block(items, max(0.5, box['w'] - 0.16), max(0.3, box['h'] - 0.06), _ladder(ladder['body'], min_body), min_body, spacing)
-                    parts.append({'ph_idx': ph['idx'], 'box': box, 'pt': fb2['pt'], 'items': [{'text': t} for t in fb2['items']],
+                    parts.append({'ph_idx': ph['idx'], 'ph_type': ph['type'], 'box': box, 'pt': fb2['pt'], 'items': [{'text': t} for t in fb2['items']],
                                   'lines': fb2['lines'], 'fits': fb2['fits'], 'shortened': fb2['shortened'], 'moved': fb2['moved_to_notes']})
                     for mvd in fb2['moved_to_notes']:
                         moved_all.append({'slide': idx, 'text': mvd})
@@ -394,7 +394,7 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
             elif body_phs and claim_plan is None and role in ('content', 'outline', 'summary'):
                 box = dict(body_phs[0]['geo'])
                 fb2 = F.fit_block(bullets, max(0.5, box['w'] - 0.16), max(0.3, box['h'] - 0.06), _ladder(ladder['body'], min_body), min_body, spacing)
-                body_plan = {'mode': 'ph', 'parts': [{'ph_idx': body_phs[0]['idx'], 'box': box, 'pt': fb2['pt'], 'items': [{'text': t} for t in fb2['items']],
+                body_plan = {'mode': 'ph', 'parts': [{'ph_idx': body_phs[0]['idx'], 'ph_type': body_phs[0]['type'], 'box': box, 'pt': fb2['pt'], 'items': [{'text': t} for t in fb2['items']],
                                                       'lines': fb2['lines'], 'fits': fb2['fits'], 'shortened': fb2['shortened'], 'moved': fb2['moved_to_notes']}]}
                 for mvd in fb2['moved_to_notes']:
                     moved_all.append({'slide': idx, 'text': mvd})

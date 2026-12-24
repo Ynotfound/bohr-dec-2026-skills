@@ -111,6 +111,7 @@ def analyze_pptx(path, template, constraints=None, roles=None, footer_text=None)
         defaults = {el.get('Extension').lower() for el in ct if el.tag.endswith('Default')}
         res['missing_content_types'] = [n for n in names if n not in cts and '.' in n and n.rsplit('.', 1)[-1].lower() not in defaults]
         tpl = C.parse_pptx_template(path)
+        bg_col = F.normalize_hex(((tpl.get('theme') or {}).get('colors') or {}).get('bg1') or 'FFFFFF')
         res['theme'] = tpl['theme']
         res['size'] = tpl['size']
         layout_by_part = {l['part']: l for l in tpl['layouts']}
@@ -204,7 +205,7 @@ def analyze_pptx(path, template, constraints=None, roles=None, footer_text=None)
                             sl['overflow_boxes'].append({'name': info['name'], 'need_in': round(total, 3), 'have_in': round(box['h'], 3),
                                                          'text': texts[0]['text'][:40]})
                     for col in info['colors']:
-                        cr = F.contrast_ratio(col, 'FFFFFF')
+                        cr = F.contrast_ratio(col, bg_col)
                         big = max([p['pt'] or 18.0 for p in texts] or [18.0]) >= 18.0
                         if cr < (3.0 if big else 4.5) - 1e-6:
                             sl['contrast_violations'].append({'name': info['name'], 'color': col, 'ratio': cr})

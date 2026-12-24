@@ -1030,3 +1030,334 @@ class PackageTest(unittest.TestCase):
             if p.suffix == '.py':
                 compile(text, p.name, 'exec')
         self.assertLessEqual(total, 2 * 1024 * 1024)
+
+
+class RobustnessCoreTest(unittest.TestCase):
+    def test_theme_sysclr_and_master_geometry_fallback(self):
+        ns_a = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+        ns_p = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+        ns_r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+        rel = 'http://schemas.openxmlformats.org/package/2006/relationships'
+        theme = ('<a:theme xmlns:a="%s"><a:themeElements><a:clrScheme name="f">'
+                 '<a:dk1><a:sysClr val="windowText" lastClr="112233"/></a:dk1>'
+                 '<a:lt1><a:sysClr val="window" lastClr="F0F1F2"/></a:lt1>'
+                 '<a:accent1><a:srgbClr val="3366CC"/></a:accent1>'
+                 '</a:clrScheme></a:themeElements></a:theme>' % ns_a)
+        master_shapes = (
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+            '<p:spPr><a:xfrm><a:off x="457200" y="274320"/><a:ext cx="8229600" cy="685800"/></a:xfrm></p:spPr></p:sp>'
+            '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>'
+            '<p:spPr><a:xfrm><a:off x="457200" y="1143000"/><a:ext cx="8229600" cy="4572000"/></a:xfrm></p:spPr></p:sp>')
+        layout_shapes = (
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>'
+            '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>')
+        pres = ('<p:presentation xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:sldMasterIdLst>'
+                '<p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst></p:presentation>' % (ns_a, ns_r, ns_p))
+        master = ('<p:sldMaster xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:cSld><p:spTree>%s</p:spTree></p:cSld>'
+                  '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>'
+                  % (ns_a, ns_r, ns_p, master_shapes))
+        layout = ('<p:sldLayout xmlns:a="%s" xmlns:r="%s" xmlns:p="%s" type="obj"><p:cSld name="Fictional Layout">'
+                  '<p:spTree>%s</p:spTree></p:cSld></p:sldLayout>' % (ns_a, ns_r, ns_p, layout_shapes))
+        entries = {
+            '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                                   '<Default Extension="png" ContentType="image/png"/></Types>',
+            'ppt/theme/theme1.xml': theme,
+            'ppt/presentation.xml': pres,
+            'ppt/_rels/presentation.xml.rels': '<Relationships xmlns="%s"><Relationship Id="rId1" '
+                'Type="%s/slideMaster" Target="slideMasters/slideMaster1.xml"/></Relationships>' % (rel, ns_r),
+            'ppt/slideMasters/slideMaster1.xml': master,
+            'ppt/slideMasters/_rels/slideMaster1.xml.rels': '<Relationships xmlns="%s"><Relationship Id="rId1" '
+                'Type="%s/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>' % (rel, ns_r),
+            'ppt/slideLayouts/slideLayout1.xml': layout,
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+            for n, d in entries.items():
+                z.writestr(n, d)
+        p = _newtmp('stthm-') / 'theme_master.pptx'
+        p.write_bytes(buf.getvalue())
+        parsed = C.parse_pptx_template(str(p))
+        cols = parsed['theme']['colors']
+        self.assertEqual(cols['lt1'], 'F0F1F2')
+        self.assertEqual(cols['dk1'], '112233')
+        self.assertEqual(cols['accent1'], '3366CC')
+        self.assertEqual(cols['bg1'], 'F0F1F2')
+        self.assertEqual(cols['tx1'], '112233')
+        self.assertEqual(parsed['ct_defaults'].get('png'), 'image/png')
+        phs = {q['type']: q for q in parsed['layouts'][0]['placeholders']}
+        self.assertTrue(phs['title'].get('geo_from_master'))
+        self.assertAlmostEqual(phs['title']['geo']['y'], 0.3, places=3)
+        self.assertTrue(phs['body'].get('geo_from_master'))
+        self.assertAlmostEqual(phs['body']['geo']['w'], 9.0, places=3)
+        self.assertAlmostEqual(phs['body']['geo']['h'], 5.0, places=3)
+
+    def test_pdf_ascii85_filter_chain_and_image_figure(self):
+        import base64
+        W, H = 160, 100
+        raw = bytes((x * 5 + y * 3) % 256 for y in range(H) for x in range(W * 3))
+        img = zlib.compress(raw, 6)
+        ops = (b'BT /F1 12 Tf 72 720 Td (Fictional detector calibration showed 14.5% gain.) Tj 0 -16 Td '
+               b'(Figure 1: Fictional calibration curve of the detector.) Tj ET')
+        enc = base64.a85encode(zlib.compress(ops, 6), adobe=True)
+        pdf = (b'%%PDF-1.4\n1 0 obj\n<< /Length %d /Filter [ /ASCII85Decode /FlateDecode ] >>\nstream\n' % len(enc)
+               + enc + b'\nendstream\nendobj\n'
+               + b'2 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB '
+                 b'/BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n' % (W, H, len(img))
+               + img + b'\nendstream\nendobj\n%%EOF\n')
+        res = C.extract_pdf_text(pdf)
+        self.assertEqual(res['method'], 'stream_text_decode')
+        self.assertIn('Fictional detector calibration showed 14.5% gain.', res['text'])
+        self.assertEqual(res['images_total'], 1)
+        self.assertEqual(len(res['figures']), 1)
+        fig = res['figures'][0]
+        self.assertEqual(fig['label'], 'Fig. 1')
+        self.assertIn('Fictional calibration curve', fig['caption'])
+        self.assertEqual((fig['px_w'], fig['px_h'], fig['ext']), (160, 100, 'png'))
+        self.assertEqual(fig['bytes'][:8], bytes([137, 80, 78, 71, 13, 10, 26, 10]))
+
+    def test_pdf_binary_stream_guard_and_stray_tokens(self):
+        blob = (bytes([0, 1, 2, 3, 4, 5, 6, 7]) * 30
+                + b' BT /F1 12 Tf (hidden ghost text) Tj ET ' + bytes(range(24)) * 30)
+        pdf = (b'%%PDF-1.4\n1 0 obj\n<< /Length %d >>\nstream\n' % len(blob)
+               + blob + b'\nendstream\nendobj\n%%EOF\n')
+        res = C.extract_pdf_text(pdf)
+        self.assertEqual(res['text'], '')
+        self.assertEqual(res['chars'], 0)
+        self.assertEqual(list(C._pdf_tokens(b') } > abc')), [('op', 'abc')])
+
+    def test_xml_control_char_sanitization(self):
+        self.assertEqual(B.esc('x\x01\x00"\ud800&<'), 'x&quot;&amp;&lt;')
+        self.assertEqual(C.clean_extracted_text('A\x01B\x0bC\ufeffD\x00E'), 'ABCDE')
+
+    def test_content_types_custom_media_and_template_defaults(self):
+        ct = B.content_types(['ppt/media/a.emf', 'ppt/media/b.wmf', 'ppt/media/c.webp', 'ppt/media/d.bin'], None)
+        for ext, mime in (('emf', 'image/x-emf'), ('wmf', 'image/x-wmf'), ('webp', 'image/webp'),
+                          ('bin', 'application/octet-stream')):
+            self.assertIn('Extension="%s"' % ext, ct)
+            self.assertIn(mime, ct)
+        base, _ = demo_run()
+        src = (base / 'assets' / 'sample_template.pptx').read_bytes()
+        out = _newtmp('stct-')
+        tpl_path = out / 'custom_ct.pptx'
+        with zipfile.ZipFile(io.BytesIO(src)) as zin, zipfile.ZipFile(tpl_path, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for n in zin.namelist():
+                data = zin.read(n)
+                if n == '[Content_Types].xml':
+                    data = data.replace(b'</Types>', b'<Default Extension="dat" ContentType="application/x-fictional"/></Types>')
+                zout.writestr(n, data)
+            zout.writestr('ppt/media/vector1.dat', b'fictional-vector-data')
+        tpl = C.parse_pptx_template(str(tpl_path))
+        self.assertEqual(tpl['ct_defaults'].get('dat'), 'application/x-fictional')
+        pkg = B.template_package(tpl, str(tpl_path))
+        self.assertEqual(pkg['parts'].get('ppt/media/vector1.dat'), b'fictional-vector-data')
+        ct2 = B.content_types(sorted(pkg['parts']), pkg.get('ct_defaults'))
+        self.assertIn('Extension="dat"', ct2)
+        self.assertIn('application/x-fictional', ct2)
+        self.assertIn('Extension="xml"', ct2)
+
+
+class RobustnessPipelineTest(unittest.TestCase):
+    def test_contract_normalization_and_documented_aliases(self):
+        self.assertEqual(S._norm_contract(['case_id', 'status, metrics', {'field': 'uncertainty'}])['required_fields'],
+                         ['case_id', 'status', 'metrics', 'uncertainty'])
+        self.assertEqual(S._norm_contract('case_id, status deliverable metrics')['required_fields'],
+                         ['case_id', 'status', 'deliverable', 'metrics'])
+        self.assertEqual(S._norm_contract({'fields': {'alpha': 'x', 'beta': 'y'}})['required_fields'], ['alpha', 'beta'])
+        self.assertEqual(S._norm_contract({'required_fields': 'case_id status', 'note': 'ignored'})['required_fields'],
+                         ['case_id', 'status'])
+        self.assertEqual(S._norm_contract([{'name': 'one'}, {'key': 'two'}])['required_fields'], ['one', 'two'])
+        self.assertIsNone(S._fuzzy_field('unmatched_key', {}, {}))
+        self.assertEqual(S._fuzzy_field('report_summary', {}, {'outline': 'OUT'}), 'OUT')
+        self.assertEqual(S._fuzzy_field('citation_list', {}, {'evidence_map': 'EV'}), 'EV')
+        self.assertEqual(S._fuzzy_field('speaker_script', {}, {'speaker_notes': 'NOTES'}), 'NOTES')
+        base, out, res = run_case('alias-001', {
+            'output_contract': {'description': 'Fictional description style contract', 'schema_version': '1',
+                                'case_id': 'selected output', 'primary_result': 'outline view',
+                                'citations': 'evidence view', 'status': 'result status',
+                                'uncertainties': 'uncertainty list'},
+            'slides': [{'role': 'title', 'title': 'Fictional Alias Deck', 'subtitle': 'Contract variants'},
+                       {'role': 'content', 'title': 'Alias Slide', 'claim': 'A fictional claim with 42% value.',
+                        'bullets': ['First fictional bullet with 12.5% efficiency.']}]})
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['failed'], 0)
+        self.assertEqual(res['output_contract']['required_fields'],
+                         ['case_id', 'primary_result', 'citations', 'status', 'uncertainties'])
+        self.assertEqual(res['primary_result']['slides'][0]['title'], 'Fictional Alias Deck')
+        self.assertEqual(res['citations']['slides'][0]['slide_index'], 1)
+        self.assertEqual(res['uncertainties'], res['uncertainty'])
+        tmp = _newtmp('stload-')
+        C.save_json(tmp / 'case.json', {
+            'case_id': 'load-001', 'research_paper': 'paper.md', 'output_fields': ['case_id', 'main_result', 'preview_pdf'],
+            'slides': {'slides': [{'role': 'title', 'title': 'Fictional Load Deck'}]}})
+        (tmp / 'paper.md').write_text('# Fictional Title\n\n## Section\n\nFictional sentence here.', encoding='utf8')
+        info = S.load_case(tmp / 'case.json')
+        self.assertEqual(info['output_contract']['required_fields'], ['case_id', 'main_result', 'preview_pdf'])
+        self.assertEqual(info['deck_inline']['slides'][0]['title'], 'Fictional Load Deck')
+        self.assertEqual(info['paper_path'], tmp / 'paper.md')
+
+    def test_task_constraints_variants(self):
+        tc = S._task_constraints('Fictional 10-minute lab talk. Deliver exactly 5 slides. '
+                                 'Audience: fictional reviewers.\nFooter: Conf 2026\nLanguage: zh')
+        self.assertEqual(tc.get('slide_count'), 5)
+        self.assertEqual(tc.get('minutes'), 10)
+        self.assertEqual(tc.get('audience'), 'fictional reviewers')
+        self.assertEqual(tc.get('footer_text'), 'Conf 2026')
+        self.assertEqual(tc.get('language'), 'zh')
+        self.assertEqual(S._task_constraints('Create no more than 6 content slides.').get('max_slides'), 6)
+        self.assertEqual(S._task_constraints('Create at most 4 slides.').get('max_slides'), 4)
+        self.assertEqual(S._task_constraints('A deck of 7 slides').get('slide_count'), 7)
+        zh = S._task_constraints('\u4e0d\u8d85\u8fc7 8 \u9875\uff0c10 \u5206\u949f')
+        self.assertEqual(zh.get('max_slides'), 8)
+        self.assertEqual(zh.get('minutes'), 10)
+        self.assertEqual(S._task_constraints('\u6070\u597d 5 \u9875').get('slide_count'), 5)
+        self.assertNotIn('footer_text', S._task_constraints('Footer: none'))
+        self.assertEqual(S._task_constraints('Audience is computational biologists.').get('audience'),
+                         'computational biologists')
+        self.assertEqual(S._task_constraints('Audience will be lab visitors.').get('audience'), 'lab visitors')
+
+    def test_potx_template_and_placeholder_types_roundtrip(self):
+        base, _ = demo_run()
+        potx = _newtmp('stpotx-') / 'fictional_theme.potx'
+        potx.write_bytes((base / 'assets' / 'sample_template.pptx').read_bytes())
+        tpl = C.load_template(str(potx))
+        self.assertEqual(tpl['kind'], 'pptx')
+        self.assertEqual(len(tpl['layouts']), 6)
+        layouts = [
+            {'name': 'Title', 'type': 'title', 'placeholders': [
+                {'type': 'ctrTitle', 'idx': '0', 'x': 0.6, 'y': 1.8, 'w': 12.0, 'h': 1.4},
+                {'type': 'subTitle', 'idx': '1', 'x': 0.6, 'y': 3.4, 'w': 12.0, 'h': 0.9}]},
+            {'name': 'Body', 'type': 'obj', 'placeholders': [
+                {'type': 'title', 'idx': '0', 'x': 0.6, 'y': 0.3, 'w': 12.0, 'h': 1.0},
+                {'type': 'obj', 'idx': '2', 'x': 0.6, 'y': 1.5, 'w': 12.0, 'h': 5.2}]}]
+        case = {'template': {'name': 'Ph Type Template', 'slide_size': '16:9', 'layouts': layouts},
+                'slides': [
+                    {'role': 'title', 'title': 'Fictional Ph Type Deck', 'subtitle': 'Fictional subtitle line'},
+                    {'role': 'content', 'title': 'Body Placeholder Slide',
+                     'bullets': ['Fictional bullet one with 42% value.']}]}
+        base2, out, res = run_case('phtype-001', case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        with zipfile.ZipFile(str(out / 'deck.pptx')) as z:
+            s1 = z.read('ppt/slides/slide1.xml').decode('utf8')
+            s2 = z.read('ppt/slides/slide2.xml').decode('utf8')
+        self.assertIn('<p:ph type="ctrTitle"/>', s1)
+        self.assertIn('<p:ph type="subTitle" idx="1"/>', s1)
+        self.assertIn('<p:ph type="obj" idx="2"/>', s2)
+        rt = C.parse_pptx_deck(str(out / 'deck.pptx'))
+        self.assertEqual(rt['slides'][0]['subtitle'], 'Fictional subtitle line')
+        self.assertEqual(rt['slides'][1]['bullets'], ['Fictional bullet one with 42% value.'])
+
+    def test_figure_region_prefers_picture_placeholder(self):
+        layouts = [
+            {'name': 'Title', 'type': 'title', 'placeholders': [
+                {'type': 'ctrTitle', 'x': 0.6, 'y': 1.8, 'w': 12.0, 'h': 1.4},
+                {'type': 'subTitle', 'x': 0.6, 'y': 3.4, 'w': 12.0, 'h': 0.9}]},
+            {'name': 'Figure Layout', 'type': 'figure', 'placeholders': [
+                {'type': 'title', 'x': 0.5, 'y': 0.3, 'w': 12.3, 'h': 0.9},
+                {'type': 'body', 'x': 0.5, 'y': 1.4, 'w': 12.3, 'h': 4.9},
+                {'type': 'pic', 'x': 0.8, 'y': 1.7, 'w': 5.2, 'h': 3.2}]}]
+        png = B.make_png(600, 400, 'bars', 5)
+        case = {'template': {'name': 'Figure Region Template', 'slide_size': '16:9', 'layouts': layouts},
+                'slides': [
+                    {'role': 'title', 'title': 'Fictional Figure Region Deck', 'subtitle': 'Picture placeholder priority'},
+                    {'role': 'figure', 'title': 'Calibration Figure',
+                     'figures': [{'path': 'figs/fig1.png', 'label': 'Fig. 1',
+                                  'caption': 'Fictional calibration curve'}]}]}
+        base, out, res = run_case('figreg-001', case, {'figs/fig1.png': png})
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        fr = C.load_json(out / 'figure_report.json')
+        self.assertEqual(len(fr['figures']), 1)
+        render = fr['figures'][0]['render']
+        self.assertGreaterEqual(render['x'], 0.79)
+        self.assertGreaterEqual(render['y'], 1.69)
+        self.assertLessEqual(render['x'] + render['w'], 0.8 + 5.2 + 0.01)
+        self.assertLessEqual(render['y'] + render['h'], 1.7 + 3.2 + 0.01)
+        lr = C.load_json(out / 'layout_report.json')
+        self.assertEqual(lr['slides'][1]['layout_name'], 'Figure Layout')
+
+    def test_pptx_deck_skips_footer_ph_and_pairs_captions(self):
+        base, _ = demo_run()
+        demo = C.parse_pptx_deck(str(base / 'run' / 'deck.pptx'))
+        for s in demo['slides']:
+            blob = ' '.join([s.get('title') or '', s.get('subtitle') or ''] + list(s.get('bullets') or []))
+            self.assertNotIn('Fictional demo - slides-template', blob)
+
+        def sp_multi(pid, name, ph, texts):
+            ps = ''.join('<a:p><a:r><a:t>%s</a:t></a:r></a:p>' % t for t in texts)
+            return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr/><p:nvPr>%s</p:nvPr></p:nvSpPr>'
+                    '<p:spPr/><p:txBody><a:bodyPr/>%s</p:txBody></p:sp>' % (pid, name, ph, ps))
+
+        def pic(pid, rid):
+            return ('<p:pic><p:nvPicPr><p:cNvPr id="%d" name="Pic%d"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+                    '<p:blipFill><a:blip r:embed="%s"/></p:blipFill><p:spPr/></p:pic>' % (pid, pid, rid))
+
+        def make_deck(shape_xml, images):
+            ns = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                  'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+            p_rel = 'http://schemas.openxmlformats.org/package/2006/relationships'
+            r_base = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+            slide = '<p:sld %s><p:cSld><p:spTree>%s</p:spTree></p:cSld></p:sld>' % (ns, shape_xml)
+            prels = ('<Relationships xmlns="%s"><Relationship Id="rId1" Type="%s/slide" '
+                     'Target="slides/slide1.xml"/></Relationships>' % (p_rel, r_base))
+            srels = ['<Relationship Id="rId1" Type="%s/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' % r_base]
+            for i in range(len(images)):
+                srels.append('<Relationship Id="rId%d" Type="%s/image" Target="../media/image%d.png"/>'
+                             % (i + 2, r_base, i + 1))
+            entries = {
+                'ppt/presentation.xml': '<p:presentation %s><p:sldIdLst><p:sldId id="256" r:id="rId1"/>'
+                                        '</p:sldIdLst></p:presentation>' % ns,
+                'ppt/_rels/presentation.xml.rels': prels,
+                'ppt/slides/slide1.xml': slide,
+                'ppt/slides/_rels/slide1.xml.rels': '<Relationships xmlns="%s">%s</Relationships>'
+                                                    % (p_rel, ''.join(srels)),
+                'ppt/slideLayouts/slideLayout1.xml': '<p:sldLayout %s type="obj"><p:cSld><p:spTree/></p:cSld>'
+                                                     '</p:sldLayout>' % ns,
+            }
+            for i, data in enumerate(images):
+                entries['ppt/media/image%d.png' % (i + 1)] = data
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+                for n, d in entries.items():
+                    z.writestr(n, d)
+            return buf.getvalue()
+
+        img1 = B.make_png(160, 90, 'bars', 5)
+        img2 = B.make_png(160, 90, 'bars', 6)
+        shapes1 = (sp_multi(2, 'Title', '<p:ph type="title"/>', ['Fictional Caption Deck'])
+                   + sp_multi(3, 'Footer Placeholder', '<p:ph type="ftr"/>', ['Fictional slide footer'])
+                   + sp_multi(4, 'Number Placeholder', '<p:ph type="sldNum"/>', ['7'])
+                   + sp_multi(5, 'Date Placeholder', '<p:ph type="dt"/>', ['2026-01-01'])
+                   + sp_multi(6, 'Body', '<p:ph type="body"/>',
+                              ['Body bullet survives.', 'Fig. 7: Fictional paragraph caption that is removed.'])
+                   + sp_multi(7, 'Figure Caption', '', ['Fig. 1 ' + chr(183) + ' Fictional first curve (paper.pdf#sec-2)'])
+                   + sp_multi(8, 'Figure Caption', '', ['Fig. 2 ' + chr(183) + ' Fictional second curve'])
+                   + pic(9, 'rId2') + pic(10, 'rId3'))
+        tmp = _newtmp('stdeck-')
+        p1 = tmp / 'cap_deck.pptx'
+        p1.write_bytes(make_deck(shapes1, [img1, img2]))
+        deck1 = C.parse_pptx_deck(str(p1))
+        self.assertEqual(len(deck1['slides']), 1)
+        s1 = deck1['slides'][0]
+        self.assertEqual(s1['title'], 'Fictional Caption Deck')
+        self.assertEqual(s1['bullets'], ['Body bullet survives.'])
+        joined = ' '.join([s1['title'], s1['subtitle']] + s1['bullets'])
+        self.assertNotIn('Fictional slide footer', joined)
+        self.assertNotIn('2026-01-01', joined)
+        self.assertEqual([f['label'] for f in s1['figures']], ['Fig. 1', 'Fig. 2'])
+        self.assertEqual(s1['figures'][0]['caption'], 'Fictional first curve')
+        self.assertEqual(s1['figures'][0]['source'], 'paper.pdf#sec-2')
+        self.assertEqual(s1['figures'][1]['caption'], 'Fictional second curve')
+        self.assertEqual(len(deck1['media']), 2)
+        shapes2 = (sp_multi(2, 'Title', '<p:ph type="title"/>', ['Paragraph Caption Deck'])
+                   + sp_multi(3, 'Body', '<p:ph type="body"/>',
+                              ['Only bullet stays.', 'Figure 5: Fictional paragraph caption paired with the image.'])
+                   + pic(4, 'rId2'))
+        p2 = tmp / 'para_deck.pptx'
+        p2.write_bytes(make_deck(shapes2, [img1]))
+        s2 = C.parse_pptx_deck(str(p2))['slides'][0]
+        self.assertEqual(s2['bullets'], ['Only bullet stays.'])
+        self.assertEqual(len(s2['figures']), 1)
+        self.assertEqual(s2['figures'][0]['label'], 'Fig. 5')
+        self.assertEqual(s2['figures'][0]['caption'], 'Fictional paragraph caption paired with the image.')

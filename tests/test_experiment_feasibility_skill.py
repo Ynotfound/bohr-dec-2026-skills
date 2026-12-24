@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -1020,6 +1021,76 @@ class TestEngine(unittest.TestCase):
         self.assertTrue(any("valid_days=1/2" in u and "AP-A" in u for u in rev["uncertainty"]))
         self.assertTrue(any(c["type"] == "approval_validity" and c["ref"] == "AP-A" for c in rev["confirmations"]))
         self.assertEqual(fc.verify_result(r2, case2), [])
+
+    def test_split_price_and_booking_contracts_merge_into_resources(self):
+        base = minimal_case()
+        for res in base["resource_contract"]["resources"]:
+            if res["id"] == "eq-x":
+                res.update({"available_hours": 10, "model": "X-1", "range": "0-100 mg/kg",
+                            "bookings": [{"start": "08:00", "end": "10:00"}]})
+        split = {}
+        for k, v in base.items():
+            if k != "resource_contract":
+                split[k] = copy.deepcopy(v)
+                continue
+            split["price_contract"] = {"currency": "USD", "items": [
+                {"equipment_id": "eq-x", "unit_price": 10, "billing_unit": "per hour"},
+                {"material_id": "mat-a", "price": 1, "unit": "per sample"},
+                {"material_id": "mat-b", "price": 2, "unit": "per sample"},
+            ]}
+            split["booking_contract"] = {"items": [
+                {"equipment_id": "eq-x", "bookings": [{"start": "08:00", "end": "10:00"}]},
+            ]}
+            rc = copy.deepcopy(v)
+            for res in rc["resources"]:
+                res.pop("price", None)
+                res.pop("price_unit", None)
+                if res["id"] == "eq-x":
+                    res.pop("bookings", None)
+            split["resource_contract"] = rc
+
+        def run(raw):
+            with tempfile.TemporaryDirectory() as td:
+                p = Path(td) / "case.json"
+                p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+                case, err = fp.load_case(str(p))
+                self.assertIsNone(err)
+                return case, fc.review_case(case)
+
+        case_b, res_b = run(base)
+        case_s, res_s = run(split)
+        rb = {x["id"]: x for x in case_b["contract"]["resources"]}
+        rs = {x["id"]: x for x in case_s["contract"]["resources"]}
+        self.assertEqual(set(rs), {"eq-x", "mat-a", "mat-b"})
+        self.assertEqual(case_s["contract_conflicts"], [])
+        self.assertEqual(case_s["warnings"], case_b["warnings"])
+        self.assertEqual((rs["eq-x"]["kind"], rs["eq-x"]["name"]), ("equipment", "仪器 X"))
+        self.assertEqual((rs["eq-x"]["price"], rs["eq-x"]["price_unit"]), (Fraction(10), "per_hour"))
+        self.assertEqual(rs["eq-x"]["bookings_hours"], [Fraction(2)])
+        self.assertEqual((rs["mat-a"]["kind"], rs["mat-a"]["name"], rs["mat-a"]["price"]),
+                         ("material", "试剂 A", Fraction(1)))
+        self.assertEqual((rs["mat-b"]["stock"], rs["mat-b"]["price"]), (Fraction(5), Fraction(2)))
+        for rid in ("eq-x", "mat-a", "mat-b"):
+            for key in ("kind", "name", "price", "price_unit", "available_hours", "bookings_hours", "stock"):
+                if key == "price_unit" and rid != "eq-x":
+                    continue
+                self.assertEqual(rs[rid].get(key), rb[rid].get(key), (rid, key))
+        ab = res_b["plan_reviews"][0]["arithmetic"]
+        as_ = res_s["plan_reviews"][0]["arithmetic"]
+        for key in ("cost_total_exact", "time_hours_exact", "finish_day_exact", "slack_days_exact", "max_n"):
+            self.assertEqual(as_.get(key), ab.get(key), key)
+        self.assertEqual(res_s["overall_verdict"], res_b["overall_verdict"])
+        self.assertEqual(fc.verify_result(res_s, case_s), [])
+        self.assertEqual(fc.verify_result(res_b, case_b), [])
+        extra = fp.extract_resources({
+            "resource_contract": {"resources": {"eq-1": {"name": "设备1", "available_hours": 10}}},
+            "price_contract": {"eq-1": 25, "currency": "USD", "note": "价目"},
+            "booking_contract": [{"equipment_id": "eq-1", "duration": "90 min"}],
+        })
+        ex = {x["id"]: x for x in extra}
+        self.assertEqual(set(ex), {"eq-1"})
+        self.assertEqual((ex["eq-1"]["price"], ex["eq-1"]["kind"]), (Fraction(25), "equipment"))
+        self.assertEqual(ex["eq-1"]["booked_hours"], Fraction(3, 2))
 
 
 if __name__ == "__main__":

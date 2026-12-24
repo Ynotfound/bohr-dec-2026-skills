@@ -21,6 +21,11 @@ RESOURCE_CONTAINERS = (
     "resource_contract", "resources", "resource_catalog", "equipment_catalog",
     "materials_catalog", "inventory", "supplies", "catalog", "price_list",
 )
+SPLIT_RESOURCE_CONTAINERS = (
+    "resource_contracts", "price_contract", "price_contracts", "pricing_contract", "price_catalog",
+    "prices", "booking_contract", "booking_contracts", "bookings_contract", "booking_calendar",
+    "equipment_bookings", "resource_bookings", "availability_contract", "capacity_contract",
+)
 SOURCE_KEYS = ("sources", "references", "literature", "evidence", "source_documents",
                "scientific_sources", "source_materials", "reference_list", "citation_list", "source_list")
 DOMAIN_KEYS = ("parameter_domains", "domains", "allowed_values", "finite_domains", "levels", "grid",
@@ -156,6 +161,8 @@ def parse_fraction(v):
 
 
 def split_num_unit(v):
+    if isinstance(v, Fraction):
+        return v, ""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return parse_fraction(v), ""
     if not isinstance(v, str):
@@ -410,15 +417,28 @@ def booking_hours(v):
         if "duration_min" in lk or "duration_minutes" in lk:
             m = parse_minutes(gget(lk, "duration_min", "duration_minutes"))
             return None if m is None else m / 60
+        if "duration" in lk:
+            d = parse_hours(lk["duration"][1])
+            if d is not None:
+                return d
+        if "minutes" in lk or "min" in lk:
+            m = parse_minutes(gget(lk, "minutes", "min"))
+            if m is not None:
+                return m / 60
         a = gget(lk, "start", "start_time", "from", "begin", "start_at")
         b = gget(lk, "end", "end_time", "to", "finish", "end_at")
         if a is not None and b is not None:
             x = _clock_minutes(a)
             y = _clock_minutes(b)
+            if x is None or y is None:
+                xn = parse_fraction(a)
+                yn = parse_fraction(b)
+                x = None if xn is None else xn * 60
+                y = None if yn is None else yn * 60
             if x is not None and y is not None:
                 if y < x:
                     y += 24 * 60
-                return Fraction(y - x, 60)
+                return Fraction(y - x) / 60
         return None
     fr = parse_hours(v)
     return fr if fr is not None else None
@@ -436,7 +456,7 @@ def normalize_resource(item, path=()):
             if norm_key(n) in lk:
                 return lk[norm_key(n)][1]
         return None
-    rid = pick("id", "resource_id", "code", "key", "resource", "name", "title")
+    rid = pick("id", "resource_id", "equipment_id", "material_id", "code", "key", "resource", "name", "title")
     name = pick("name", "title", "label") or rid
     kind_text = str(pick("kind", "type", "category", "class", "resource_type", "item_type") or "").lower()
     if any(w in kind_text for w in ("equipment", "device", "instrument", "设备", "仪器")):
@@ -479,7 +499,7 @@ def normalize_resource(item, path=()):
     else:
         price, _pu = split_num_unit(price_raw)
     price_unit_raw = pick("price_unit", "billing", "charge_unit", "cost_unit", "fee_unit",
-                          "pricing_unit", "charge_basis", "billing_unit")
+                          "pricing_unit", "charge_basis", "billing_unit", "per")
     if isinstance(price_raw, dict):
         price_unit_raw = price_unit_raw or gget(nlookup(price_raw), "unit", "price_unit", "per", "billing", "basis")
     if price_unit_raw is None and price_key:
@@ -489,12 +509,17 @@ def normalize_resource(item, path=()):
             price_unit_raw = "per_day"
     if price_unit_raw is None and kind == "equipment":
         price_unit_raw = pick("unit", "units", "billing_unit")
+    if price_unit_raw is None:
+        uraw = pick("unit", "units", "unit_name", "price_units")
+        if uraw is not None and re.search(
+                r"(per|/|hour|day|unit|item|sample|kg|mg|ml|reaction|次|小时|天|个|份)", str(uraw).lower()):
+            price_unit_raw = uraw
     pu_norm = None
     if price_unit_raw is not None:
         ps = str(price_unit_raw).strip().lower()
-        if "day" in ps or ps in ("/d", "d", "d-1"):
+        if "day" in ps or "天" in ps or ps in ("/d", "d", "d-1"):
             pu_norm = "per_day"
-        elif "hour" in ps or "hr" in ps or ps in ("/h", "h", "h-1"):
+        elif "hour" in ps or "hr" in ps or "小时" in ps or ps in ("/h", "h", "h-1"):
             pu_norm = "per_hour"
         else:
             pu_norm = "per_unit"
@@ -504,7 +529,8 @@ def normalize_resource(item, path=()):
                     "order_lead_days")
     lead_days = parse_lead_days(lead_raw) if lead_raw is not None else None
     booked_raw = pick("booked_hours", "reserved_hours", "hours_booked", "occupied_hours")
-    bookings_raw = pick("bookings", "reservations", "schedule", "booking_slots", "booked_slots", "booking_records")
+    bookings_raw = pick("bookings", "reservations", "schedule", "booking_slots", "booked_slots", "booking_records",
+                        "slots", "time_slots", "booking_windows")
     bookings_list = []
     if isinstance(bookings_raw, list):
         for b in bookings_raw:
@@ -515,6 +541,13 @@ def normalize_resource(item, path=()):
         bh = booking_hours(bookings_raw)
         if bh is not None:
             bookings_list.append(bh)
+    if booked_raw is None and not bookings_list and any(
+            w in norm_key(path_str(path)) for w in ("booking", "reserv", "occup", "slot")):
+        if any(k in lk for k in ("start", "start_time", "end", "end_time", "from", "to", "hours",
+                                 "duration", "duration_hours", "duration_min", "duration_minutes", "minutes", "min")):
+            bh = booking_hours(item)
+            if bh is not None:
+                booked_raw = bh
     proc_req = pick("procurement_required", "requires_purchase")
     sens = pick("sensitive", "perishable")
     return {
@@ -837,43 +870,83 @@ def extract_contract(obj, skip_prefixes=()):
     }
 
 
+RESOURCE_WRAPPER_KEYS = ("resources", "items", "entries", "records", "list", "catalog", "inventory",
+                         "equipment", "materials")
+RESOURCE_ID_KEYS = ("id", "resource_id", "equipment_id", "material_id", "code", "key", "resource")
+RESOURCE_FEATURE_KEYS = ("price", "unit_price", "unit_cost", "stock", "available_hours", "booked_hours",
+                         "lead_time_days", "range", "range_spec", "bookings", "hourly_rate", "rate_per_hour",
+                         "price_per_hour", "price_per_day", "price_unit", "booked_slots", "booking_slots",
+                         "operating_hours")
+RESOURCE_META_KEYS = ("currency", "currency_code", "note", "notes", "policy", "rules", "terms", "unit", "units",
+                      "basis", "description", "valid_from", "valid_until", "effective_date", "as_of")
+
+
+def _resource_meta_key(k):
+    k = norm_key(k)
+    if k in RESOURCE_META_KEYS:
+        return True
+    return any(w in k for w in ("budget", "deadline", "time_cap", "sample_avail", "min_sample", "order_day",
+                                "hours_per_day"))
+
+
+def _resource_items(path, val, items):
+    if isinstance(val, list):
+        items.extend((path + (str(i),), x) for i, x in enumerate(val) if isinstance(x, (dict, str)))
+        return
+    if not isinstance(val, dict):
+        return
+    lk = nlookup(val)
+    if any(k in lk for k in RESOURCE_ID_KEYS + ("name", "title")) and any(k in lk for k in RESOURCE_FEATURE_KEYS):
+        items.append((path, val))
+        return
+    wrapped = False
+    for w in RESOURCE_WRAPPER_KEYS:
+        if w in lk and isinstance(lk[w][1], (dict, list)):
+            wrapped = True
+            _resource_items(path + (str(w),), lk[w][1], items)
+    if wrapped:
+        return
+    for k, v in val.items():
+        if _resource_meta_key(k):
+            continue
+        if isinstance(v, dict):
+            vlk = nlookup(v)
+            if not any(x in vlk for x in RESOURCE_ID_KEYS):
+                nv = dict(v)
+                nv["id"] = k
+                v = nv
+            items.append((path + (str(k),), v))
+        elif isinstance(v, str):
+            items.append((path + (str(k),), {"name": k, "note": v}))
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            ptx = norm_key(path_str(path) + " " + str(k))
+            if any(w in ptx for w in ("price", "cost", "fee", "rate")):
+                items.append((path + (str(k),), {"id": k, "price": v}))
+            elif any(w in ptx for w in ("book", "reserv", "occup", "slot")):
+                items.append((path + (str(k),), {"id": k, "booked_hours": v}))
+            elif any(w in ptx for w in ("stock", "inventory", "supply", "supplies", "material")):
+                items.append((path + (str(k),), {"id": k, "stock": v}))
+
+
 def extract_resources(obj, skip_prefixes=()):
     items = []
     container_set = {norm_key(k) for k in RESOURCE_CONTAINERS}
+    split_set = {norm_key(k) for k in SPLIT_RESOURCE_CONTAINERS}
+    handled = []
     for path, val in walk(obj):
-        if not path or inside_any(path, skip_prefixes):
+        if not path or inside_any(path, skip_prefixes) or inside_any(path, handled):
             continue
-        if norm_key(path[-1]) not in container_set or not isinstance(val, (dict, list)):
-            continue
-        if isinstance(val, list):
-            items.extend((path + (str(i),), x) for i, x in enumerate(val) if isinstance(x, (dict, str)))
-            continue
-        lk = nlookup(val)
-        if any(n in lk for n in ("resources", "items", "entries", "catalog", "inventory")):
-            continue
-        if any(n in lk for n in ("price", "stock", "available_hours", "booked_hours", "lead_time_days", "range",
-                                 "bookings", "hourly_rate", "rate_per_hour", "price_per_hour", "price_per_day")) and ("id" in lk or "name" in lk):
-            items.append((path, val))
-        else:
-            for k, v in val.items():
-                if isinstance(v, dict):
-                    vlk = nlookup(v)
-                    if not any(x in vlk for x in ("id", "resource_id", "code", "key", "resource")):
-                        nv = dict(v)
-                        nv["id"] = k
-                        v = nv
-                    items.append((path + (str(k),), v))
-                elif isinstance(v, str):
-                    items.append((path + (str(k),), {"name": k, "note": v}))
+        nk = norm_key(path[-1])
+        if (nk in container_set or nk in split_set) and isinstance(val, (dict, list)):
+            _resource_items(path, val, items)
+            handled.append(path)
     if not items:
         for path, val in walk(obj):
             if not path or inside_any(path, skip_prefixes) or not isinstance(val, dict):
                 continue
             lk = nlookup(val)
-            if ("id" in lk or "name" in lk) and any(n in lk for n in ("price", "stock", "available_hours", "booked_hours",
-                                                                       "lead_time_days", "range", "bookings", "hourly_rate",
-                                                                       "rate_per_hour", "price_per_hour", "price_per_day",
-                                                                       "booked_slots")):
+            if (any(k in lk for k in RESOURCE_ID_KEYS + ("name",))
+                    and any(n in lk for n in RESOURCE_FEATURE_KEYS)):
                 items.append((path, val))
     resources = []
     by_key = {}
@@ -888,6 +961,12 @@ def extract_resources(obj, skip_prefixes=()):
             tgt = by_key[key]
             for k, v in norm.items():
                 if k == "locator":
+                    continue
+                if k == "name" and tgt.get("name") in (None, "", tgt.get("id")) and v not in (None, "", tgt.get("id")):
+                    tgt[k] = v
+                    continue
+                if k == "kind" and tgt.get("kind") in (None, "", "resource") and v not in (None, "", "resource"):
+                    tgt[k] = v
                     continue
                 if tgt.get(k) in (None, "", []) and v not in (None, "", []):
                     tgt[k] = v

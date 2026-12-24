@@ -1,5 +1,6 @@
 """se_plan.py - source text model, evidence/numeric checks, plan validation and deterministic auto planning."""
 import hashlib
+import html as _html
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 SCHEMA = 'slides-edit.plan/1'
 DEFAULT_CONSTRAINTS = {
@@ -122,78 +124,529 @@ def _read_docx(path):
     return '\n'.join(paras)
 
 
-def _read_pdf(path):
+def _pdf_external(path):
     tool = shutil.which('pdftotext')
     if not tool:
-        raise SourceError('pdf_text_tool_missing',
-                          'PDF source needs pdftotext (poppler-utils); convert it to .md/.txt or install poppler-utils')
+        return None, None
     try:
         r = subprocess.run([tool, '-layout', path, '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     except Exception as exc:
-        raise SourceError('pdf_text_extract_failed', 'pdftotext could not run: %s' % exc)
+        return None, 'pdftotext could not run: %s' % str(exc)[:100]
     if r.returncode != 0:
-        raise SourceError('pdf_text_extract_failed', 'pdftotext exited with code %d' % r.returncode)
-    return r.stdout.decode('utf8', 'replace')
+        return None, 'pdftotext exited with code %d' % r.returncode
+    return r.stdout.decode('utf8', 'replace'), None
+
+
+def _pdf_lib_extract(path):
+    """Optional fallback: use pypdf/PyPDF2/pdfminer/fitz only if the runtime already provides them."""
+    for mod in ('pypdf', 'PyPDF2'):
+        try:
+            m = __import__(mod)
+            reader = m.PdfReader(path)
+            parts = []
+            for pg in reader.pages:
+                try:
+                    parts.append(pg.extract_text() or '')
+                except Exception:
+                    parts.append('')
+            text = '\n'.join(parts)
+            if text.strip():
+                return text
+        except Exception:
+            continue
+    try:
+        from pdfminer.high_level import extract_text
+        text = extract_text(path) or ''
+        if text.strip():
+            return text
+    except Exception:
+        pass
+    try:
+        import fitz
+        doc = fitz.open(path)
+        text = '\n'.join(pg.get_text() for pg in doc)
+        if text.strip():
+            return text
+    except Exception:
+        pass
+    return None
+
+
+def _pdf_stream_bytes(body):
+    m = re.search(rb'stream\r?\n', body)
+    if not m:
+        return None
+    head = body[:m.start()]
+    raw = body[m.end():]
+    e = raw.rfind(b'endstream')
+    if e != -1:
+        raw = raw[:e]
+    raw = raw.rstrip(b'\r\n')
+    if b'FlateDecode' in head:
+        for fn in (zlib.decompress, lambda b: zlib.decompressobj().decompress(b)):
+            try:
+                return fn(raw)
+            except Exception:
+                continue
+        return None
+    if b'ASCIIHexDecode' in head:
+        hx = re.sub(rb'[^0-9A-Fa-f]', b'', raw.split(b'>')[0])
+        try:
+            return bytes.fromhex(hx.decode('ascii'))
+        except Exception:
+            return None
+    return raw
+
+
+def _parse_cmap(text):
+    cmap = {}
+    for m in re.finditer(r'beginbfchar(.*?)endbfchar', text, re.S):
+        for a, b in re.findall(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', m.group(1)):
+            try:
+                bs = bytes.fromhex(b if len(b) % 2 == 0 else '0' + b)
+                cmap[int(a, 16)] = bs.decode('utf-16-be', 'replace')
+            except Exception:
+                pass
+    for m in re.finditer(r'beginbfrange(.*?)endbfrange', text, re.S):
+        body = m.group(1)
+        for a, b, c in re.findall(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', body):
+            try:
+                lo, hi, st = int(a, 16), int(b, 16), int(c, 16)
+                for i in range(min(hi - lo + 1, 4096)):
+                    cmap[lo + i] = chr(st + i) if st + i <= 0x10FFFF else ''
+            except Exception:
+                pass
+        for a, b, arr in re.findall(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)\]', body, re.S):
+            try:
+                lo = int(a, 16)
+                for i, v in enumerate(re.findall(r'<([0-9A-Fa-f]+)>', arr)):
+                    bs = bytes.fromhex(v if len(v) % 2 == 0 else '0' + v)
+                    cmap[lo + i] = bs.decode('utf-16-be', 'replace')
+            except Exception:
+                pass
+    return cmap
+
+
+def _decode_pdf_literal(raw):
+    out = bytearray()
+    esc = {110: 10, 114: 13, 116: 9, 98: 8, 102: 12, 40: 40, 41: 41, 92: 92}
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == 92 and i + 1 < len(raw):
+            nx = raw[i + 1]
+            if nx in esc:
+                out.append(esc[nx]); i += 2; continue
+            if 48 <= nx <= 55:
+                j = i + 1; digs = b''
+                while j < len(raw) and len(digs) < 3 and 48 <= raw[j] <= 55:
+                    digs += bytes([raw[j]]); j += 1
+                out.append(int(digs, 8) & 0xff); i = j; continue
+            if nx in (10, 13):
+                i += 2; continue
+            out.append(nx); i += 2; continue
+        out.append(c); i += 1
+    return bytes(out)
+
+
+def _pdf_decode_codes(data, cmap):
+    if not data:
+        return ''
+    if cmap:
+        two = any(k > 255 for k in cmap)
+        out = []
+        if two:
+            for i in range(0, len(data) - 1, 2):
+                code = (data[i] << 8) | data[i + 1]
+                out.append(cmap.get(code, ''))
+        else:
+            for b in data:
+                out.append(cmap.get(b, chr(b) if 32 <= b < 127 else ' '))
+        return ''.join(out)
+    if data.startswith(b'\xfe\xff'):
+        return data[2:].decode('utf-16-be', 'replace')
+    try:
+        return data.decode('cp1252')
+    except Exception:
+        return data.decode('latin-1', 'replace')
+
+
+def _pdf_decode_string(tok, cmap):
+    if tok.startswith(b'(') and tok.endswith(b')'):
+        data = _decode_pdf_literal(tok[1:-1])
+    elif tok.startswith(b'<') and not tok.startswith(b'<<'):
+        hx = re.sub(rb'[^0-9A-Fa-f]', b'', tok[1:-1])
+        try:
+            data = bytes.fromhex(hx.decode('ascii'))
+        except Exception:
+            return ''
+    else:
+        return ''
+    return _pdf_decode_codes(data, cmap)
+
+
+_PDF_TOK = re.compile(rb'\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>|<<|>>|\[|\]|/[^\s/\[\]<>()]+|[A-Za-z\'"*]+|-?\d+(?:\.\d+)?')
+
+
+def _pdf_stream_text(data, font_map, cmaps):
+    tokens = []
+    arr = None
+    for m in _PDF_TOK.finditer(data or b''):
+        tok = m.group(0)
+        if tok == b'[':
+            arr = []
+            continue
+        if tok == b']':
+            tokens.append(('arr', arr or []))
+            arr = None
+            continue
+        if arr is not None:
+            arr.append(tok)
+            continue
+        tokens.append(('tok', tok))
+    res = []
+    cur_cmap = None
+    last_font = None
+    i = 0
+    n = len(tokens)
+    while i < n:
+        kind, tok = tokens[i]
+        if kind == 'arr':
+            op = tokens[i + 1][1] if i + 1 < n and tokens[i + 1][0] == 'tok' else b''
+            if op in (b'TJ', b"'"):
+                if op == b"'":
+                    res.append('\n')
+                for el in tok:
+                    res.append(_pdf_decode_string(el, cur_cmap))
+            i += 2
+            continue
+        if tok.startswith(b'/'):
+            last_font = tok[1:].decode('latin-1')
+            i += 1
+            continue
+        if tok == b'Tf':
+            if last_font:
+                cur_cmap = cmaps.get(font_map.get(last_font))
+            i += 1
+            continue
+        if tok in (b'Tj', b"'", b'"'):
+            j = i - 1
+            while j >= 0 and tokens[j][0] == 'tok' and tokens[j][1].startswith(b'/'):
+                j -= 1
+            if j >= 0 and tokens[j][0] == 'tok':
+                if tok != b'Tj':
+                    res.append('\n')
+                res.append(_pdf_decode_string(tokens[j][1], cur_cmap))
+            i += 1
+            continue
+        if tok in (b'T*', b'Td', b'TD', b'ET'):
+            res.append('\n')
+            i += 1
+            continue
+        i += 1
+    text = ''.join(res)
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'\n[ ]*\n+', '\n', text)
+    return text.strip()
+
+
+def _pdf_objects(data):
+    objs = {}
+    for m in re.finditer(rb'(?m)(\d+)\s+\d+\s+obj\b(.*?)endobj', data, re.S):
+        try:
+            objs[int(m.group(1))] = m.group(2)
+        except ValueError:
+            pass
+    return objs
+
+
+def _pdf_builtin_extract(data):
+    """Best-effort stdlib PDF text extraction for simple PDFs (Flate streams, literal/hex strings, ToUnicode CMaps)."""
+    objs = _pdf_objects(data or b'')
+    streams = {}
+    cmaps = {}
+    for num, body in objs.items():
+        if b'stream' not in body:
+            continue
+        raw = _pdf_stream_bytes(body)
+        if not raw:
+            continue
+        streams[num] = raw
+        if b'begincmap' in raw:
+            cmaps[num] = _parse_cmap(raw.decode('latin-1', 'replace'))
+    font_cmap = {}
+    font_map = {}
+    for num, body in objs.items():
+        m = re.search(rb'/ToUnicode\s+(\d+)\s+\d+\s+R', body)
+        if m and int(m.group(1)) in cmaps:
+            font_cmap[num] = cmaps[int(m.group(1))]
+    for num, body in objs.items():
+        for fm in re.finditer(rb'/Font\s*<<(.*?)>>', body, re.S):
+            for name, ref in re.findall(rb'/([A-Za-z0-9_.+-]+)\s+(\d+)\s+\d+\s+R', fm.group(1)):
+                font_map[name.decode('latin-1')] = int(ref)
+    for name, ref in re.findall(rb'/([A-Za-z0-9_.+-]+)\s+(\d+)\s+\d+\s+R', data or b''):
+        r = int(ref)
+        if r in font_cmap and name.decode('latin-1') not in font_map:
+            font_map[name.decode('latin-1')] = r
+    pages_text = []
+    for num in sorted(streams):
+        raw = streams[num]
+        if b'begincmap' in raw or b'BT' not in raw:
+            continue
+        if b'Tj' not in raw and b'TJ' not in raw:
+            continue
+        txt = _pdf_stream_text(raw, font_map, font_cmap)
+        if txt.strip():
+            pages_text.append(txt.strip())
+    return '\n\n'.join(pages_text)
+
+
+def _read_pdf(path):
+    text, err = _pdf_external(path)
+    if text is not None and text.strip():
+        return text, 'text extracted with pdftotext -layout'
+    lib = _pdf_lib_extract(path)
+    if lib and lib.strip():
+        return lib, 'text extracted with an optional Python PDF library'
+    try:
+        with open(path, 'rb') as fh:
+            data = fh.read()
+    except OSError as exc:
+        raise SourceError('pdf_read_failed', 'PDF file could not be read: %s' % str(exc)[:80])
+    built = _pdf_builtin_extract(data)
+    if built.strip():
+        return built, 'text extracted with the builtin stdlib PDF fallback (heuristic reading order; verify against the PDF)'
+    code = 'pdf_text_tool_missing' if err is None else 'pdf_text_extract_failed'
+    hint = ('; ' + err) if err else ''
+    raise SourceError(code, 'no PDF text could be extracted (pdftotext absent or failed%s); install poppler-utils or convert the PDF to .md/.txt' % hint)
 
 
 def read_source(path):
+    if isinstance(path, (list, tuple)):
+        items, texts = [], []
+        for p in path:
+            d = read_source(p)
+            texts.append(d['text'])
+            items.append({'name': os.path.basename(str(d.get('path') or '')), 'format': d['format'],
+                          'sha256': d['sha256'], 'chars': len(d['flat'])})
+        text = '\n\n'.join(texts)
+        flat = norm_ws(text)
+        if not flat:
+            raise SourceError('source_empty', 'sources have no readable text')
+        return {'text': text, 'flat': flat, 'format': '+'.join(sorted(set(x['format'] for x in items))) or 'txt',
+                'path': [os.path.basename(str(p)) for p in path],
+                'note': 'concatenated %d source files in declared order' % len(items),
+                'sha256': hashlib.sha256(text.encode('utf8')).hexdigest(), 'files': items}
     if not path or not os.path.isfile(path):
-        raise SourceError('source_missing', 'source file not found: %s' % (path or '(none)'))
+        raise SourceError('source_missing', 'source file not found: %s' % (os.path.basename(str(path)) if path else '(none)'))
     ext = os.path.splitext(path)[1].lower()
     note = ''
     if ext == '.docx':
         text = _read_docx(path)
         fmt = 'docx'
     elif ext == '.pdf':
-        text = _read_pdf(path)
+        text, note = _read_pdf(path)
         fmt = 'pdf'
-        note = 'text extracted with pdftotext -layout'
     else:
         with open(path, 'rb') as fh:
             raw = fh.read()
         if b'\x00' in raw[:2048]:
             raise SourceError('source_binary', 'source file looks binary; provide .md/.txt/.pdf/.docx')
         text = raw.decode('utf8', 'replace').lstrip('\ufeff')
-        fmt = ext.lstrip('.') or 'txt'
+        if ext in ('.html', '.htm'):
+            text = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', text)
+            text = re.sub(r'(?s)<[^>]+>', ' ', text)
+            text = _html.unescape(text)
+            fmt = 'html'
+        elif ext == '.markdown':
+            fmt = 'md'
+        else:
+            fmt = ext.lstrip('.') or 'txt'
     flat = norm_ws(text)
     if not flat:
         raise SourceError('source_empty', 'source has no readable text')
+    digest = hashlib.sha256(text.encode('utf8')).hexdigest()
     return {'text': text, 'flat': flat, 'format': fmt, 'path': path, 'note': note,
-            'sha256': hashlib.sha256(text.encode('utf8')).hexdigest()}
+            'sha256': digest,
+            'files': [{'name': os.path.basename(path), 'format': fmt, 'sha256': digest, 'chars': len(flat)}]}
 
 
-def _find_input(base, case, key, exts, patterns, exclude):
-    val = case.get(key)
-    if val:
-        p = val if os.path.isabs(val) else os.path.join(base, val)
+CONSTRAINT_ALIASES = {
+    'slide_count': ('slide_count', 'slides', 'num_slides', 'target_slides', 'max_slides', 'slides_total', 'page_count', 'slide_budget'),
+    'max_bullets': ('max_bullets', 'bullets_max', 'max_bullet_count', 'bullets_per_slide', 'max_bullets_per_slide', 'max_points'),
+    'max_bullet_chars': ('max_bullet_chars', 'bullet_max_chars', 'max_chars_per_bullet', 'bullet_char_limit', 'max_point_chars'),
+    'max_title_chars': ('max_title_chars', 'title_max_chars', 'max_chars_per_title', 'title_char_limit'),
+    'notes_min_chars': ('notes_min_chars', 'min_notes_chars', 'notes_min_length', 'min_speaker_notes_chars', 'speaker_notes_min_chars'),
+    'minutes': ('minutes', 'duration_minutes', 'time_minutes', 'duration', 'talk_minutes', 'time_limit_minutes'),
+    'audience': ('audience', 'target_audience', 'listeners', 'occasion'),
+    'language': ('language', 'lang', 'locale', 'output_language'),
+}
+SOURCE_KEYS = ('source', 'sources', 'source_file', 'source_path', 'paper', 'paper_file', 'manuscript', 'material',
+               'materials', 'input_text', 'document')
+DECK_KEYS = ('starting_deck', 'starting_pptx', 'starting_deck_pptx', 'starting_slides', 'deck', 'deck_pptx',
+             'deck_file', 'initial_deck', 'draft_deck', 'input_deck', 'slides_pptx')
+TPL_KEYS = ('template_pptx', 'template', 'template_file', 'template_path', 'master_pptx', 'master',
+            'pptx_template', 'brand_template', 'style_template')
+PLAN_KEYS = ('plan', 'edit_plan', 'plan_file', 'edit_plan_file')
+
+
+def _pick(mapping, names):
+    if not isinstance(mapping, dict):
+        return None
+    for n in names:
+        v = mapping.get(n)
+        if v is None:
+            continue
+        if isinstance(v, str) and not v.strip():
+            continue
+        if isinstance(v, (list, tuple)) and not v:
+            continue
+        return v
+    return None
+
+
+def _flatten_case(case):
+    out = dict(case)
+    for nested in ('inputs', 'files', 'resources', 'materials', 'assets', 'artifacts', 'attachments'):
+        node = case.get(nested)
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str):
+                    out.setdefault(k, v)
+                elif isinstance(v, dict):
+                    for pk in ('path', 'file', 'filename', 'value'):
+                        if isinstance(v.get(pk), str):
+                            out.setdefault(k, v[pk])
+                            break
+        elif isinstance(node, list):
+            for it in node:
+                if not isinstance(it, dict):
+                    continue
+                role = str(it.get('role') or it.get('kind') or it.get('type') or it.get('key') or '').lower()
+                pv = it.get('path') or it.get('file') or it.get('filename')
+                if role and isinstance(pv, str):
+                    out.setdefault(role, pv)
+    return out
+
+
+def _resolve_paths(base, val):
+    vals = val if isinstance(val, (list, tuple)) else [val]
+    found, missing = [], []
+    for v in vals:
+        if not isinstance(v, str) or not v.strip():
+            continue
+        p = v if os.path.isabs(v) else os.path.join(base, v)
         if os.path.isfile(p):
-            return p, None
-        return None, {'code': 'declared_file_missing', 'key': key, 'path': str(val),
-                      'message': 'declared %s was not found in the case directory' % key}
+            found.append(p)
+        else:
+            missing.append(v)
+    return found, missing
+
+
+def _find_input(base, case, keys, exts, patterns, exclude):
+    val = _pick(case, keys)
+    if val:
+        found, missing = _resolve_paths(base, val)
+        issues = [{'code': 'declared_file_missing', 'key': keys[0], 'path': str(m)[:120],
+                   'message': 'declared %s was not found in the case directory' % keys[0]} for m in missing]
+        if found:
+            if isinstance(val, (list, tuple)) or len(found) > 1:
+                return found, issues
+            return found[0], issues
+        return None, issues
     cands = []
-    for fn in sorted(os.listdir(base)):
-        low = fn.lower()
-        if low == 'case.json':
-            continue
-        if os.path.splitext(low)[1] not in exts:
-            continue
-        p = os.path.join(base, fn)
-        if p in exclude:
-            continue
-        for pat in patterns:
-            if pat in low:
-                cands.append(p)
-                break
+    if os.path.isdir(base):
+        for fn in sorted(os.listdir(base)):
+            low = fn.lower()
+            if low == 'case.json':
+                continue
+            if os.path.splitext(low)[1] not in exts:
+                continue
+            p = os.path.join(base, fn)
+            if p in exclude:
+                continue
+            for pat in patterns:
+                if pat in low:
+                    cands.append(p)
+                    break
     if cands:
-        return cands[0], None
-    return None, {'code': 'input_not_found', 'key': key, 'message': 'no %s file found in the case directory' % key}
+        return cands[0], []
+    return None, [{'code': 'input_not_found', 'key': keys[0], 'message': 'no %s file found in the case directory' % keys[0]}]
+
+
+def sanitize_constraints(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    c = dict(DEFAULT_CONSTRAINTS)
+    notes = []
+    provided = set()
+    for k in ('constraints', 'requirements', 'limits', 'settings', 'rules'):
+        node = raw.get(k)
+        if not isinstance(node, dict):
+            continue
+        for canon, names in CONSTRAINT_ALIASES.items():
+            v = _pick(node, names)
+            if v is not None:
+                c[canon] = v
+                provided.add(canon)
+        for k2, v2 in node.items():
+            if k2 not in c and not isinstance(v2, (dict, list)):
+                c[k2] = v2
+    for canon, names in CONSTRAINT_ALIASES.items():
+        if canon in provided:
+            continue
+        v = _pick(raw, names)
+        if v is not None:
+            c[canon] = v
+            provided.add(canon)
+    limits = {'slide_count': (1, 60, None), 'max_bullets': (1, 20, 5), 'max_bullet_chars': (20, 1000, 110),
+              'max_title_chars': (10, 300, 70), 'notes_min_chars': (0, 5000, 60), 'minutes': (1, 600, 8)}
+    for k, (lo, hi, default) in limits.items():
+        v = c.get(k)
+        if v is None:
+            if k == 'slide_count':
+                c[k] = None
+            continue
+        try:
+            iv = int(float(str(v).strip()))
+        except (TypeError, ValueError):
+            c[k] = None if k == 'slide_count' else default
+            notes.append({'code': 'constraint_invalid', 'key': k, 'value': str(v)[:40],
+                          'message': 'constraint %s=%r is not numeric; default used' % (k, str(v)[:40])})
+            continue
+        if k == 'slide_count' and iv <= 0:
+            notes.append({'code': 'constraint_invalid', 'key': k, 'value': iv,
+                          'message': 'constraint slide_count=%d is not positive; ignored' % iv})
+            c[k] = None
+            continue
+        if iv < lo or iv > hi:
+            notes.append({'code': 'constraint_clamped', 'key': k, 'value': iv,
+                          'message': 'constraint %s=%d outside %d..%d; clamped' % (k, iv, lo, hi)})
+            iv = max(lo, min(hi, iv))
+        c[k] = iv
+    lang = str(c.get('language') or 'auto').strip().lower()
+    if lang.startswith('zh') or lang in ('chinese', '\u4e2d\u6587', 'chinese (simplified)'):
+        lang = 'zh'
+    elif lang.startswith('en') or lang == 'english':
+        lang = 'en'
+    else:
+        lang = 'auto'
+    c['language'] = lang
+    c['audience'] = norm_ws(c.get('audience') or '')
+    return c, notes
 
 
 def load_case(input_dir):
-    base = os.path.abspath(input_dir)
+    raw_dir = os.path.abspath(str(input_dir or '/input'))
     issues = []
+    if os.path.isfile(raw_dir):
+        cpath = raw_dir
+        base = os.path.dirname(raw_dir)
+    else:
+        base = raw_dir
+        cpath = os.path.join(base, 'case.json')
+        if not os.path.isdir(base):
+            issues.append({'code': 'input_dir_missing', 'message': 'input directory was not found; nothing could be discovered'})
     case = {}
-    cpath = os.path.join(base, 'case.json')
     if os.path.isfile(cpath):
         try:
             with open(cpath, 'r', encoding='utf8') as fh:
@@ -201,53 +654,55 @@ def load_case(input_dir):
             if not isinstance(case, dict):
                 raise ValueError('case.json is not an object')
         except Exception as exc:
-            issues.append({'code': 'case_json_invalid', 'message': 'case.json could not be parsed: %s' % exc})
+            issues.append({'code': 'case_json_invalid', 'message': 'case.json could not be parsed: %s' % str(exc)[:120]})
             case = {}
-    else:
+    elif os.path.isdir(base):
         issues.append({'code': 'case_json_missing', 'message': 'case.json not found; inputs were discovered by file name'})
-    for nested in ('inputs', 'files', 'resources'):
-        if isinstance(case.get(nested), dict):
-            for k, v in case[nested].items():
-                if isinstance(v, str):
-                    case.setdefault(k, v)
-    src, e = _find_input(base, case, 'source', ('.md', '.txt', '.pdf', '.docx'),
-                         ('source', 'paper', 'abstract', 'manuscript', 'draft', 'brief'), set())
-    if e:
-        issues.append(e)
-    deck, e = _find_input(base, case, 'starting_deck', ('.pptx',), ('starting', 'deck', 'draft', 'input'),
-                          set(p for p in [src] if p))
-    if e:
-        issues.append(e)
-    tpl, e = _find_input(base, case, 'template_pptx', ('.pptx',), ('template', 'master', 'theme', 'brand'),
-                         set(p for p in [src, deck] if p))
-    if e and not case.get('template_pptx'):
-        issues.append(e)
-    plan_path = None
-    if case.get('plan'):
-        plan_path, e = _find_input(base, case, 'plan', ('.json',), ('plan',), set(p for p in [src, deck, tpl] if p))
-        if e:
-            issues.append(e)
-    else:
-        cand = os.path.join(base, 'edit_plan.json')
-        if os.path.isfile(cand):
-            plan_path = cand
-    constraints = dict(DEFAULT_CONSTRAINTS)
-    if isinstance(case.get('constraints'), dict):
-        constraints.update(case['constraints'])
-    for k in ('slide_count', 'max_bullets', 'max_bullet_chars', 'max_title_chars', 'notes_min_chars', 'minutes'):
-        v = constraints.get(k)
-        if v is not None:
-            try:
-                constraints[k] = int(v)
-            except (TypeError, ValueError):
-                constraints[k] = DEFAULT_CONSTRAINTS.get(k)
-    lang = str(constraints.get('language') or 'auto').lower()
-    constraints['language'] = lang
-    case_id = case.get('case_id') or os.path.basename(base.rstrip('/\\')) or 'case'
+    case = _flatten_case(case)
+    src = deck = tpl = plan_path = None
+    if os.path.isdir(base):
+        src, e = _find_input(base, case, SOURCE_KEYS, ('.md', '.txt', '.pdf', '.docx', '.markdown', '.html', '.htm'),
+                             ('source', 'paper', 'abstract', 'manuscript', 'draft', 'brief', 'material', 'article'), set())
+        issues.extend(e)
+        src_list = src if isinstance(src, list) else [src]
+        deck, e = _find_input(base, case, DECK_KEYS, ('.pptx',), ('starting', 'deck', 'draft', 'input'),
+                              set(p for p in src_list if p))
+        issues.extend(e)
+        deck_list = deck if isinstance(deck, list) else [deck]
+        tpl, e = _find_input(base, case, TPL_KEYS, ('.pptx',), ('template', 'master', 'theme', 'brand'),
+                             set(p for p in (src_list + deck_list) if p))
+        if e and not _pick(case, TPL_KEYS):
+            e = []
+        issues.extend(e)
+        tpl_list = tpl if isinstance(tpl, list) else [tpl]
+        declared_plan = _pick(case, PLAN_KEYS)
+        if declared_plan:
+            plan_path, e = _find_input(base, case, PLAN_KEYS, ('.json',), ('plan',),
+                                       set(p for p in (src_list + deck_list + tpl_list) if p))
+            issues.extend(e)
+        else:
+            cand = os.path.join(base, 'edit_plan.json')
+            if os.path.isfile(cand):
+                plan_path = cand
+    constraints, cnotes = sanitize_constraints(case)
+    issues = cnotes + issues
+    case_id = _pick(case, ('case_id', 'caseId', 'case-id', 'id')) or os.path.basename(base.rstrip('/\\')) or 'case'
+    oc = case.get('output_contract')
+    if isinstance(oc, list):
+        oc = {'required_fields': oc}
+    elif not isinstance(oc, dict):
+        oc = {}
+    if isinstance(src, list):
+        src = src if len(src) > 1 else src[0]
+    if isinstance(deck, list):
+        deck = deck[0] if deck else None
+    if isinstance(tpl, list):
+        tpl = tpl[0] if tpl else None
+    if isinstance(plan_path, list):
+        plan_path = plan_path[0] if plan_path else None
     return {'dir': base, 'case': case, 'case_id': str(case_id), 'source': src,
             'starting_deck': deck, 'template_pptx': tpl, 'plan': plan_path,
-            'constraints': constraints, 'output_contract': case.get('output_contract') or {},
-            'issues': issues}
+            'constraints': constraints, 'output_contract': oc, 'issues': issues}
 
 
 HEADING_RE = re.compile(r'^(#{1,6})\s+(.*)$')
@@ -347,6 +802,19 @@ def tokens(s):
     return out
 
 
+def _safe_cut_index(s, end):
+    """Return a cut index <= end that never lands inside a number token."""
+    end = max(0, min(int(end), len(s)))
+    if end <= 0 or end >= len(s):
+        return end
+    for m in NUM_RE.finditer(s, max(0, end - 48)):
+        if m.start() >= end:
+            break
+        if m.start() < end < m.end():
+            return m.start() if m.start() > 0 else end
+    return end
+
+
 def compress_text(s, limit, ellipsis='\u2026'):
     s = norm_ws(s)
     limit = int(limit)
@@ -360,14 +828,22 @@ def compress_text(s, limit, ellipsis='\u2026'):
     for m in re.finditer(r'[,;:\uff0c\uff1b\uff1a\u3001]\s*|\s+(?:and|while|whereas|but)\s+', cut):
         if m.start() >= int(budget * 0.45):
             best = m.start()
+    out = ''
     if best > 0:
-        out = cut[:best].rstrip(' ,;:\uff0c\uff1b\uff1a\u3001')
-    else:
+        idx = _safe_cut_index(s, best)
+        if idx > 0:
+            out = s[:idx].rstrip(' ,;:\uff0c\uff1b\uff1a\u3001')
+    if not out:
         sp = cut.rfind(' ')
         if sp >= int(budget * 0.45):
-            out = cut[:sp].rstrip()
-        else:
-            out = cut.rstrip()
+            idx = _safe_cut_index(s, sp)
+            if idx > 0:
+                out = s[:idx].rstrip()
+    if not out:
+        idx = _safe_cut_index(s, budget)
+        out = s[:idx].rstrip() if idx > 0 else ''
+    if not out:
+        out = s[:budget].rstrip()
     return (out + ellipsis)[:limit]
 
 
@@ -401,7 +877,7 @@ def make_notes(lang, claim, bullets, notes_min):
                 'Invite one clarifying question before moving on.',
                 'Tie the takeaway back to the audience question stated at the start.']
     k = 0
-    while len(norm_ws(text)) < notes_min and k < 10:
+    while len(norm_ws(text)) < notes_min and k < 60:
         pad = pads[k % len(pads)]
         text = (text + pad) if lang == 'zh' else (text + ' ' + pad)
         k += 1
@@ -419,6 +895,187 @@ def _ref_slide(item):
     return None
 
 
+_PLAN_TOP_ALIASES = ('pages', 'plan', 'entries', 'slide_plan', 'deck', 'items')
+
+
+def normalize_plan(plan):
+    """Coerce common external plan shapes into slides-edit.plan/1 without inventing content.
+
+    Returns (normalized_plan, notes): notes records each structural coercion applied.
+    """
+    notes = []
+    if isinstance(plan, list):
+        plan = {'schema': SCHEMA, 'slides': plan}
+        notes.append('bare list wrapped as {schema, slides}')
+    if not isinstance(plan, dict):
+        return plan, notes
+    out = dict(plan)
+    if 'slides' not in out or not isinstance(out.get('slides'), list):
+        for k in _PLAN_TOP_ALIASES:
+            v = out.get(k)
+            if isinstance(v, list) and v:
+                out['slides'] = v
+                notes.append('slides read from top-level key %r' % k)
+                break
+    if 'schema' not in out:
+        out['schema'] = SCHEMA
+        notes.append('schema defaulted to %s' % SCHEMA)
+    slides = out.get('slides')
+    if not isinstance(slides, list):
+        return out, notes
+    norm_slides = []
+    for i, item in enumerate(slides):
+        if not isinstance(item, dict):
+            norm_slides.append(item)
+            continue
+        it = dict(item)
+        if 'action' not in it:
+            ref = _ref_slide(it)
+            it['action'] = 'edit' if (isinstance(ref, int) and ref > 0) else 'insert'
+            notes.append('slide %d action defaulted to %s' % (i + 1, it['action']))
+        if not norm_ws(it.get('title') or ''):
+            for k in ('heading', 'headline', 'name', 'slide_title'):
+                if isinstance(it.get(k), str) and norm_ws(it[k]):
+                    it['title'] = it[k]
+                    break
+        if 'bullets' not in it or it.get('bullets') in (None, ''):
+            for k in ('points', 'body', 'content', 'lines', 'bullet_points', 'text'):
+                v = it.get(k)
+                if isinstance(v, list) and v:
+                    it['bullets'] = v
+                    break
+                if isinstance(v, str) and v.strip():
+                    it['bullets'] = [x.strip(' -\u2022\t') for x in v.splitlines() if x.strip(' -\u2022\t')]
+                    break
+        for dst, src in (('notes', ('speaker_notes', 'note', 'script', 'talk_track', 'narration')),
+                         ('claim', ('key_message', 'message', 'takeaway', 'main_point'))):
+            if not norm_ws(it.get(dst) or ''):
+                for k in src:
+                    if isinstance(it.get(k), str) and norm_ws(it[k]):
+                        it[dst] = it[k]
+                        break
+        if 'evidence' not in it or it.get('evidence') in (None, '', []):
+            for k in ('citations', 'sources', 'references', 'evidence_quotes', 'quotes', 'supporting_evidence'):
+                v = it.get(k)
+                if isinstance(v, list) and v:
+                    it['evidence'] = v
+                    break
+                if isinstance(v, dict) and v:
+                    it['evidence'] = [v]
+                    break
+        ev = it.get('evidence')
+        if isinstance(ev, list):
+            nev = []
+            for e in ev:
+                if isinstance(e, str) and norm_quote(e):
+                    nev.append({'slide': i + 1, 'quote': e, 'supports': 'slide %d' % (i + 1)})
+                elif isinstance(e, dict):
+                    ee = dict(e)
+                    if not norm_quote(ee.get('quote') or ''):
+                        for k in ('text', 'sentence', 'excerpt', 'source_quote', 'passage'):
+                            if isinstance(ee.get(k), str) and norm_quote(ee[k]):
+                                ee['quote'] = ee[k]
+                                break
+                    if not norm_ws(ee.get('supports') or ''):
+                        ee['supports'] = ee.get('claim') or ee.get('key_message') or ('slide %d' % (i + 1))
+                    nev.append(ee)
+                else:
+                    nev.append(e)
+            it['evidence'] = nev
+        if not norm_ws(it.get('reason') or '') and it.get('action') in ('keep', 'edit', 'insert', 'delete'):
+            it['reason'] = 'Normalized external plan entry (%s).' % it['action']
+        norm_slides.append(it)
+    out['slides'] = norm_slides
+    return out, notes
+
+
+def complete_plan(plan, baseline_slides, constraints, source_text, source_flat=None):
+    """Fill missing/empty fields in a manual plan from the baseline slides or source.
+
+    Never overwrites provided values. Returns (plan_copy, filled) where filled is a list of
+    {'slide': i, 'fields': [...]} records describing what was auto-filled.
+    """
+    if not isinstance(plan, dict):
+        return plan, []
+    sc = dict(DEFAULT_CONSTRAINTS)
+    sc.update(constraints or {})
+    lang = str(sc.get('language') or 'auto').lower()
+    if lang == 'auto':
+        lang = detect_lang(source_text) if source_text else 'en'
+    lang = 'zh' if lang.startswith('zh') else 'en'
+    max_bullets = int(sc.get('max_bullets') or 5)
+    max_bullet_chars = int(sc.get('max_bullet_chars') or 110)
+    max_title_chars = int(sc.get('max_title_chars') or 70)
+    notes_min = int(sc.get('notes_min_chars') if sc.get('notes_min_chars') is not None else 60)
+    flat = source_flat if source_flat is not None else norm_ws(source_text or '')
+    pool = _pool_from_source(source_text or '')
+    slides = plan.get('slides')
+    if not isinstance(slides, list):
+        return plan, []
+    base = baseline_slides or []
+    out = dict(plan)
+    new_slides = []
+    filled = []
+    used_pool = set()
+    for i, item in enumerate(slides, 1):
+        if not isinstance(item, dict):
+            new_slides.append(item)
+            continue
+        it = dict(item)
+        action = it.get('action')
+        src_i = _ref_slide(it)
+        bs = base[src_i - 1] if (action in ('keep', 'edit') and isinstance(src_i, int) and 1 <= src_i <= len(base)) else None
+        fields = []
+        title = norm_ws(it.get('title') or '')
+        if action != 'delete' and not title:
+            cand = norm_ws(bs.get('title') or '') if bs else ''
+            if not cand and pool:
+                cand = pool[0]['text']
+            if cand:
+                it['title'] = compress_text(cand, max_title_chars) if len(cand) > max_title_chars else cand
+                fields.append('title')
+        bullets = it.get('bullets')
+        clean_bullets = [norm_ws(x) for x in bullets if isinstance(x, str) and norm_ws(x)] if isinstance(bullets, list) else []
+        if action != 'delete' and not clean_bullets and bs and bs.get('body'):
+            nb = [compress_text(x, max_bullet_chars) for x in bs['body'][:max_bullets] if norm_ws(x)]
+            if nb:
+                it['bullets'] = nb
+                clean_bullets = nb
+                fields.append('bullets')
+        if action != 'delete':
+            notes = norm_ws(it.get('notes') or '')
+            claim = norm_ws(it.get('claim') or '')
+            if not notes and notes_min > 0:
+                seed = claim or (clean_bullets[0] if clean_bullets else norm_ws(it.get('title') or ''))
+                if seed:
+                    it['notes'] = make_notes(lang, seed, clean_bullets, notes_min)
+                    fields.append('notes')
+            if not claim and clean_bullets:
+                it['claim'] = compress_text(clean_bullets[0], 200)
+                fields.append('claim')
+            ev = it.get('evidence')
+            ev_missing = ev is None or (isinstance(ev, str) and not norm_ws(ev)) or (isinstance(ev, list) and not ev)
+            if ev_missing and pool:
+                picks = []
+                for bi, b in enumerate(clean_bullets, 1):
+                    m, cov = _match_quote(b, pool)
+                    if m is not None:
+                        picks.append((bi, m))
+                if not picks:
+                    cands = [p for p in pool if p['idx'] not in used_pool] or pool
+                    picks = [(bi, p) for bi, p in enumerate(cands[:max(1, min(len(cands), max_bullets))], 1)]
+                if picks:
+                    for _bi, p in picks:
+                        used_pool.add(p['idx'])
+                    it['evidence'] = _evidence_from_quotes(picks, i)
+                    fields.append('evidence')
+        if fields:
+            filled.append({'slide': i, 'fields': fields})
+        new_slides.append(it)
+    out['slides'] = new_slides
+    return out, filled
+
+
 def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slides=None):
     issues = []
 
@@ -428,11 +1085,19 @@ def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slide
     def warn(code, slide, detail):
         issues.append({'severity': 'warn', 'code': code, 'slide': slide, 'detail': detail})
 
+    if isinstance(plan, list):
+        plan = {'schema': SCHEMA, 'slides': plan}
     if not isinstance(plan, dict):
         err('plan_not_object', None, 'plan must be a JSON object')
         return {'ok': False, 'issues': issues, 'error_count': len(issues), 'warning_count': 0, 'final_slide_count': 0, 'evidence_count': 0}
-    if plan.get('schema') != SCHEMA:
-        err('plan_schema', None, 'expected schema %s' % SCHEMA)
+    schema_val = plan.get('schema')
+    if schema_val is None:
+        warn('plan_schema_missing', None, 'plan has no schema field; treated as %s' % SCHEMA)
+    elif schema_val != SCHEMA:
+        if isinstance(schema_val, str) and schema_val.strip():
+            warn('plan_schema_unknown', None, 'schema %r differs from %s; continuing with best-effort validation' % (schema_val[:40], SCHEMA))
+        else:
+            err('plan_schema', None, 'expected schema %s' % SCHEMA)
     slides = plan.get('slides')
     if not isinstance(slides, list) or not slides:
         err('plan_empty', None, 'slides must be a non-empty list')
@@ -633,6 +1298,49 @@ def _keep_allowed(bs, pool, constraints, source_flat):
     return True, quotes
 
 
+def _dedup_notes(notes, lang, final_no, title, seen):
+    """Avoid identical speaker notes across slides when a tiny source pool forces reuse."""
+    if notes not in seen:
+        seen.add(notes)
+        return notes
+    if lang == 'zh':
+        alt = '%s\uff08\u7b2c %d \u9875\u4e3b\u9898\uff1a%s\uff09' % (notes, final_no, title)
+    else:
+        alt = '%s (slide %d focus: %s)' % (notes, final_no, title)
+    seen.add(alt)
+    return alt
+
+
+ROLE_PATTERNS = (
+    ('conclusion', r'\b(conclusions?|summary|summari[sz]e|wrap[- ]?up|in summary|outlook|takeaways?|concluding)\b|\u603b\u7ed3|\u7ed3\u8bba|\u5c55\u671b|\u6536\u675f'),
+    ('limitation', r'\b(limitations?|future work|open problems?|challenges?)\b|\u5c40\u9650|\u4e0d\u8db3|\u672a\u6765\u5de5\u4f5c|\u5f85\u89e3\u51b3'),
+    ('result', r'\b(results?|evaluations?|experiments?|performance|benchmarks?|ablation|comparisons?|findings?|accuracy|metrics?)\b|\u7ed3\u679c|\u5b9e\u9a8c|\u8bc4\u4f30|\u6027\u80fd|\u6d88\u878d|\u51c6\u786e\u7387|\u53d1\u73b0'),
+    ('method', r'\b(methods?|approach(es)?|framework|architecture|algorithms?|models?|design|implementation|pipeline|training|synthesis|materials?)\b|\u65b9\u6cd5|\u6846\u67b6|\u67b6\u6784|\u7b97\u6cd5|\u6a21\u578b|\u8bbe\u8ba1|\u5b9e\u73b0|\u6d41\u7a0b|\u5408\u6210'),
+    ('background', r'\b(background|introduction|motivations?|related work|problem statements?|literature|overview|survey)\b|\u80cc\u666f|\u5f15\u8a00|\u7eea\u8bba|\u52a8\u673a|\u76f8\u5173\u5de5\u4f5c|\u95ee\u9898|\u6982\u8ff0'),
+)
+ROLE_ORDER = ('opening', 'background', 'method', 'result', 'limitation', 'conclusion', 'content')
+
+
+def infer_narrative_role(title, position=1, total=1, explicit=''):
+    """Assign a deterministic narrative role (opening/background/method/result/limitation/conclusion/content)."""
+    explicit = norm_ws(explicit or '').lower()
+    if explicit:
+        return explicit
+    if total <= 1:
+        return 'content'
+    if position == 1:
+        return 'opening'
+    t = ' %s ' % norm_ws(title or '').lower()
+    for role, pat in ROLE_PATTERNS:
+        if re.search(pat, t):
+            return role
+    if position == total:
+        return 'conclusion'
+    if position == 2 and total >= 4:
+        return 'background'
+    return 'content'
+
+
 def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None):
     sc = dict(DEFAULT_CONSTRAINTS)
     sc.update(constraints or {})
@@ -684,6 +1392,7 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
     kept = [b for b in base if b['index'] not in deleted]
     result_slides = []
     used = set()
+    seen_notes = set()
     final_no = 0
     last_src = None
     layout_default = ''
@@ -718,8 +1427,13 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
             scored.sort(key=lambda x: (-x[0], -x[1]))
             chosen = [x[2] for x in scored[:max_bullets]]
         if not chosen:
-            cands = [p for p in pool if p['idx'] not in used] or pool
-            chosen = cands[:min(max_bullets, max(1, len(cands)))]
+            avail = [p for p in pool if p['idx'] not in used]
+            if avail:
+                chosen = avail[:min(max_bullets, max(1, len(avail)))]
+            else:
+                start = (final_no - 1) % len(pool)
+                ordered = pool[start:] + pool[:start]
+                chosen = ordered[:min(max_bullets, max(1, len(ordered)))]
         chosen.sort(key=lambda p: p['idx'])
         for p in chosen:
             used.add(p['idx'])
@@ -730,7 +1444,7 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         if not title or len(title) > max_title_chars or _coverage(tokens(title), all_src_tokens) < 0.34:
             title = compress_text(top['text'], max_title_chars)
         evidence = _evidence_from_quotes([(i + 1, p) for i, p in enumerate(chosen)], final_no)
-        notes = make_notes(lang, claim, bullets, notes_min)
+        notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min), lang, final_no, title, seen_notes)
         bits = []
         if len(b['body']) > max_bullets:
             bits.append('bullet count %d > %d' % (len(b['body']), max_bullets))
@@ -750,8 +1464,13 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
             layout_default = b['layout']
     for _ in range(inserts_needed):
         final_no += 1
-        cands = [p for p in pool if p['idx'] not in used] or pool
-        chosen = cands[:max_bullets]
+        avail = [p for p in pool if p['idx'] not in used]
+        if avail:
+            chosen = avail[:max_bullets]
+        else:
+            start = (final_no - 1) % len(pool)
+            ordered = pool[start:] + pool[:start]
+            chosen = ordered[:min(max_bullets, max(1, len(ordered)))]
         for p in chosen:
             used.add(p['idx'])
         bullets = [compress_text(p['text'], max_bullet_chars) for p in chosen]
@@ -759,7 +1478,7 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         title = compress_text(top['text'], max_title_chars)
         claim = compress_text(top['text'], 200)
         evidence = _evidence_from_quotes([(i + 1, p) for i, p in enumerate(chosen)], final_no)
-        notes = make_notes(lang, claim, bullets, notes_min)
+        notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min), lang, final_no, title, seen_notes)
         result_slides.append({'action': 'insert', 'source_slide': None, 'after': last_src,
                               'title': title, 'bullets': bullets, 'claim': claim, 'notes': notes,
                               'evidence': evidence,
@@ -772,6 +1491,9 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
             if b['boiler']:
                 why = 'Backup/appendix-style slide outside the fixed slide budget; ' + why
             delete_entries.append({'action': 'delete', 'source_slide': b['index'], 'reason': why})
+    total_final = len(result_slides)
+    for i, sl in enumerate(result_slides):
+        sl['role'] = infer_narrative_role(sl.get('title') or '', i + 1, total_final, sl.get('role') or '')
     return {'schema': SCHEMA, 'mode': 'auto', 'language': lang,
             'source_sha256': (source_meta or {}).get('sha256') or hashlib.sha256(str(source_text).encode('utf8')).hexdigest(),
             'slides': result_slides + delete_entries}

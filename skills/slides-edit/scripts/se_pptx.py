@@ -19,6 +19,7 @@ R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
 CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
 XML = 'http://www.w3.org/XML/1998/namespace'
+CHART_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
 
 for _p, _u in (('a', A), ('p', P), ('r', R)):
     ET.register_namespace(_p, _u)
@@ -322,7 +323,7 @@ def _run_props(tx):
 
 def parse_slide(deck, part):
     raw = deck.parts.get(part, b'')
-    out = {'part': part, 'placeholders': [], 'pictures': [], 'shapes': [], 'has_sldnum': False, 'raw_sha': sha(raw)}
+    out = {'part': part, 'placeholders': [], 'pictures': [], 'charts': [], 'shapes': [], 'has_sldnum': False, 'raw_sha': sha(raw)}
     rels = read_rels(deck, part)
     root = None
     if raw:
@@ -367,6 +368,22 @@ def parse_slide(deck, part):
                    'sha': sha(deck.parts[tgt]) if tgt and tgt in deck.parts else None}
             out['pictures'].append(pic)
             out['shapes'].append(pic)
+        elif el.tag == P_('graphicFrame'):
+            cnv = el.find('.//' + P_('cNvPr'))
+            name = (cnv.get('name') or '') if cnv is not None else ''
+            chart_el = el.find('.//' + '{%s}chart' % CHART_NS)
+            if chart_el is not None:
+                rid = chart_el.get(R_('id'))
+                rel = rels.get(rid) if rid else None
+                tgt = resolve_target(part, rel) if rel else None
+                ch = {'kind': 'chart', 'id': cnv.get('id') if cnv is not None else None,
+                      'name': name, 'rid': rid, 'target': tgt, 'xfrm': _xfrm(el)}
+                out['charts'].append(ch)
+                out['shapes'].append(ch)
+            else:
+                out['shapes'].append({'kind': 'graphicFrame',
+                                      'id': cnv.get('id') if cnv is not None else None,
+                                      'name': name, 'xfrm': _xfrm(el)})
     return out, rels, root
 
 
@@ -534,6 +551,7 @@ def summary(deck):
                        'layout_name': lay.get('name', ''), 'title': title, 'body': body,
                        'notes': notes, 'notes_part': notes_part, 'has_sldnum': sl['has_sldnum'],
                        'placeholders': sl['placeholders'], 'pictures': sl['pictures'],
+                       'charts': sl.get('charts', []),
                        'shape_count': len(sl['shapes']), 'raw_sha': sl['raw_sha']})
     theme_fonts, theme_colors, layout_fonts = set(), set(), set()
     for lay in layouts.values():

@@ -1,4 +1,4 @@
-"""se_check.py - layout/overflow estimation, verification checks V01-V15, render preview and naive baseline."""
+"""se_check.py - layout/overflow estimation, verification checks V01-V17, render preview and naive baseline."""
 import hashlib
 import html
 import json
@@ -104,6 +104,7 @@ def slide_records(deck):
                      'footer': footer, 'has_sldnum': sl['has_sldnum'],
                      'pictures': [{'name': p.get('name'), 'target': p.get('target'), 'crop': p.get('crop'),
                                    'xfrm': p.get('xfrm'), 'sha': p.get('sha')} for p in sl['pictures']],
+                     'charts': [{'name': c.get('name'), 'target': c.get('target')} for c in (sl.get('charts') or [])],
                      'raw_sha': sl['raw_sha']})
     return recs
 
@@ -565,13 +566,32 @@ _BANNED_PATTERNS = [
 
 
 def check_privacy(out_dir):
+    """Scan outputs for sensitive-looking patterns.
+
+    source_normalized.txt is a verbatim mirror of the user-provided source and is exempt from the
+    filename scan; any pattern elsewhere that is verbatim source content is downgraded to a warn
+    (privacy_source_verbatim) so legitimate source text (author emails, repo paths) is kept for
+    evidence fidelity while leaks introduced by the tool still fail.
+    """
     hits = []
     scanned = 0
+    exempt = []
+    src_raw = ''
+    src_path = os.path.join(out_dir, 'source_normalized.txt')
+    if os.path.isfile(src_path):
+        try:
+            with open(src_path, 'r', encoding='utf8', errors='replace') as fh:
+                src_raw = fh.read()
+            exempt.append('source_normalized.txt')
+        except OSError:
+            src_raw = ''
     for root, dirs, files in os.walk(out_dir):
         dirs.sort()
         for fn in sorted(files):
             p = os.path.join(root, fn)
             rel = os.path.relpath(p, out_dir).replace('\\', '/')
+            if rel == 'source_normalized.txt':
+                continue
             if fn.lower().endswith(('.pptx', '.png', '.jpg', '.jpeg', '.pdf', '.gif', '.zip')):
                 continue
             try:
@@ -584,8 +604,9 @@ def check_privacy(out_dir):
             text = data.decode('utf8', 'replace')
             scanned += 1
             for kind, rx in _BANNED_PATTERNS:
-                if rx.search(text):
-                    hits.append({'file': rel, 'kind': kind})
+                m = rx.search(text)
+                if m:
+                    hits.append({'file': rel, 'kind': kind, 'source': bool(src_raw) and m.group(0) in src_raw})
     deck_path = os.path.join(out_dir, 'deck.pptx')
     if os.path.isfile(deck_path):
         try:
@@ -594,20 +615,32 @@ def check_privacy(out_dir):
                 if n.endswith(('.xml', '.rels')):
                     text = d.parts[n].decode('utf8', 'replace')
                     for kind, rx in _BANNED_PATTERNS:
-                        if rx.search(text):
-                            hits.append({'file': 'deck.pptx!' + n, 'kind': kind})
+                        m = rx.search(text)
+                        if m:
+                            hits.append({'file': 'deck.pptx!' + n, 'kind': kind,
+                                         'source': bool(src_raw) and m.group(0) in src_raw})
         except Exception:
             pass
     issues = []
     seen = set()
     for h in hits:
+        if h.get('source'):
+            key = (h['file'], h['kind'], 'source')
+            if key in seen:
+                continue
+            seen.add(key)
+            issues.append({'code': 'privacy_source_verbatim', 'severity': 'warn',
+                           'detail': 'sensitive-looking pattern (%s) in %s is verbatim source content; kept for evidence fidelity' % (h['kind'], h['file'])})
+            continue
         key = (h['file'], h['kind'])
         if key in seen:
             continue
         seen.add(key)
         issues.append({'code': 'privacy_' + h['kind'], 'severity': 'error',
                        'detail': 'sensitive-looking pattern (%s) found in %s' % (h['kind'], h['file'])})
-    return issues, {'files_scanned': scanned, 'hits': len(seen)}
+    errs = sum(1 for i in issues if i['severity'] == 'error')
+    warns = len(issues) - errs
+    return issues, {'files_scanned': scanned, 'hits': errs, 'source_verbatim': warns, 'exempt': exempt}
 
 
 def write_preview_html(deck, out_dir, constraints=None, density=None):
@@ -858,8 +891,80 @@ def _load_json(path):
         return None, str(exc)
 
 
+_FIG_CITE_RE = re.compile(r'(?i)\b(?:fig(?:ure)?\.?|table|tab\.?)\s*([0-9]+[a-z]?)\b')
+
+
+def _fig_cites(text):
+    keys = []
+    for m in _FIG_CITE_RE.finditer(text or ''):
+        key = ('fig' if m.group(0).lower().startswith('fig') else 'tab') + m.group(1).lower()
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def figure_audit(deck, source_flat='', evidence_map=None):
+    """Audit figure/table citations against embedded pictures/charts on each final slide.
+
+    Bitmaps cannot be re-plotted into data offline; the tool never fabricates images. This audit
+    marks cited-but-not-embedded slides (citation-only handling) and embedded media without a citation.
+    """
+    recs = slide_records(deck)
+    media_parts = sorted(n for n in deck.parts if n.startswith('ppt/media/'))
+    source_mentions = _fig_cites(source_flat or '')
+    ev_items = evidence_map.get('items') if isinstance(evidence_map, dict) else []
+    by_slide = {}
+    for it in (ev_items or []):
+        if not isinstance(it, dict):
+            continue
+        sl = it.get('slide')
+        for k in ('figure', 'table'):
+            v = it.get(k)
+            if isinstance(v, str) and v.strip():
+                keys = _fig_cites(v) or [v.strip().lower()]
+                bucket = by_slide.setdefault(sl, [])
+                for key in keys:
+                    if key not in bucket:
+                        bucket.append(key)
+    slides = []
+    for r in recs:
+        keys = _fig_cites(' '.join([r['title']] + r['bullets']))
+        for k in by_slide.get(r['index'], []):
+            if k not in keys:
+                keys.append(k)
+        pics = len(r.get('pictures') or [])
+        charts = len(r.get('charts') or [])
+        embedded = bool(pics or charts)
+        if keys and not embedded:
+            note = 'figure/table cited on slide but no picture or chart is embedded; citation-only handling (no fabricated bitmap)'
+        elif keys and embedded:
+            note = 'figure/table cited and slide carries embedded picture/chart'
+        elif embedded:
+            note = 'slide carries embedded media without a figure/table citation'
+        else:
+            note = 'no figure/table citation or embedded media'
+        slides.append({'slide': r['index'], 'title': r['title'], 'citations': keys,
+                       'pictures': pics, 'charts': charts,
+                       'media_parts': sorted(set(str(p.get('target') or '') for p in (r.get('pictures') or []) if p.get('target'))),
+                       'embedded': embedded, 'note': note})
+    return {'schema': 'slides-edit.figure_audit/1',
+            'source_mentions': source_mentions,
+            'media_parts': media_parts,
+            'slides': slides,
+            'cited_without_embed': [x['slide'] for x in slides if x['citations'] and not x['embedded']],
+            'bitmap_data_policy': 'bitmap charts/tables cannot be converted to data offline; the tool keeps images byte-identical, never fabricates replacements, and records citation-only slides here and in result.uncertainty.'}
+
+
+def page_standard_sha(title, bullets, notes):
+    """Canonical page-level text hash shared by page_standard.json and check V16."""
+    blob = '\n'.join([PL.norm_ws(title or '')] + [PL.norm_ws(b) for b in (bullets or [])] + [PL.norm_ws(notes or '')])
+    return hashlib.sha256(blob.encode('utf8')).hexdigest()
+
+
 def verify_dir(out_dir, case_dir=None, available_fonts=None):
     out_dir = os.path.abspath(out_dir)
+    if available_fonts is None:
+        available_fonts = probe_installed_fonts()
     all_issues = []
     results = {}
 
@@ -1221,6 +1326,98 @@ def verify_dir(out_dir, case_dir=None, available_fonts=None):
                     v15_issues.append({'code': 'deliverable_file_missing', 'severity': 'error',
                                        'detail': 'deliverable %s (%s) does not exist' % (k, rel)})
     add('V15', 'output_contract', v15_issues, v15_data)
+
+    v16_issues, v16_data = [], {}
+    ps, _e8 = _load_json(os.path.join(out_dir, 'page_standard.json'))
+    if not isinstance(ps, dict):
+        v16_issues.append({'code': 'page_standard_missing', 'severity': 'error',
+                           'detail': 'page_standard.json missing or unreadable'})
+    elif ps.get('schema') != 'slides-edit.page_standard/1':
+        v16_issues.append({'code': 'page_standard_schema', 'severity': 'error',
+                           'detail': 'page_standard.json schema must be slides-edit.page_standard/1'})
+    else:
+        ps_slides = ps.get('slides') or []
+        v16_data = {'slides': len(ps_slides), 'case_id': ps.get('case_id')}
+        if deck is not None:
+            recs16 = slide_records(deck)
+            if len(ps_slides) != len(recs16):
+                v16_issues.append({'code': 'page_standard_count_mismatch', 'severity': 'error',
+                                   'detail': 'page_standard lists %d slides but deck has %d' % (len(ps_slides), len(recs16))})
+            for i, rec in enumerate(recs16, 1):
+                if i - 1 >= len(ps_slides) or not isinstance(ps_slides[i - 1], dict):
+                    v16_issues.append({'code': 'page_standard_entry_missing', 'severity': 'error', 'slide': i,
+                                       'detail': 'page_standard has no entry for slide %d' % i})
+                    continue
+                ent = ps_slides[i - 1]
+                title = PL.norm_ws(ent.get('title') or '')
+                bullets = [PL.norm_ws(x) for x in (ent.get('bullets') or [])]
+                notes = PL.norm_ws(ent.get('notes') or '')
+                if title != PL.norm_ws(rec['title']):
+                    v16_issues.append({'code': 'page_standard_mismatch', 'severity': 'error', 'slide': i,
+                                       'detail': 'page_standard title differs from deck slide %d' % i})
+                if bullets != [PL.norm_ws(x) for x in rec['bullets']]:
+                    v16_issues.append({'code': 'page_standard_mismatch', 'severity': 'error', 'slide': i,
+                                       'detail': 'page_standard bullets differ from deck slide %d' % i})
+                if notes != PL.norm_ws(rec['notes']):
+                    v16_issues.append({'code': 'page_standard_mismatch', 'severity': 'error', 'slide': i,
+                                       'detail': 'page_standard notes differ from deck slide %d' % i})
+                want_sha = page_standard_sha(title, bullets, notes)
+                if ent.get('text_sha256') != want_sha:
+                    v16_issues.append({'code': 'page_standard_hash_mismatch', 'severity': 'error', 'slide': i,
+                                       'detail': 'page_standard text_sha256 for slide %d is inconsistent' % i})
+                if isinstance(evidence_map, dict) and ent.get('evidence_count') is not None:
+                    ev_count = sum(1 for it in (evidence_map.get('items') or [])
+                                   if isinstance(it, dict) and it.get('slide') == i)
+                    if int(ent.get('evidence_count') or 0) != ev_count:
+                        v16_issues.append({'code': 'page_standard_evidence_mismatch', 'severity': 'warn', 'slide': i,
+                                           'detail': 'page_standard evidence_count %s != evidence_map count %d' % (ent.get('evidence_count'), ev_count)})
+        else:
+            v16_issues.append({'code': 'page_standard_unverifiable', 'severity': 'error',
+                               'detail': 'deck.pptx missing; page standard cannot be compared with the deck'})
+    add('V16', 'page_standard_consistency', v16_issues, v16_data)
+
+    v17_issues, v17_data = [], {}
+    rl, _e9 = _load_json(os.path.join(out_dir, 'run_log.json'))
+    if not isinstance(rl, dict):
+        v17_issues.append({'code': 'run_log_missing', 'severity': 'error',
+                           'detail': 'run_log.json missing or unreadable'})
+    elif rl.get('schema') != 'slides-edit.run_log/1':
+        v17_issues.append({'code': 'run_log_schema', 'severity': 'error',
+                           'detail': 'run_log.json schema must be slides-edit.run_log/1'})
+    else:
+        steps17 = rl.get('steps') or []
+        names17 = [x.get('step') if isinstance(x, dict) else str(x) for x in steps17]
+        v17_data = {'steps': names17, 'final_sha256': rl.get('final_sha256'),
+                    'tool_version': rl.get('tool_version')}
+        for need in ('discover_input', 'read_source', 'plan', 'template', 'build', 'outputs', 'verification'):
+            if need not in names17:
+                v17_issues.append({'code': 'run_log_step_missing', 'severity': 'error',
+                                   'detail': 'run_log.json is missing step %r' % need})
+        if not rl.get('tool_version'):
+            v17_issues.append({'code': 'run_log_version_missing', 'severity': 'warn',
+                               'detail': 'run_log.json has no tool_version'})
+        if deck is not None:
+            actual17 = S.sha(deck.to_bytes())
+            if rl.get('final_sha256') != actual17:
+                v17_issues.append({'code': 'run_log_hash_mismatch', 'severity': 'error',
+                                   'detail': 'run_log final_sha256 does not match deck.pptx'})
+        if isinstance(result, dict) and rl.get('case_id') is not None and result.get('case_id') != rl.get('case_id'):
+            v17_issues.append({'code': 'run_log_case_mismatch', 'severity': 'error',
+                               'detail': 'run_log case_id %r != result case_id %r' % (rl.get('case_id'), result.get('case_id'))})
+        arts17 = rl.get('artifacts') or {}
+        if isinstance(arts17, dict):
+            for rel in sorted(arts17):
+                sha = arts17.get(rel)
+                fp = os.path.join(out_dir, rel)
+                if not os.path.isfile(fp):
+                    v17_issues.append({'code': 'run_log_artifact_missing', 'severity': 'warn',
+                                       'detail': 'run_log artifact %s does not exist' % rel})
+                    continue
+                with open(fp, 'rb') as fh:
+                    if sha and S.sha(fh.read()) != sha:
+                        v17_issues.append({'code': 'run_log_artifact_hash_mismatch', 'severity': 'warn',
+                                           'detail': 'run_log artifact hash for %s is stale' % rel})
+    add('V17', 'run_log_integrity', v17_issues, v17_data)
 
     return {'schema': 'slides-edit.verification/1',
             'ok': not any(i['severity'] == 'error' for i in all_issues),

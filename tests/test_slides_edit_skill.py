@@ -222,7 +222,7 @@ class EndToEndTest(TmpCase):
             self.assertIn(field, result)
             self.assertIsNotNone(result[field], field)
         self.assertTrue(result["verification"]["ok"])
-        self.assertEqual(len(result["verification"]["checks"]), 15)
+        self.assertEqual(len(result["verification"]["checks"]), 17)
         for rel in result["deliverables"].values():
             self.assertTrue((out / rel).is_file(), rel)
         deck = S.Deck.from_file(str(out / "deck.pptx"))
@@ -638,3 +638,296 @@ class CliContractTest(TmpCase):
         rc3, out3, err3 = run_cli("check-plan", "--case", case_dir)
         self.assertEqual(rc3, 0, out3)
         self.assertEqual(json.loads(out3)["plan_source"], "auto")
+
+class RobustnessTest(TmpCase):
+    def test_load_case_aliases_constraints_and_single_case_file(self):
+        d = self.tmp / "one"
+        d.mkdir()
+        (d / "src.md").write_text("# Topic\n\nAlpha 87.3% retained after 1200 cycles.\n", encoding="utf8")
+        cpath = d / "single.json"
+        jdump(cpath, {"caseId": "alias-1", "source_file": "src.md",
+                      "limits": {"max_points": 3, "slides": "4"},
+                      "output_contract": ["case_id", "status", "run_log"]})
+        c = PL.load_case(cpath)
+        self.assertEqual(c["case_id"], "alias-1")
+        self.assertTrue(c["source"] and c["source"].endswith("src.md"))
+        self.assertEqual(c["constraints"]["slide_count"], 4)
+        self.assertEqual(c["constraints"]["max_bullets"], 3)
+        self.assertEqual(c["output_contract"], {"required_fields": ["case_id", "status", "run_log"]})
+        bad = PL.sanitize_constraints({"constraints": {"max_bullets": "many", "slide_count": "abc"}})
+        self.assertEqual(bad[0]["max_bullets"], PL.DEFAULT_CONSTRAINTS["max_bullets"])
+        self.assertIsNone(bad[0]["slide_count"])
+        self.assertIn("constraint_invalid", [n.get("code") for n in bad[1]])
+        missing = PL.load_case(str(self.tmp / "no_such_dir_xyz"))
+        self.assertIn("input_dir_missing", [i.get("code") for i in missing["issues"]])
+
+    def test_template_only_and_blank_generation_runs(self):
+        case_dir = make_case(self.tmp / "tpl", overrides={
+            "starting_deck": "missing_starting.pptx", "plan": "missing_plan.json"})
+        out = self.tmp / "tpl_out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out, "--auto")
+        self.assertEqual(rc, 0, stdout + err)
+        self.assertEqual(json.loads(stdout)["status"], "ok")
+        res = jload(out / "result.json")
+        self.assertTrue(res["verification"]["ok"])
+        kinds = [u.get("kind") for u in res["uncertainty"]]
+        self.assertIn("generated_from_template_only", kinds)
+        for rel in ("deck.pptx", "page_standard.json", "figure_audit.json", "run_log.json",
+                    "template_input.pptx", "edit_plan.json"):
+            self.assertTrue((out / rel).is_file(), rel)
+        rl = jload(out / "run_log.json")
+        self.assertEqual(rl["schema"], "slides-edit.run_log/1")
+        self.assertEqual(len(rl["steps"]), 7)
+        self.assertIn("deck.pptx", rl["artifacts"])
+
+        bdir = self.tmp / "blank"
+        bdir.mkdir()
+        (bdir / "src.md").write_text(
+            "# Blank Topic\n\nElectrode A retained 87.3% after 1200 cycles.\n\n"
+            "Electrode B delivered 41 mAh g-1 at 5 A g-1.\n", encoding="utf8")
+        fields = ["case_id", "status", "slide_outline", "page_standard", "figure_audit", "run_log"]
+        jdump(bdir / "case.json", {"case_id": "blank-1", "source": "src.md",
+                                   "output_contract": {"required_fields": fields}})
+        bout = self.tmp / "blank_out"
+        rc2, stdout2, err2 = run_cli("run", "--case", bdir, "--out", bout, "--auto")
+        self.assertEqual(rc2, 0, stdout2 + err2)
+        res2 = jload(bout / "result.json")
+        self.assertEqual(res2["status"], "ok")
+        self.assertTrue(res2["verification"]["ok"])
+        self.assertIn("generated_without_starting_deck", [u.get("kind") for u in res2["uncertainty"]])
+        for f in fields:
+            self.assertIsNotNone(res2[f], f)
+        ps = jload(bout / "page_standard.json")
+        deck = S.Deck.from_file(str(bout / "deck.pptx"))
+        self.assertEqual(len(ps["slides"]), len(S.summary(deck)["slides"]))
+
+    def test_pdf_builtin_fallback_html_and_multisource(self):
+        d = self.tmp / "srcs"
+        d.mkdir()
+        pdf = (b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+               b"3 0 obj\n<< /Length 60 >>\nstream\nBT /F1 12 Tf 72 720 Td (Retention reached 87.3 percent.) Tj ET\n"
+               b"endstream\nendobj\n%%EOF\n")
+        pp = d / "paper.pdf"
+        pp.write_bytes(pdf)
+        o1, o2 = PL._pdf_external, PL._pdf_lib_extract
+        PL._pdf_external = lambda path: (None, None)
+        PL._pdf_lib_extract = lambda path: None
+        try:
+            txt, note = PL._read_pdf(str(pp))
+            self.assertIn("87.3 percent", txt)
+            self.assertIn("builtin", note)
+            rd = PL.read_source(str(pp))
+            self.assertEqual(rd["format"], "pdf")
+            self.assertEqual(rd["files"][0]["name"], "paper.pdf")
+            empty = d / "empty.pdf"
+            empty.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+            with self.assertRaises(PL.SourceError) as ctx:
+                PL._read_pdf(str(empty))
+            self.assertEqual(ctx.exception.code, "pdf_text_tool_missing")
+        finally:
+            PL._pdf_external, PL._pdf_lib_extract = o1, o2
+        hp = d / "page.html"
+        hp.write_text("<html><body><h1>Title</h1><p>Alpha &amp; beta 87.3%.</p>"
+                      "<script>bad()</script></body></html>", encoding="utf8")
+        hd = PL.read_source(str(hp))
+        self.assertEqual(hd["format"], "html")
+        self.assertIn("Alpha & beta 87.3%", hd["flat"])
+        self.assertNotIn("bad()", hd["text"])
+        tp = d / "notes.txt"
+        tp.write_text("Gamma 41 mAh g-1 at 5 A g-1.", encoding="utf8")
+        md = PL.read_source([str(tp), str(hp)])
+        self.assertEqual(len(md["files"]), 2)
+        self.assertEqual(md["files"][0]["name"], "notes.txt")
+        self.assertIn("Gamma 41 mAh g-1", md["flat"])
+        self.assertIn("Alpha & beta", md["flat"])
+        self.assertIn("+", md["format"])
+
+    def test_compress_text_and_safe_cut_preserve_numbers(self):
+        s = "The electrode retained 87.3% capacity after 1200 cycles at high rate"
+        idx = PL._safe_cut_index(s, 47)
+        self.assertLessEqual(idx, 47)
+        self.assertTrue("87.3%" in s[:idx] or idx <= s.index("87.3%"))
+        out = PL.compress_text(s, 50)
+        self.assertEqual(out, "The electrode retained 87.3% capacity after 1200\u2026")
+        self.assertLessEqual(len(out), 50)
+        self.assertEqual(PL.compress_text("short text", 50), "short text")
+
+    def test_external_alias_plan_is_normalized_completed_and_runs_manual(self):
+        def edits(plan):
+            ext = []
+            for sl in plan.get("slides", []):
+                e = {}
+                if sl.get("slide") is not None:
+                    e["slide"] = sl["slide"]
+                if sl.get("action") != "keep":
+                    e["action"] = sl.get("action")
+                if "title" in sl:
+                    e["heading"] = sl["title"]
+                if sl.get("bullets"):
+                    e["points"] = [b if isinstance(b, str) else b.get("text", "") for b in sl["bullets"]]
+                if sl.get("speaker_notes") and sl.get("slide") != 3:
+                    e["speaker_notes"] = sl["speaker_notes"]
+                if sl.get("claim"):
+                    e["key_message"] = sl["claim"]
+                if sl.get("evidence") and sl.get("slide") != 4:
+                    e["citations"] = [x.get("quote") if isinstance(x, dict) else x for x in sl["evidence"]]
+                ext.append(e)
+            plan.clear()
+            plan["pages"] = ext
+        case_dir = make_case(self.tmp, plan_edits=edits)
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["plan_source"], "manual")
+        self.assertTrue(res["verification"]["ok"])
+        self.assertEqual(res["verification"]["errors"], 0)
+        self.assertTrue(res.get("plan_normalized_notes"))
+        comp = {c["slide"]: c["fields"] for c in res.get("plan_completed") or []}
+        self.assertEqual(sorted(comp.get(4, [])), ["bullets", "claim", "evidence", "notes", "title"])
+        self.assertNotIn("plan_validation_failed", [u.get("kind") for u in res["uncertainty"]])
+        flat = PL.norm_ws((out / "source_normalized.txt").read_text(encoding="utf8"))
+        for item in jload(out / "evidence_map.json")["items"]:
+            self.assertIn(PL.norm_quote(item["quote"]), flat)
+
+    def test_figure_audit_page_standard_run_log_outputs(self):
+        case_dir = make_case(self.tmp)
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        fa = jload(out / "figure_audit.json")
+        self.assertEqual(fa["schema"], "slides-edit.figure_audit/1")
+        for key in ("source_mentions", "media_parts", "slides", "cited_without_embed"):
+            self.assertIn(key, fa)
+        if fa["cited_without_embed"]:
+            self.assertIn("figure_not_embedded", [u.get("kind") for u in res["uncertainty"]])
+        ps = jload(out / "page_standard.json")
+        self.assertEqual(ps["schema"], "slides-edit.page_standard/1")
+        self.assertEqual(ps["case_id"], "slides-edit-synthetic-001")
+        ev = jload(out / "evidence_map.json")
+        self.assertEqual(len(ps["slides"]), 5)
+        for i, ent in enumerate(ps["slides"], 1):
+            self.assertEqual(ent["text_sha256"], C.page_standard_sha(ent["title"], ent["bullets"], ent["notes"]))
+            self.assertIn("role", ent)
+            self.assertIn("transition", ent)
+            ev_count = sum(1 for it in ev["items"] if it.get("slide") == i)
+            self.assertEqual(ent["evidence_count"], ev_count)
+        rl = jload(out / "run_log.json")
+        self.assertEqual(rl["schema"], "slides-edit.run_log/1")
+        self.assertEqual(rl["final_sha256"], S.sha((out / "deck.pptx").read_bytes()))
+        for need in ("deck.pptx", "outline.json", "evidence_map.json", "page_standard.json",
+                     "figure_audit.json", "diff.json", "render_record.json", "versions.json",
+                     "edit_plan.json"):
+            self.assertIn(need, rl["artifacts"])
+            self.assertEqual(rl["artifacts"][need], S.sha((out / need).read_bytes()))
+        steps = {st["step"]: st for st in rl["steps"]}
+        self.assertEqual(steps["verification"]["status"], "ok")
+        self.assertEqual(steps["template"]["reason"], "template_applied")
+        self.assertEqual(steps["plan"]["source"], "manual")
+
+    def test_page_standard_and_run_log_tamper_detection(self):
+        case_dir = make_case(self.tmp)
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        ps_p = out / "page_standard.json"
+        ps_orig = ps_p.read_bytes()
+        ps = jload(ps_p)
+        ps["slides"][0]["title"] = "Drifted title"
+        jdump(ps_p, ps)
+        ver = C.verify_dir(str(out), case_dir=str(case_dir))
+        codes = issue_codes(ver)
+        self.assertIn("page_standard_mismatch", codes)
+        self.assertIn("page_standard_hash_mismatch", codes)
+        self.assertFalse(ver["ok"])
+        ps_p.write_bytes(ps_orig)
+        rl_p = out / "run_log.json"
+        rl_orig = rl_p.read_bytes()
+        rl = jload(rl_p)
+        rl["final_sha256"] = "0" * 64
+        jdump(rl_p, rl)
+        ver2 = C.verify_dir(str(out), case_dir=str(case_dir))
+        self.assertIn("run_log_hash_mismatch", issue_codes(ver2))
+        self.assertFalse(ver2["ok"])
+        rl_p.write_bytes(rl_orig)
+        ep_p = out / "edit_plan.json"
+        ep = jload(ep_p)
+        ep["note"] = "tampered note"
+        jdump(ep_p, ep)
+        ver3 = C.verify_dir(str(out), case_dir=str(case_dir))
+        self.assertIn("run_log_artifact_hash_mismatch", issue_codes(ver3))
+        self.assertGreaterEqual(check_by_id(ver3, "V17")["warnings"], 1)
+
+    def test_privacy_source_verbatim_downgraded_and_auto_notes_unique(self):
+        d = self.tmp / "tiny"
+        d.mkdir()
+        email = "bob" + "@" + "example.org"
+        (d / "src.md").write_text(
+            "# Tiny\n\nSection A.\nThe cell retained 87.3% capacity after 1200 cycles.\n\n"
+            "Section B.\nContact " + email + " for data.\n\n"
+            "Section C.\nRate capability reached 41 mAh g-1 at 5 A g-1.\n", encoding="utf8")
+        jdump(d / "case.json", {"case_id": "tiny-1", "source": "src.md",
+                                "constraints": {"slide_count": 3}})
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", d, "--out", out, "--auto")
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "ok")
+        ver = res["verification"]
+        self.assertTrue(ver["ok"], ver["issues"][:6])
+        self.assertEqual(ver["errors"], 0)
+        self.assertEqual(check_by_id(ver, "V07")["errors"], 0)
+        self.assertGreaterEqual(check_by_id(ver, "V14")["warnings"], 1)
+        warn_codes = [i.get("code") for i in ver["issues"] if i.get("severity") == "warn"]
+        self.assertIn("privacy_source_verbatim", warn_codes)
+        self.assertNotIn("privacy_email", [i.get("code") for i in ver["issues"]])
+        ps = jload(out / "page_standard.json")
+        notes = [ent["notes"] for ent in ps["slides"]]
+        self.assertGreaterEqual(len(notes), 2)
+        self.assertEqual(len(set(notes)), len(notes))
+
+    def test_rollback_regenerates_page_standard_and_run_log(self):
+        case_dir = make_case(self.tmp)
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        rc1, stdout1, err1 = run_cli("rollback", "--out", out, "--to", "v001", "--slide", "2")
+        self.assertEqual(rc1, 0, stdout1 + err1)
+        ps = jload(out / "page_standard.json")
+        rl = jload(out / "run_log.json")
+        self.assertEqual(ps["schema"], "slides-edit.page_standard/1")
+        self.assertEqual(rl["schema"], "slides-edit.run_log/1")
+        self.assertIn("rollback", [st.get("step") for st in rl["steps"]])
+        self.assertEqual(rl["final_sha256"], S.sha((out / "deck.pptx").read_bytes()))
+        ver = C.verify_dir(str(out), case_dir=str(case_dir))
+        self.assertTrue(check_by_id(ver, "V16")["ok"], check_by_id(ver, "V16")["errors"])
+        self.assertTrue(check_by_id(ver, "V17")["ok"], check_by_id(ver, "V17")["errors"])
+
+    def test_contract_derived_fields_and_refresh_mapping(self):
+        fields = ["case_id", "status", "outline", "slide_titles", "slide_count", "speaker_notes",
+                  "slides", "sources", "metadata", "preview", "plan", "page_standard", "figure_audit",
+                  "run_log", "evidence_count", "verification_ok", "artifacts"]
+        case_dir = make_case(self.tmp, overrides={"output_contract": {"required_fields": fields}})
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["verification"]["ok"])
+        self.assertEqual(res["contract_field_unmapped"], [])
+        for f in fields:
+            self.assertIsNotNone(res.get(f), f)
+        self.assertEqual(res["contract_field_map"]["outline"], "slide_outline")
+        self.assertEqual(res["contract_field_map"]["plan"], "edit_plan")
+        self.assertEqual(res["outline"], res["slide_outline"])
+        self.assertGreater(res["slide_count"], 0)
+        self.assertEqual(len(res["slide_titles"]), res["slide_count"])
+        self.assertEqual(len(res["slides"]), res["slide_count"])
+        self.assertEqual(len(res["speaker_notes"]), res["slide_count"])
+        self.assertIsInstance(res["metadata"], dict)
+        self.assertIsInstance(res["sources"], list)
+        self.assertEqual(res["preview"], res["render_record"]["previews"][0])
+        self.assertGreaterEqual(res["evidence_count"], 5)
+        self.assertTrue(res["verification_ok"])

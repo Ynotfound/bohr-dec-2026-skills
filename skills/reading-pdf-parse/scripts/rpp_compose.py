@@ -26,9 +26,7 @@ CONTRACT_ALIASES = {'title': ('metadata', 'title'), 'authors': ('metadata', 'aut
                     'arxiv': ('metadata', 'arxiv'),
                     'reading_markdown': ('reading_markdown',), 'markdown': ('reading_markdown',),
                     'markdown_report': ('reading_markdown',), 'reading_report': ('reading_markdown',),
-                    'parsed_document': ('parsed_document',), 'parsed_result': ('parsed_document',),
-                    'parse_result': ('parsed_document',), 'structured_result': ('parsed_document',),
-                    'main_result': ('parsed_document',), 'reading_result': ('parsed_document',),
+                    'parsed_document': ('parsed_document',),
                     'input_id': ('case_id',), 'task_id': ('case_id',), 'source_id': ('case_id',),
                     'page_furniture': ('headers_footers',), 'running_headers': ('headers_footers',),
                     'running_footers': ('headers_footers',), 'language': ('metadata', 'language')}
@@ -37,8 +35,6 @@ HEURISTIC_RULES = [
     (('page_count', 'num_pages', 'pages_count'), 'page_count'),
     (('full_text', 'fulltext', 'plain_text', 'raw_text', 'text_content'), 'full_text'),
     (('headers_footers', 'header_footer', 'running_head', 'running_footer', 'page_furniture', 'furniture'), 'headers_footers'),
-    (('reading_markdown', 'markdown', 'reading_report', 'markdown_report'), 'reading_markdown'),
-    (('main_result', 'reading_result', 'parse_result', 'structured_result', 'parsed_result', 'parsed_document', 'parsed_output'), 'parsed_document'),
     (('input_id', 'task_id', 'source_id'), 'case_id'),
     (('footnote',), 'footnotes'),
     (('reference', 'bibliograph', 'citation'), 'references'),
@@ -71,6 +67,7 @@ HEURISTIC_RULES = [
     (('change_log', 'changelog', 'audit_log'), 'change_log'),
     (('source', 'input'), 'source'),
     (('status', 'state', 'outcome'), 'status'),
+    (('reading_markdown', 'markdown', 'reading_report', 'markdown_report'), 'reading_markdown'),
 ]
 
 CONTRACT_CONTAINER = ('output_contract', 'output_contracts', 'contract', 'required_output',
@@ -262,6 +259,19 @@ def _evidence(parsed):
     if meta.get('title') and tb:
         ev.append({'kind': 'title', 'page': tb.get('page'), 'block_id': tb.get('id'),
                    'bbox': tb.get('bbox'), 'text': meta['title']})
+    for key, kind in (('abstract_blocks', 'abstract'), ('author_blocks', 'authors'),
+                      ('affiliation_blocks', 'affiliation'), ('keyword_blocks', 'keywords')):
+        for bid in meta.get(key) or []:
+            fb = by_id.get(bid)
+            if fb:
+                ev.append({'kind': kind, 'page': fb.get('page'), 'block_id': bid, 'bbox': fb.get('bbox'),
+                           'text': rpp_io.norm_ws(str(fb.get('text') or ''))[:240]})
+    for key, kind in (('doi_block', 'doi'), ('year_block', 'year'), ('venue_block', 'venue'),
+                      ('arxiv_block', 'arxiv')):
+        fb = by_id.get(meta.get(key))
+        if fb:
+            ev.append({'kind': kind, 'page': fb.get('page'), 'block_id': fb.get('id'), 'bbox': fb.get('bbox'),
+                       'text': rpp_io.norm_ws(str(fb.get('text') or ''))[:240]})
     for s in parsed.get('sections') or []:
         hb = by_id.get(s.get('heading_block')) or {}
         ev.append({'kind': 'section', 'id': s.get('id'), 'page': s.get('page'),
@@ -281,6 +291,14 @@ def _evidence(parsed):
     for c in parsed.get('captions') or []:
         ev.append({'kind': 'caption', 'id': c.get('id'), 'page': c.get('page'), 'block_id': c.get('block_id'),
                    'bbox': c.get('bbox'), 'text': c.get('text')})
+    for b in parsed.get('blocks') or []:
+        if b.get('role') == 'footnote':
+            ev.append({'kind': 'footnote', 'page': b.get('page'), 'block_id': b.get('id'), 'bbox': b.get('bbox'),
+                       'text': rpp_io.norm_ws(str(b.get('text') or ''))[:240]})
+    for h in parsed.get('headers_footers') or []:
+        if isinstance(h, dict):
+            ev.append({'kind': 'header_footer', 'page': h.get('page'), 'role': h.get('role'),
+                       'bbox': h.get('bbox'), 'text': rpp_io.norm_ws(str(h.get('text') or ''))[:160]})
     refs = parsed.get('references') or []
     if refs:
         ev.append({'kind': 'references', 'page': refs[0].get('page'), 'block_id': refs[0].get('block_id'),

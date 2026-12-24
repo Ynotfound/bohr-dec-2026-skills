@@ -513,168 +513,45 @@ def parse_references(ref_blocks):
             entries.append(ent)
     return entries
 
-def _md_cell(v):
-    return rpp_io.norm_ws(str(v if v is not None else '')).replace('|', '/')
-
-def _md_meta_rows(parsed):
-    d = parsed.get('document') or parsed.get('metadata') or {}
-    diag = parsed.get('diagnostics') or {}
-    rows = []
-    if d.get('authors'):
-        rows.append(('Authors', ', '.join(str(a) for a in d['authors'])))
-    if d.get('affiliations'):
-        rows.append(('Affiliations', '; '.join(str(a) for a in d['affiliations'])))
-    if d.get('doi'):
-        rows.append(('DOI', d['doi']))
-    if d.get('year') is not None and str(d.get('year')).strip():
-        rows.append(('Year', str(d['year'])))
-    if d.get('venue'):
-        rows.append(('Venue', d['venue']))
-    if d.get('arxiv'):
-        rows.append(('arXiv', d['arxiv']))
-    npages = diag.get('pages') or len(diag.get('page_sizes') or []) or d.get('page_count')
-    if npages:
-        rows.append(('Pages', str(npages)))
-    counts = []
-    for key, lab in (('sections', 'sections'), ('tables', 'tables'), ('figures', 'figures'),
-                     ('equations', 'equations'), ('references', 'references'),
-                     ('headers_footers', 'running headers/footers removed'),
-                     ('footnotes', 'footnotes')):
-        n = diag.get(key)
-        if n:
-            counts.append('%s %s' % (n, lab))
-    if counts:
-        rows.append(('Structure', ', '.join(counts)))
-    return rows
-
-def _md_ref_summary(r):
-    parts = []
-    for key in ('authors', 'title', 'venue'):
-        v = r.get(key)
-        if v:
-            parts.append(rpp_io.norm_ws(str(v)))
-    if r.get('year'):
-        parts.append('(%s)' % r['year'])
-    if r.get('doi'):
-        parts.append('doi:' + str(r['doi']))
-    if r.get('arxiv'):
-        parts.append('arXiv:' + str(r['arxiv']))
-    if r.get('url') and not r.get('doi'):
-        parts.append(str(r['url']))
-    if parts:
-        return '; '.join(parts)
-    return rpp_io.norm_ws(str(r.get('text') or ''))[:240]
-
-def _md_structure_index(parsed):
-    out = []
-    tables = parsed.get('tables') or []
-    if tables:
-        out.append('### Tables')
-        out.append('')
-        for t in tables:
-            cap = rpp_io.norm_ws(str(t.get('caption') or ''))
-            out.append('- `%s` (page %s, %sx%s, %s, confidence %s)%s' % (
-                t.get('id'), t.get('page'), t.get('n_rows'), t.get('n_cols'),
-                t.get('method') or 'table', t.get('confidence') or 'n/a',
-                (' - ' + cap) if cap else ''))
-        out.append('')
-    figs = parsed.get('figures') or []
-    if figs:
-        out.append('### Figures')
-        out.append('')
-        for f in figs:
-            cap = rpp_io.norm_ws(str(f.get('caption') or ''))
-            out.append('- `%s` (page %s, %s, %s)%s' % (
-                f.get('id'), f.get('page'), f.get('label') or 'figure', f.get('source') or 'unknown',
-                (' - ' + cap) if cap else ''))
-        out.append('')
-    eqs = parsed.get('equations') or []
-    if eqs:
-        out.append('### Equations')
-        out.append('')
-        for e in eqs:
-            txt = rpp_io.norm_ws(str(e.get('text') or e.get('raw') or '')).replace('`', "'")
-            out.append('- `%s` (page %s%s): `%s`' % (
-                e.get('id'), e.get('page'), (', eq. ' + str(e['number'])) if e.get('number') else '', txt))
-        out.append('')
-    refs = parsed.get('references') or []
-    if refs:
-        out.append('### References (parsed)')
-        out.append('')
-        for r in refs[:200]:
-            lab = r.get('label') or ('%s.' % r.get('index'))
-            out.append('- %s %s (p.%s)' % (lab, _md_ref_summary(r), r.get('page')))
-        if len(refs) > 200:
-            out.append('- ... and %d more entries' % (len(refs) - 200))
-        out.append('')
-    return out
-
 def render_markdown(parsed):
-    """Render a parsed document as anchored Markdown for human review."""
+    # Render a parsed document as anchored Markdown for human review.
     out = []
     d = parsed.get('document') or parsed.get('metadata') or {}
-    diag = parsed.get('diagnostics') or {}
-    src = parsed.get('source') or {'file': parsed.get('file'), 'backend': diag.get('backend')}
+    src = parsed.get('source') or {'file': parsed.get('file'), 'backend': (parsed.get('diagnostics') or {}).get('backend')}
     out.append('# ' + (d.get('title') or 'Untitled document'))
+    if d.get('authors'):
+        out.append('Authors: ' + ', '.join(d['authors']))
+    if d.get('affiliations'):
+        out.append('Affiliations: ' + '; '.join(d['affiliations']))
     out.append('')
     out.append('> source: %s | backend: %s | status: %s' % (src.get('file'), src.get('backend'), parsed.get('status')))
     out.append('')
-    rows = _md_meta_rows(parsed)
-    if rows:
-        out.append('| Field | Value |')
-        out.append('| --- | --- |')
-        for k, v in rows:
-            out.append('| %s | %s |' % (k, _md_cell(v)))
-        out.append('')
     if d.get('abstract'):
         out.append('## Abstract')
         out.append('')
-        out.append(rpp_io.norm_ws(str(d['abstract'])))
+        out.append(d['abstract'])
         out.append('')
     if d.get('keywords'):
         out.append('Keywords: ' + '; '.join(str(k) for k in d['keywords']))
         out.append('')
-    secs = parsed.get('sections') or []
-    if secs:
-        out.append('## Document outline')
-        out.append('')
-        for s in secs:
-            lvl = min(6, max(1, int(s.get('level') or 1)))
-            name = ('%s %s' % (s.get('number') or '', s.get('title') or '')).strip() or str(s.get('id'))
-            out.append('%s- %s (p.%s, %s)' % ('  ' * (lvl - 1), name, s.get('page'), s.get('id')))
-        out.append('')
-    skip_roles = set()
-    if d.get('title'):
-        skip_roles.add('title')
-    if d.get('authors'):
-        skip_roles.add('authors')
-    if d.get('affiliations'):
-        skip_roles.add('affiliation')
-    if d.get('abstract'):
-        skip_roles.add('abstract')
-    if d.get('keywords'):
-        skip_roles.add('keywords')
     cur_page = None
     for b in parsed.get('blocks', []):
-        role = b.get('role')
-        hd = b.get('heading') or {}
-        if role in skip_roles:
-            continue
-        if role == 'heading' and 'abstract' in skip_roles and rpp_io.norm_ws(str(hd.get('title') or '')).lower() == 'abstract':
-            continue
         if b.get('page') != cur_page:
             cur_page = b.get('page')
             out.append('---')
             out.append('')
-            out.append('<!-- page %s -->' % cur_page)
+            out.append('## Page %s' % cur_page)
             out.append('')
+        role = b.get('role')
         tag = '[%s | %s]' % (b.get('id'), role)
         if role == 'heading':
+            hd = b.get('heading') or {}
             lvl = min(4, max(2, int(hd.get('level') or 1) + 1))
-            name = ('%s %s' % (hd.get('number') or '', hd.get('title') or b.get('text', ''))).strip()
-            if out and out[-1] != '':
-                out.append('')
-            out.append('#' * lvl + ' ' + name)
+            htext = hd.get('title') or b.get('text', '')
+            if hd.get('title') and hd.get('number'):
+                htext = '%s %s' % (hd.get('number'), htext)
+            out.append('')
+            out.append('#' * lvl + ' ' + htext)
             out.append('')
             out.append(tag)
             out.append('')
@@ -694,13 +571,6 @@ def render_markdown(parsed):
         else:
             out.append(tag + ' ' + b.get('text', ''))
             out.append('')
-    idx = _md_structure_index(parsed)
-    if idx:
-        out.append('---')
-        out.append('')
-        out.append('## Extracted structure index')
-        out.append('')
-        out.extend(idx)
     if parsed.get('uncertainties'):
         out.append('---')
         out.append('')

@@ -1735,25 +1735,25 @@ class MarkdownAndContractPolishTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def test_markdown_structure_metadata_outline_and_index(self):
+    def test_markdown_structure_and_anchored_blocks(self):
         md = rpp_struct.render_markdown(self.two)
         self.assertTrue(md.startswith('# ' + self.truth['title']))
-        self.assertIn('| Field | Value |', md)
-        self.assertIn('| Authors | A. Rivera, B. Chen, C. Okafor |', md)
-        self.assertIn('| Pages | 2 |', md)
-        self.assertIn('## Document outline', md)
-        self.assertIn('- 1 Introduction (p.1, sec-01)', md)
-        self.assertIn('  - 2.1 Sample preparation (p.1, sec-03)', md)
+        self.assertIn('Authors: A. Rivera, B. Chen, C. Okafor', md)
+        self.assertIn('Affiliations: Department of Fictional Materials', md)
+        self.assertIn('## Abstract', md)
+        self.assertIn('Keywords:', md)
+        self.assertIn('## Page 1', md)
+        self.assertIn('## Page 2', md)
         self.assertIn('## 1 Introduction', md)
         self.assertIn('### 2.1 Sample preparation', md)
-        self.assertEqual(md.count('## Abstract'), 1)
-        self.assertEqual(md.count('Keywords:'), 1)
-        self.assertNotIn('## Page ', md)
-        self.assertIn('<!-- page 1 -->', md)
-        self.assertIn('<!-- page 2 -->', md)
-        self.assertIn('## Extracted structure index', md)
-        self.assertIn('### References (parsed)', md)
-        self.assertIn('- [1] Rivera, A., and Chen, B.;', md)
+        self.assertIn('[p1-b001 | title]', md)
+        self.assertIn('[p1-b002 | authors]', md)
+        self.assertIn('[p1-b005 | abstract]', md)
+        self.assertIn('[p1-b008 | body]', md)
+        self.assertIn('| Sample | Thickness (nm) | Coupling |', md)
+        self.assertIn('equation (1)', md)
+        self.assertNotIn('## Document outline', md)
+        self.assertNotIn('<!-- page', md)
         self.assertNotIn(self.truth['header_text'], md)
         self.assertNotIn(chr(0xfeff), md)
         self.assertNotIn(chr(0xfffd), md)
@@ -1776,21 +1776,39 @@ class MarkdownAndContractPolishTests(unittest.TestCase):
 
     def test_reading_markdown_contract_aliases_and_heuristics(self):
         case = {'case_id': 'md-contract-1', 'output_contract': {
-            'fields': ['reading_markdown', 'paper_markdown', 'main_result', 'input_id', 'page_furniture']}}
+            'fields': ['reading_markdown', 'paper_markdown', 'parsed_document', 'input_id', 'page_furniture']}}
         res = rpp_compose.finalize(self.two, case=case)
         self.assertEqual(res['status'], 'success')
         self.assertNotIn('contract_gaps', res)
         self.assertEqual(res['reading_markdown'], rpp_struct.render_markdown(self.two))
         self.assertEqual(res['paper_markdown'], res['reading_markdown'])
-        self.assertIs(res['main_result'], res['parsed_document'])
+        self.assertEqual(res['parsed_document']['file'], self.two['file'])
         self.assertEqual(res['input_id'], 'md-contract-1')
         self.assertEqual(res['page_furniture'], res['headers_footers'])
         cr = res['contract_resolution']
         self.assertEqual(cr['reading_markdown'], 'reading_markdown')
         self.assertEqual(cr['paper_markdown'], 'reading_markdown')
-        self.assertEqual(cr['main_result'], 'parsed_document')
+        self.assertEqual(cr['parsed_document'], 'parsed_document')
         self.assertEqual(cr['input_id'], 'case_id')
         self.assertEqual(cr['page_furniture'], 'headers_footers')
+        self.assertTrue(res['result_verification']['ok'])
+
+    def test_case_specific_result_fields_stay_gaps_for_attach(self):
+        case = {'case_id': 'md-contract-2', 'output_contract': {'fields': ['main_result', 'parse_result']}}
+        res = rpp_compose.finalize(self.two, case=case)
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['contract_gaps'], ['main_result', 'parse_result'])
+        self.assertIsNone(res['main_result'])
+        self.assertIsNone(res['parse_result'])
+        self.assertTrue(res['result_verification']['ok'])
+
+    def test_evidence_covers_front_matter_footnote_and_furniture(self):
+        res = rpp_compose.finalize(self.two, case={'case_id': 'ev-1'})
+        kinds = {e['kind'] for e in res['evidence']}
+        for kind in ('title', 'authors', 'affiliation', 'abstract', 'keywords',
+                     'section', 'table', 'equation', 'figure', 'caption',
+                     'footnote', 'header_footer', 'references'):
+            self.assertIn(kind, kinds)
         self.assertTrue(res['result_verification']['ok'])
 
     def test_author_year_references_verify_and_answer(self):

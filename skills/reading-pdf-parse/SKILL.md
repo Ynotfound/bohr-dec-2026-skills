@@ -22,7 +22,7 @@ description: '离线解析研究论文 PDF 并产出可回溯、可自查的结�
 - `open_questions` 非空 → 第 2 节第 6 条（`locate` 找证据 → `answer`）；
 - `status` 为 `partial`/`failed` → 看 `uncertainty`、`handoff`、`limits` 如实转述，不要补造内容。
 
-最终 Markdown 交付可直接使用 `/app/output/reading.md`（已含元数据表、摘要、章节大纲、编号章节、表格网格、公式、结构化参考文献与不确定性），或据 `result.json` 改写成：`case_id`、`status`/`state_reason`、元数据、章节大纲、表格、公式、参考文献、证据页码定位与限制说明。
+最终 Markdown 交付可直接使用 `/app/output/reading.md`（已含标题/作者/单位/摘要/关键词、按页 `## Page N`、带章节编号的逐块锚定正文、表格网格、公式、参考文献块与不确定性），或据 `result.json` 改写成：`case_id`、`status`/`state_reason`、元数据、章节大纲、表格、公式、参考文献、证据页码定位与限制说明。
 
 ## 1. 适用场景
 
@@ -106,9 +106,9 @@ python3 -B scripts/pdfparse.py answer /app/output/result.json --id q3 --text "..
 
 ## 7. 输出契约摘要（完整字段见 `references/output_contract.md`）
 
-- `result.json`（`schema: rpp.result.v1`）：保留题面 `output_contract` 要求的全部字段并必有 `case_id`；核心键包括 `status`、`source{file,sha256,bytes,backend,pages}`、`title`、`authors`、`affiliations`、`abstract`、`keywords`、`sections`、`tables`、`figures`、`equations`、`captions`、`references`、`blocks`、`full_text`、`pages`、`evidence`、`uncertainty`、`limits`、`metadata`、`diagnostics`、`verification`、`result_verification`、`change_log`、`parsed_document`、`reading_markdown`、`headers_footers`、`footnotes`、`reading_order_basis`、`state_reason`、`handoff`；有契约字段时追加 `contract_resolution`（字段→来源/`attached`/null），有缺口时追加 `contract_gaps`。
+- `result.json`（`schema: rpp.result.v1`）：保留题面 `output_contract` 要求的全部字段并必有 `case_id`；核心键包括 `status`、`source{file,sha256,bytes,backend,pages}`、`title`、`authors`、`affiliations`、`abstract`、`keywords`、`sections`、`tables`、`figures`、`equations`、`captions`、`references`、`blocks`、`full_text`、`pages`、`evidence`、`uncertainty`、`limits`、`metadata`、`diagnostics`、`verification`、`result_verification`、`change_log`、`parsed_document`、`reading_markdown`、`headers_footers`、`footnotes`、`reading_order_basis`、`state_reason`、`handoff`；有契约字段时追加 `contract_resolution`（字段→来源/`attached`/null），有缺口时追加 `contract_gaps`。`evidence` 逐项给出标题、前置元数据（作者/单位/摘要/关键词/DOI/年份/期刊/arXiv）、章节、表格、公式、图、图注、脚注、页眉页脚与参考文献的 `page`/`block_id`/`bbox`。
 - 问答字段（case 含问题时）：`questions` 为 `{id, question, required, source}`；`answers` 为 `{id, question, status, answer, value, evidence_class, evidence[{page, block_id, bbox, quote, locator}], method, reason}`，`status` 为 `answered`/`undetermined`/`open`，`method` 为 `rule:<规则名>`（自动）或 `attached`（经 `attach`/`answer` 写入）；`open_questions` 为尚未解决（未回答且未标 undetermined）的问题 id 列表；契约字段为 answers 别名（`answers`、`question_answers`、`answer_list`、`qa_answers`、`answer_map`）时自动指向同一份答案列表。虚构节选见 `assets/example_output.json`。
-- `parsed.json`（`schema: rpp.parsed.v1`）：同一份解析文档，供 `verify` 与二次加工；`reading.md`：人类可读版本——`# 标题`、`> source:` 行、元数据表（作者/单位/DOI/年份/期刊/arXiv/页数/结构计数）、`## Abstract` 与 `Keywords:`、`## Document outline`（层级大纲，含编号/页码/章节 id）、按页标记 `<!-- page N -->`（不占用 `#` 标题层级）、带编号的正文标题（如 `## 1 Introduction`、`### 2.1 Sample preparation`）与逐块 `[块 id | 角色]` 锚点、表格 Markdown 网格、公式代码块，末尾 `## Extracted structure index`（表格/图/公式/结构化参考文献）与 `## Uncertainties`；精确 bbox 以 `parsed.json` 为准。
+- `parsed.json`（`schema: rpp.parsed.v1`）：同一份解析文档，供 `verify` 与二次加工；`reading.md`：人类可读版本——`# 标题`、`Authors:`、`Affiliations:`、`> source: 文件 | backend: 后端 | status: 状态` 行、`## Abstract` 与 `Keywords:`、按页 `## Page N` 分隔、逐块 `[块 id | 角色]` 锚点（heading 块渲染为带章节编号的对应级别 `#` 标题，如 `## 1 Introduction`、`### 2.1 Sample preparation`，并附 `[id | heading]` 标签；table 块输出 Markdown 表格网格；equation 块放入代码围栏并标注 `equation (编号)` 或 `equation (unnumbered)`；其余块为 `[id | 角色] 文本`，前置元数据与参考文献块同样带锚点）、末尾 `## Uncertainties`；精确 bbox 以 `parsed.json` 为准。
 - 全部 JSON 稳定排序、UTF-8 无 BOM、LF 换行；同一输入重复运行逐字节一致。
 
 禁止事项：编造未抽取的文本、表格单元、坐标或参考文献；把 OCR 文本当作无误差原文；改动输入 PDF；把凭据、令牌或无关会话内容写入任何产物。
@@ -145,4 +145,4 @@ python3 -B scripts/pdfparse.py answer /app/output/result.json --id q3 --text "..
 - `form_xobject.pdf` 与 `ucs2_font.pdf`：native 后端分别从 Form XObject（`Do`）与无 ToUnicode 的 `UniGB-UCS2-H` 字体恢复标题与正文，`garbled_chars: 0`，`verify_parsed` 17/17。
 - `scanned.pdf`：`status: failed`、`uncertainty: [no_text_layer]`、`blocks: 0`；`encrypted.pdf` 与 `bad.pdf` 抛出可读错误。
 - 问答（自造样例）：two_col 加 3 个虚构问题后 `run` 自动答出 2 题（`rule:page_count`、`rule:reference_count`），通讯作者题保持 open → `status: partial`、`state_reason: partial extraction: open questions: q3`、`result_verification` 6/7（`answers` 检查报 `answers[2]:open`）；`locate --query` 命中 `p1-b014`，`locate --exact` 返回逐字引文；`answer --quote` 后 6/7，`answer --undetermined --reason` 后 `status: success`、`result_verification` 7/7、`handoff: []`；`verify_result` 能对伪造引文、错块/错页、缺证据、无理由 undetermined、重复 id、缺失答案与 `success` 却遗留 open 问题报出对应失败标签。
-- 仓库单元测试 58 项全部通过（`tests/test_reading_pdf_parse_skill.py`，约 40 秒）；含 `reading.md` 结构（元数据表/大纲/编号标题/页标记/结构索引/失败文档）、`reading_markdown`/`main_result`/`input_id`/`page_furniture` 契约字段解析、作者-年份参考文献自检与自动作答、大小写/嵌套目录 PDF 发现、`run` 默认输出目录。
+- 仓库单元测试 60 项全部通过（`tests/test_reading_pdf_parse_skill.py`，约 50 秒）；含 `reading.md` 结构（标题/作者/摘要/关键词、按页 `## Page N`、编号章节标题、逐块锚点与失败文档）、`reading_markdown`/`paper_markdown`/`parsed_document`/`input_id`/`page_furniture` 契约字段解析与未命中字段留缺口、`evidence` 覆盖前置元数据/脚注/页眉页脚、作者-年份参考文献自检与自动作答、大小写/嵌套目录 PDF 发现、`run` 默认输出目录。

@@ -71,7 +71,7 @@ PDF → rpp_backends.extract_document → doc（schema rpp.extract.v1）
 
 **文档状态**：`extracted_chars == 0` → `failed`；否则有任何不确定性 → `partial`；否则 `success`。不确定性来源：后端 warnings（`backend_warning`）、无文字层页（`no_text_layer`，有 OCR 时注明引擎）、OCR 页（`ocr_text`）、乱码字符（`garbled_font`，列出含 garbled 标志的块 id）、缺标题（`title_missing`）、无字号推断标题（`title_basis`）、PDF 无页（`no_pages`）、有图片且 `0 < 字符数 < 40` 的页（`sparse_text_layer`，可能是部分扫描页）、`--max-pages` 截断（`truncated`，detail 记已读页数与总页数）。`full_text` 由块按 order 拼接，页边界插入 `[[page N]]` 标记。
 
-**`reading.md` 渲染（`render_markdown`）**：`# 标题`、`> source:` 行、元数据表（Authors/Affiliations/DOI/Year/Venue/arXiv/Pages/Structure 计数）、`## Abstract` 与 `Keywords:`、`## Document outline`（按 `level` 缩进，列出编号/标题/页码/章节 id）；正文按页以 `<!-- page N -->` 分隔（HTML 注释，不占用 `#` 标题层级），heading 块输出带编号的 `##`/`###` 标题并附 `[id | heading]` 标签，table 块输出 Markdown 网格，equation 块放入代码围栏，其余块输出 `[id | role] 文本`；已在元数据表/摘要中展示的 title/authors/affiliation/abstract/keywords 前置块与 Abstract 标题不重复渲染。末尾 `## Extracted structure index` 汇总表格、图、公式与结构化参考文献（标签缺失时用 `index.`），随后 `## Uncertainties`。`finalize` 先生成 `reading_markdown` 再解析契约字段，使同名契约键可直接命中。
+**`reading.md` 渲染（`render_markdown`）**：`# 标题`、`Authors:`、`Affiliations:`、`> source: 文件 | backend: 后端 | status: 状态` 行；有摘要/关键词时给出 `## Abstract` 与 `Keywords:`；正文按页输出 `## Page N`，每个块以 `[id | 角色]` 锚定：heading 块输出带章节编号的对应级别 `#` 标题（`## 1 Introduction`、`### 2.1 Sample preparation`，并附 `[id | heading]` 标签），table 块输出 Markdown 网格，equation 块放入代码围栏并标注 `equation (编号)` 或 `equation (unnumbered)`，其余块输出 `[id | role] 文本`（title/authors/affiliation/abstract/keywords/reference 等块同样带锚点）；末尾 `## Uncertainties` 列出每条不确定性。`finalize` 在解析契约字段之前生成 `reading_markdown`，使同名契约键可直接命中。
 
 **表格 `numeric_cols`**：对每张表，取 `header_rows` 之后的数据行（无表头时为全部行），某列非空单元中过半匹配 `^[-+]?[0-9]+([.,][0-9]+)?%?$` 即列入 `numeric_cols`。
 

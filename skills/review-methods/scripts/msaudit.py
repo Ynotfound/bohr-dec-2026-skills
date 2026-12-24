@@ -17,11 +17,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import msstats as ms
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 TEXT_EXT = {'.md', '.txt', '.tex', '.csv', '.tsv', '.json', '.rtf', '.text'}
 PDF_EXT = {'.pdf'}
 TEXT_KEYS = {'manuscript', 'text', 'paper', 'article', 'content', 'material', 'materials',
-             'document', 'full_text', 'manuscript_text', 'body', 'source_text', 'study_text'}
+             'document', 'full_text', 'manuscript_text', 'body', 'source_text', 'study_text',
+             'fulltext', 'paper_text', 'article_text', 'manuscript_content', 'body_text',
+             'document_text', 'markdown', 'plain_text', 'transcript'}
 FILE_KEYS = {'files', 'file', 'path', 'paths', 'attachments', 'inputs', 'resources',
              'supplements', 'supplement_files', 'input_files'}
 ID_KEYS = ('case_id', 'caseid', 'task_id', 'taskid')
@@ -138,6 +140,8 @@ def _collect_refs(refs):
 
 def load_corpus(case_path, overrides=()):
     case_path = Path(case_path)
+    if not case_path.is_file():
+        raise SystemExit('case file not found: %s' % case_path.name)
     try:
         case = json.loads(case_path.read_text('utf-8-sig'))
     except Exception as exc:
@@ -211,7 +215,8 @@ def load_corpus(case_path, overrides=()):
 HEAD_RE = re.compile(
     r'^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?(?:\d+(?:\.\d+)*[\.\)]\s*)?'
     r'(Abstract|Summary|Introduction|Background|Materials and Methods|Methods?|Study design|Participants|'
-    r'Statistical [Aa]nalysis|Statistics|Results?|Findings|Discussion|Conclusions?|Limitations|References|'
+    r'Statistical [Aa]nalysis|Statistics|Results?|Findings|Discussion|Conclusions?|Limitations|'
+    r'References|Bibliography|Reference list|Works cited|Literature cited|'
     r'摘要|引言|前言|研究方法|方法|结果|讨论|结论|局限性|参考文献)(?![A-Za-z])', re.I)
 
 
@@ -231,7 +236,7 @@ def canon_section(raw):
         return 'conclusion'
     if r.startswith('limitation') or r == '局限性':
         return 'limitations'
-    if r.startswith('reference') or r == '参考文献':
+    if r.startswith(('reference', 'bibliograph', 'works cited', 'literature cited')) or r == '参考文献':
         return 'references'
     return 'other'
 
@@ -300,7 +305,7 @@ def build_units(corpus):
     return {'lines': lines, 'segments': segments, 'paragraphs': paragraphs}
 
 
-P_RE = re.compile(r'(?<![A-Za-z])[Pp](?:\s*-?\s*value)?\s*(=|==|<|>|≤|≥|<=|>=)\s*(0?\.\d+|1(?:\.\d+)?|0)(?![0-9])')
+P_RE = re.compile(r'(?<![A-Za-z])[Pp](?:\s*-?\s*value)?\s*(=|==|<|>|≤|≥|<=|>=)\s*(0?[.,]\d+|1(?:[.,]\d+)?|0)(?![0-9])')
 T_RE = re.compile(r'(?<![A-Za-z])t\s*(?:\(\s*(?:df\s*=\s*)?(\d+(?:\.\d+)?)\s*\))?\s*=\s*(-?\d+(?:\.\d+)?)(?![\w.])')
 F_RE = re.compile(r'(?<![A-Za-z])F\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*([0-9]+(?:\.[0-9]+)?)')
 F_ALT = re.compile(r'(?<![A-Za-z])F\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*[,;]\s*df\s*=\s*(\d+)\s*,\s*(\d+)')
@@ -346,6 +351,16 @@ KW = {
     'unit_mgdl': r'\d+(?:\.\d+)?\s*mg/dL',
 }
 
+DESIGN_SECTIONS = ('abstract', 'methods', 'body', 'other')
+KW_SCOPE = {
+    'randomized': DESIGN_SECTIONS, 'paired': DESIGN_SECTIONS, 'paired_analysis': DESIGN_SECTIONS,
+    'observational': DESIGN_SECTIONS, 'control': DESIGN_SECTIONS, 'power': DESIGN_SECTIONS,
+    'posthoc_power': DESIGN_SECTIONS, 'primary_outcome': DESIGN_SECTIONS,
+    'ethics': DESIGN_SECTIONS, 'dichotomize': DESIGN_SECTIONS,
+    'missing_data': DESIGN_SECTIONS + ('results',),
+    'multiplicity': DESIGN_SECTIONS + ('results',),
+}
+
 
 def quote_of(seg, a, b, corpus, pad=100):
     line = corpus['docs'][seg['doc']]['lines'][seg['line'] - 1]
@@ -376,14 +391,18 @@ def extract_facts(corpus):
         text = seg['text']
         base = {'doc': seg['doc'], 'source': seg['source'], 'line': seg['line'],
                 'section': seg['section'], 'seg': si}
+        seg_line = corpus['docs'][seg['doc']]['lines'][seg['line'] - 1]
+        ref_like = seg['section'] == 'references' or bool(re.match(r'^\s*\[\d+\]\s+\S', seg_line))
         for name, pat in KW.items():
+            if ref_like or (name in KW_SCOPE and seg['section'] not in KW_SCOPE[name]):
+                continue
             m = re.search(pat, text, re.I)
             if m and name not in kw_hits:
                 kw_hits[name] = dict(base, start=m.start(), end=m.end(),
                                      quote=quote_of(seg, m.start(), m.end(), corpus))
         for m in P_RE.finditer(text):
             try:
-                val = float(m.group(2))
+                val = float(m.group(2).replace(',', '.'))
             except ValueError:
                 continue
             facts['pvals'].append(dict(base, start=m.start(), end=m.end(), op=m.group(1),
@@ -583,6 +602,24 @@ def _check_stat_p(facts, out):
             if -5 <= gap <= 180 and (best is None or gap < best[0]):
                 best = (gap, pi)
         if best is None:
+            line_txt = facts['docs'][t['doc']]['lines'][t['line'] - 1].rstrip()
+            if line_txt and line_txt[-1] not in '.。;；!?':
+                if not any(x['doc'] == t['doc'] and x['line'] == t['line'] + 1 for x in tests):
+                    for pi, p in enumerate(pvals):
+                        if pi in used or p['doc'] != t['doc'] or p['line'] != t['line'] + 1 or p['value'] > 1.0:
+                            continue
+                        pseg = facts['segments'][p['seg']]
+                        if pseg['section'] == 'references':
+                            continue
+                        pos = pseg['start'] + p['start']
+                        if pos > 60:
+                            continue
+                        nxt = facts['docs'][p['doc']]['lines'][p['line'] - 1]
+                        if re.search(r'[.!?;。]', nxt[:pos]):
+                            continue
+                        if best is None or pos < best[0]:
+                            best = (pos, pi)
+        if best is None:
             continue
         pi = best[1]
         used.add(pi)
@@ -624,11 +661,17 @@ def _check_df(facts, out):
         g = _group_ns(facts, t)
         expect = None
         basis = ''
-        if re.search(r'paired|pre-?post|配对|自身对照', seg, re.I) and re.search(r'(\d+)\s*(?:pairs|participants|patients|subjects|受试者|对)', seg):
-            m = re.search(r'(\d+)\s*(?:pairs|participants|patients|subjects|受试者|对)', seg)
-            if m and re.search(r'paired|pre-?post|配对|自身对照', seg, re.I):
-                expect = int(m.group(1)) - 1
-                basis = 'paired design with N=%s' % m.group(1)
+        if re.search(r'paired|pre-?post|配对|自身对照', seg, re.I):
+            mp = re.search(r'(\d+)\s*(?:matched\s+)?pairs?\b|(\d+)\s*对', seg, re.I)
+            if mp:
+                npairs = mp.group(1) or mp.group(2)
+                expect = int(npairs) - 1
+                basis = 'paired design with %s pairs' % npairs
+            else:
+                mn = re.search(r'(\d+)\s*(?:participants|patients|subjects|受试者)', seg)
+                if mn and not re.search(r'matched\s+pairs?|匹配', seg, re.I):
+                    expect = int(mn.group(1)) - 1
+                    basis = 'paired design with N=%s' % mn.group(1)
         if expect is None and g and not re.search(KW['paired'], seg, re.I):
             expect = g[0] + g[1] - 2
             basis = 'two independent groups n=%d and n=%d' % g
@@ -803,9 +846,11 @@ def _check_flow(facts, corpus, out):
         text = para['text']
         if re.search(r'\bof (?:whom|which|these)\b|\bincluding\b|其中', text, re.I):
             continue
-        me, mas, mls = enroll_re.search(text), list(analyzed_re.finditer(text)), list(lost_re.finditer(text))
-        if not (me and mas and mls):
+        mes, mas, mls = list(enroll_re.finditer(text)), list(analyzed_re.finditer(text)), list(lost_re.finditer(text))
+        if not (mes and mas and mls):
             continue
+        prior = [m for m in mes if m.start() < mas[0].start()]
+        me = prior[-1] if prior else mes[0]
         n_enr = int(me.group(1).replace(',', ''))
         n_ana = int(mas[0].group(1).replace(',', ''))
         losts = [int(m.group(1).replace(',', '')) for m in mls]
@@ -1359,6 +1404,16 @@ def build_result(corpus, analysis):
 
 
 _CONTRACT_KEYS = {'output_contract', 'outputcontract', 'output_fields', 'required_fields', 'expected_fields'}
+_CONTRACT_STRING_NAMES = {'findings', 'issues', 'checklist', 'checks', 'status', 'summary',
+                          'sources', 'uncertainties', 'evidence', 'report', 'results', 'changes',
+                          'materials', 'counts', 'limitations', 'verdict', 'recommendations'}
+_CONTRACT_STOP = {'the', 'and', 'for', 'with', 'from', 'that', 'this', 'must', 'should', 'include',
+                  'return', 'json', 'object', 'array', 'field', 'fields', 'value', 'values', 'type',
+                  'types', 'each', 'item', 'items', 'all', 'any', 'string', 'list', 'dict', 'output',
+                  'format', 'description', 'contains', 'required', 'optional', 'using', 'given',
+                  'into', 'only', 'also', 'where', 'which', 'when', 'then', 'than', 'such', 'have',
+                  'has', 'are', 'was', 'were', 'will', 'can', 'may', 'not', 'but', 'one', 'two', 'in',
+                  'of', 'to', 'be', 'is', 'as', 'by', 'on', 'or', 'an', 'at'}
 
 
 def contract_fields(case):
@@ -1401,7 +1456,14 @@ def contract_fields(case):
                     if n:
                         names.append(str(n))
         elif isinstance(h, str):
-            names.extend(re.findall(r'[A-Za-z_][A-Za-z0-9_]{2,}', h))
+            for tok in re.findall(r'[A-Za-z_][A-Za-z0-9_]*', h):
+                low = tok.lower()
+                if tok != low or low in _CONTRACT_STOP:
+                    continue
+                if '_' in tok and len(tok) <= 40:
+                    names.append(tok)
+                elif low in _CONTRACT_STRING_NAMES:
+                    names.append(tok)
     out = []
     for n in names:
         n = n.strip()
@@ -1424,13 +1486,13 @@ def _canon_field(name):
     }
     if n in table:
         return table[n]
-    if 'finding' in n or 'issue' in n:
+    if 'finding' in n or 'issue' in n or 'defect' in n or 'problem' in n:
         return 'findings'
     if 'checklist' in n or ('check' in n and 'review' not in n):
         return 'checklist'
-    if 'status' in n:
+    if 'status' in n or n == 'verdict':
         return 'status'
-    if 'uncertain' in n or 'pending' in n:
+    if 'uncertain' in n or 'pending' in n or 'limitation' in n:
         return 'uncertainties'
     if 'source' in n or 'evidence' in n or 'citation' in n:
         return 'sources'

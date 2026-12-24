@@ -388,5 +388,99 @@ class PrecisionAndRecallTests(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(res, ensure_ascii=False))['case_id'], 'f-1')
 
 
+class Round4RobustnessTests(unittest.TestCase):
+    def test_stat_p_across_wrapped_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, '## Results\nThe t-test gave t(20) = 2.50,\np = 0.20.\n')
+            fs = [f for f in res['findings'] if f['rule'] == 'F03']
+            self.assertTrue(fs)
+            self.assertEqual(fs[0]['severity'], 'critical')
+            res2, _, _ = run_case(td, '## Results\nThe t-test gave t(20) = 2.50.\np = 0.20.\n')
+            self.assertNotIn('F03', rules_of(res2))
+
+    def test_comma_decimal_p_value(self):
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, '## Results\nThe scale gave t(20) = 2.50, p = 0,20.\n')
+            fs = [f for f in res['findings'] if f['rule'] == 'F03']
+            self.assertTrue(fs)
+            self.assertIn('0,20', fs[0]['evidence'])
+
+    def test_paired_df_prefers_explicit_pairs(self):
+        with tempfile.TemporaryDirectory() as td:
+            ok = ('## Results\n40 participants were matched into 20 pairs, and the paired t-test '
+                  'gave t(19) = 2.10, p = 0.049.\n')
+            res, _, _ = run_case(td, ok)
+            self.assertNotIn('F05', rules_of(res))
+            bad = '## Results\nIn 20 pairs, the paired t-test gave t(30) = 2.10, p = 0.049.\n'
+            res2, _, _ = run_case(td, bad)
+            self.assertIn('F05', rules_of(res2))
+            amb = '## Results\nIn 40 participants of matched pairs, the paired t-test gave t(19) = 2.10, p = 0.049.\n'
+            res3, _, _ = run_case(td, amb)
+            self.assertNotIn('F05', rules_of(res3))
+
+    def test_flow_uses_latest_enrollment_before_analysis(self):
+        with tempfile.TemporaryDirectory() as td:
+            ok = ('## Results\nOf 180 assessed for eligibility, 150 were randomized, 20 were excluded '
+                  'after randomization, and 130 were included in the final analysis.\n')
+            res, _, _ = run_case(td, ok)
+            self.assertNotIn('F09', rules_of(res))
+            bad = '## Results\nAmong 150 randomized participants, 130 were analyzed and 10 were excluded.\n'
+            res2, _, _ = run_case(td, bad)
+            self.assertIn('F09', rules_of(res2))
+
+    def test_references_excluded_from_design_keywords(self):
+        text = ('## Abstract\nIn this prospective cohort study of 200 adults, the exposure was associated with the score. '
+                'The primary outcome was the score at 12 months.\n'
+                '## Methods\nWe enrolled 200 adults and recorded written informed consent; the ethics committee approved '
+                'the study. The primary outcome was the score at 12 months. Group means were compared with an independent '
+                't-test; missing data were minimal and handled by multiple imputation.\n'
+                '## Results\nThe score was higher in the exposed group (mean difference 2.0, 95% CI 0.5 to 3.5), p = 0.02.\n'
+                '## Discussion\nThe exposure caused higher scores. Previous work (Smith et al., 2020) supports this.\n'
+                '## References\n[1] Randomized controlled trial of paired comparisons using a median split cutoff and '
+                'statistical power. J Test. 2020;1:1-2.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            rs = rules_of(res)
+            self.assertIn('F16', rs)
+            self.assertIn('F14', rs)
+            for rule in ('F12', 'F17', 'F18', 'F22', 'F21', 'F15', 'F27', 'F28', 'F30', 'F31'):
+                self.assertNotIn(rule, rs)
+
+    def test_bibliography_heading_is_references(self):
+        text = ('## Methods\nWe enrolled 80 adults; the ethics committee approved the study and all gave written informed '
+                'consent. The primary outcome was the score; missing data were minimal; the study had 80% power.\n'
+                '## Results\nScores improved (Smith, 2020).\n'
+                '## Bibliography\n[1] Smith J. Fictional study. J Test. 2020;1:1-9.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            self.assertNotIn('F28', rules_of(res))
+            cite = [c for c in res['checklist'] if c['facet'] == 'citation_support'][0]
+            self.assertEqual(cite['status'], 'pass')
+
+    def test_string_contract_extracts_field_names(self):
+        contract = ('Return JSON with fields: case_id, status, review_summary, findings, checklist, '
+                    'custom_note and uncertainties (string or list).')
+        with tempfile.TemporaryDirectory() as td:
+            res, case, out = run_case(td, '## Results\nThe test gave t(20) = 2.50, p = 0.20.\n',
+                                      output_contract=contract)
+            self.assertEqual(res['review_summary'], res['summary'])
+            self.assertIn('findings', res)
+            self.assertIsNone(res['custom_note'])
+            for junk in ('Return', 'fields', 'string', 'list', 'JSON'):
+                self.assertNotIn(junk, res)
+            mapped = {x['field']: x['mapped_to'] for x in res['contract_fields']}
+            self.assertEqual(mapped['review_summary'], 'summary')
+            self.assertEqual(mapped['custom_note'], 'null_placeholder')
+            r = cli('verify', out / 'result.json', case)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_missing_case_file_message(self):
+        with tempfile.TemporaryDirectory() as td:
+            r = cli('run', Path(td) / 'nope.json', Path(td) / 'out')
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('case file not found', r.stdout + r.stderr)
+            self.assertNotIn('Traceback', r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

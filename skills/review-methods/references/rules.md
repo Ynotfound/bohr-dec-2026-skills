@@ -41,13 +41,13 @@
 | --- | --- | --- | --- | --- |
 | F01 | reporting | reporting_norm | minor | `p = 0.000` 或 p = 0 |
 | F02 | fact_check | fact_error | major | p > 1（含 p = 1.5 等写法）或下界为负等非法值；非法 p 不与统计量配对复算，只报 F02 |
-| F03 | fact_check | fact_error | major/critical | 统计量+df 复算 p 与报告的 `p =` 相差超过 2.5 倍且绝对差 > 0.02；若 0.05 显著性翻转且差 > 0.015 则 critical；同句标注 one-sided / one-tailed / 单侧时把双侧复算 p 减半后比较，证据注明 `[one-sided]` |
+| F03 | fact_check | fact_error | major/critical | 统计量+df 复算 p 与报告的 `p =` 相差超过 2.5 倍且绝对差 > 0.02；若 0.05 显著性翻转且差 > 0.015 则 critical；同句标注 one-sided / one-tailed / 单侧时把双侧复算 p 减半后比较，证据注明 `[one-sided]`；同行找不到配对 p 且该行不以句末标点结尾时，允许与下一行行首（≤60 字符、无句末标点、无检验统计量）的 `p =` 配对 |
 | F04 | fact_check | fact_error | major | 报告的 `p < X` / `p > X` 被复算 p 否定 |
-| F05 | statistics | fact_error | major | t 的 df 与同句两组 n 推出的 `n1+n2-2`（配对设计 `N-1`）相差 ≥ 1；同句注明 Welch / Satterthwaite / unequal variance 或 one-sample t 时不检查 |
+| F05 | statistics | fact_error | major | t 的 df 与同句两组 n 推出的 `n1+n2-2`（配对设计 `N-1`；句内写明 `X pairs` 按 `X-1`，仅写 matched pairs + participants 不判）相差 ≥ 1；同句注明 Welch / Satterthwaite / unequal variance 或 one-sample t 时不检查 |
 | F06 | fact_check | fact_error | major | 点估计偏离 CI 中点超过 max(0.06, 0.15×半宽)，或 CI 上下界颠倒；百分比/构成比 CI（CI 前为 `Z%` 且子句内无 difference/ratio/OR/HR/RR/β 等效应词）不检查 |
 | F07 | fact_check | fact_error | critical | 同句 CI 与 p 对零假设判断相反（比值指标 OR/HR/RR 等按对数尺度，零值为 1，其余为 0）；p 只与句内距离最近的 CI 配对，且该 CI 前子句需含效应量词（difference、ratio、OR/HR/RR、β、coefficient 等），否则不判断 |
 | F08 | fact_check | fact_error | major | `X of Y (Z%)` 的 Z 与 100X/Y 超过舍入容差（整数百分比 0.55，一位小数 0.12；兼容截断写法），或 X > Y |
-| F09 | sample_size | fact_error | major | 同一段落 `分析/完成数 + 失访/排除数 ≠ 入组/随机数`（`of whom`、`of which`、`of these`、`including`、`其中` 等子集表述不参与） |
+| F09 | sample_size | fact_error | major | 同一段落 `分析/完成数 + 失访/排除数 ≠ 入组/随机数`（入组/随机数取分析数之前最后一个，适配筛查→随机→分析流水；`of whom`、`of which`、`of these`、`including`、`其中` 等子集表述不参与） |
 | F10 | fact_check | fact_error | major | 同段两组 `均值±SD (n)` 复算 Welch t 与紧随其后的报告 t 相对差 > 25% 且绝对差 > 0.2；均值±SD 之前出现的 t 不参与配对 |
 | F11 | fact_check | fact_error | major | 摘要与方法的参与者总数不一致；按「每臂/每组」分列的数字（如随机 120 例干预 + 120 例对照）不参与比较 |
 | F32 | fact_check | fact_error | major | 句子写 significant / no significant 与同句精确 p 的 0.05 结论相反（`clinically significant`、`significant adverse/safety risk`、`detect ... significant` 等非判定用法不报） |
@@ -102,3 +102,5 @@
 - 规则未覆盖的内容（引用是否真正支持原句、研究问题与设计是否匹配、变量定义是否合理、外部事实）一律写入 `uncertainties`，不得由规则猜测。
 - 面向真实全文的误报控制：单侧检验（one-sided/one-tailed/单侧）按单侧 p 复算；非法 p（> 1）只报 F02；CI-p 配对取最近 CI 且要求效应量语境；百分比/构成比 CI 不判 F06/F07；均值±SD 只与其后的 t 配对；组间变化比较不触发 F12；摘要按臂分列的数字不触发 F11；子集流水不触发 F09；叙述式引用（Author et al. (2020)）算正文引用；伦理豁免/去标识/公开数据声明算伦理说明；`primary objective/aim/hypothesis` 算主要终点；F19 只在「不显著被当作无差异/等效的证据」时触发，句内否定（does not prove equivalence）不报；F32 不把 detect ... significant、clinically significant、significant adverse/safety risk 当成显著性判定。
 - 综述/Meta 分析识别取保守写法：自称 this/our systematic review、we searched/screened、we pooled N studies/trials、systematic review was conducted 或标题首行含 systematic review / meta-analysis；普通原始研究引用提到「a recent systematic review」不会触发豁免。
+- 真实全文防误报（v1.3.0）：randomized / paired / observational / control / power / primary outcome / ethics / dichotomize / missing data / multiplicity 等设计类关键词只从摘要、方法及未分节正文取词，不取引言、结果、讨论、参考文献；参考文献区（含 References / Bibliography / Reference list / Works cited / Literature cited）与 `[n]` 开头的条目行不参与任何关键词命中，也不作为跨行 p 配对来源。仅在前言引用 RCT 或 paired 的观察性研究不会误触发 F17/F18/F12，也不会吞掉 F16；参考文献标题里的 power/missing 字样不会掩盖 F14/F21。
+- p 值支持小数逗号写法（`p = 0,20` 解析为 0.20）；字符串式 `output_contract` 只提取字段名式 token（含下划线或常见字段名），不把说明性英文单词当字段。

@@ -26,7 +26,7 @@ python3 -B "$S/scripts/msaudit.py" demo /app/work/demo
 ```
 
 - `inspect`：列出识别出的章节、设计关键词、抽取到的 p 值/统计量/置信区间/样本量及所在行，用于核对抽取是否落在真实句子上。
-- `run`：写出 `result.json`（契约字段、findings、checklist、uncertainties、sources、status、change_record）和 `review.md` 人读版审查单。`--text` 可重复，按顺序并入语料。若分析阶段出现未预期异常，`run` 仍写出合法的 `status: partial` 结果（`findings` 为空、9 个 facet 为 `not_checked`、`uncertainties` 记 `tool_error`）并退出 0；输入文件缺失或坏 JSON 仍以非零退出并提示原因。
+- `run`：写出 `result.json`（契约字段、findings、checklist、uncertainties、sources、status、change_record）和 `review.md` 人读版审查单。`--text` 可重复，按顺序并入语料。若分析阶段出现未预期异常，`run` 仍写出合法的 `status: partial` 结果（`findings` 为空、9 个 facet 为 `not_checked`、`uncertainties` 记 `tool_error`）并退出 0；输入文件缺失（`case file not found: <文件名>`）或坏 JSON（`cannot parse case JSON: ...`）仍以非零退出并提示原因，不伪装成 partial。
 - `verify`：重读 result.json 与原文，核对每条 finding 的引文逐字存在于原文、契约字段齐全、检查面覆盖、类型/严重度取值合法；失败返回非零并列出问题。
 - `demo`：自造合成案例（虚构稿件）演示与对照，数字仅用于自测。
 
@@ -34,7 +34,7 @@ python3 -B "$S/scripts/msaudit.py" demo /app/work/demo
 
 见 [rules.md](references/rules.md)：规则表（编号、检查面、缺陷类型、严重度、触发条件与复算公式）与阈值说明。见 [contract.md](references/contract.md)：输出字段、契约字段适配、证据定位规则、`status` 取值、异常处理与人工复核清单。
 
-精度约定（v1.2.0）：单侧检验（one-sided / one-tailed / 单侧）按单侧 p 复算并在证据标注 `[one-sided]`；CI-p 配对取句内最近 CI 且要求效应量语境，百分比/构成比 CI 不判 F06/F07；均值±SD 只与其后的 t 配对；摘要按臂分列的数字不触发 F11；叙述式引用（Author et al. (2020)）、伦理豁免声明、因果推断方法学措辞、`primary objective/aim/hypothesis` 不误报；自称综述/Meta 分析（this systematic review、we searched、we pooled N studies、标题含综述字样）跳过原始研究设计类规则 F12/F14/F17/F18/F20/F21/F27/F31，仅在引用里提到综述的原始研究不豁免。
+精度约定（v1.3.0）：单侧检验（one-sided / one-tailed / 单侧）按单侧 p 复算并在证据标注 `[one-sided]`；CI-p 配对取句内最近 CI 且要求效应量语境，百分比/构成比 CI 不判 F06/F07；均值±SD 只与其后的 t 配对；摘要按臂分列的数字不触发 F11；叙述式引用（Author et al. (2020)）、伦理豁免声明、因果推断方法学措辞、`primary objective/aim/hypothesis` 不误报；自称综述/Meta 分析（this systematic review、we searched、we pooled N studies、标题含综述字样）跳过原始研究设计类规则 F12/F14/F17/F18/F20/F21/F27/F31，仅在引用里提到综述的原始研究不豁免。v1.3.0 补充：设计类关键词（randomized / paired / observational / control / power / primary outcome / ethics / dichotomize / missing data / multiplicity）只取摘要、方法区（及未分节正文），不取引言、结果、讨论与参考文献；参考文献区（References / Bibliography / Reference list 等）与 `[n]` 条目行不参与关键词命中；统计量与 p 分行时允许跨行配对（上一行不以句末标点结尾、下一行行首 ≤60 字符内且无句末标点与统计量）；配对设计 df 优先按明确写出的 `X pairs` 计算，仅写 matched pairs + participants 时不判 F05；流水账取分析前最后一个入组/随机数；p 支持小数逗号（`p = 0,20`）；字符串式 `output_contract` 只提取字段名式 token。
 
 ## 4. 复核与补全（Agent 必须做）
 
@@ -43,7 +43,7 @@ python3 -B "$S/scripts/msaudit.py" demo /app/work/demo
 1. 逐条读 `result.json` 的 findings：引文是否真的支持该判断，严重度是否相称（算术/统计矛盾 = critical/major；作者没报告 = `insufficient_evidence`，不等于做错）。
 2. 用 `inspect` 输出核对漏抽：单位、括号、表格脚注、负号、全角符号容易导致正则漏抽。漏抽项手工记入 `uncertainties`，或按 contract.md 的模板追加 finding；引文必须从原文逐字复制。
 3. 做脚本做不了的部分：研究问题与设计是否匹配、变量定义与统计模型是否对应、引用是否支持该句、结论强度是否超出数据。能给出处就写 finding，不能给出处就写进 `uncertainties`。
-4. 覆盖题面/契约要求的全部检查面：研究设计、变量定义、统计方法、样本量、结果报告，以及事实核验、引用支持、论证链、学术规范；不适用或材料不足的标 `not_checked` / `to_review` 并说明。
+4. 覆盖题面/契约要求的全部检查面：研究设计、变量定义、统计方法、样本量、结果报告，以及事实核验、引用支持、论证链、学术规范；不适用或材料不足的标 `not_checked` / `to_review` 并说明。若 `task.md` 列出编号检查项或 `case.json` 之外的必交字段，逐项在 `findings` / `checklist` / `uncertainties` 中留下对应记录，并把缺失字段补进 `result.json`（在 `change_record` 记一步）。
 5. 人工补写后再次运行 `verify`，确保修改仍通过。
 
 ## 5. 输出契约

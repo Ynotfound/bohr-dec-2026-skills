@@ -38,7 +38,7 @@ from matplotlib.text import Text
 import numpy as np
 from PIL import Image
 
-PAD_IN = 0.012
+PAD_IN = 0.04
 MAX_IMG_PIXELS = 16_000_000
 
 
@@ -346,6 +346,71 @@ def _flatten_images(fig):
             continue
 
 
+def _flatten_offset_images(fig):
+    # OffsetImage / AnnotationBbox insets carry their own RGBA arrays which
+    # are not AxesImage/FigureImage instances.  Composite them over white and
+    # drop the alpha channel so PDF backends never need a soft mask (SMask).
+    try:
+        from matplotlib.offsetbox import OffsetImage
+    except Exception:
+        return
+    try:
+        images = [a for a in fig.findobj(OffsetImage)]
+    except Exception:
+        images = []
+    for im in images:
+        try:
+            raw = im.get_data()
+        except Exception:
+            continue
+        if raw is None:
+            continue
+        try:
+            arr = np.ma.filled(raw, 0) if np.ma.isMaskedArray(raw) else raw
+            arr = np.asarray(arr)
+        except Exception:
+            continue
+        if arr.ndim == 2:
+            rgb = np.repeat(arr[:, :, None].astype(np.float64), 3, axis=2)
+            al = np.ones(arr.shape, dtype=np.float64)
+        elif arr.ndim == 3 and arr.shape[2] == 1:
+            rgb = np.repeat(arr.astype(np.float64), 3, axis=2)
+            al = np.ones(arr.shape[:2], dtype=np.float64)
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            rgb = arr.astype(np.float64)
+            al = np.ones(arr.shape[:2], dtype=np.float64)
+        elif arr.ndim == 3 and arr.shape[2] == 4:
+            rgb = arr[:, :, :3].astype(np.float64)
+            al = arr[:, :, 3].astype(np.float64)
+        else:
+            continue
+        if arr.dtype.kind in 'ui' or float(np.nanmax(rgb)) > 1.5:
+            rgb = rgb / 255.0
+        if arr.dtype.kind in 'ui' or float(np.nanmax(al)) > 1.5:
+            al = al / 255.0
+        rgb = np.clip(rgb, 0.0, 1.0)
+        al = np.clip(al, 0.0, 1.0)
+        alpha = im.get_alpha()
+        if alpha is not None:
+            try:
+                if np.isscalar(alpha):
+                    al = al * float(alpha)
+                else:
+                    al = al * np.asarray(alpha, dtype=np.float64)
+            except Exception:
+                pass
+        al = np.clip(al, 0.0, 1.0)
+        out = np.empty(rgb.shape[:2] + (4,), dtype=np.float32)
+        for k in range(3):
+            out[:, :, k] = rgb[:, :, k] * al + (1.0 - al)
+        out[:, :, 3] = 1.0
+        try:
+            im.set_alpha(None)
+            im.set_data(out)
+        except Exception:
+            continue
+
+
 def flatten_alpha(fig):
     # Composite every visible colour and raster over white. Paints that were
     # fully transparent stay transparent (not painted) instead of turning white.
@@ -362,6 +427,7 @@ def flatten_alpha(fig):
         except Exception:
             continue
     _flatten_images(fig)
+    _flatten_offset_images(fig)
 
 
 def _resample_array(arr, tw, th, smooth):
@@ -1219,6 +1285,8 @@ def _eps_pad_page(data, target_w_pt):
     dx = (tw - W) / 2.0
     txt = re.sub(r'^%%HiResBoundingBox:.*$', lambda _m: '%%HiResBoundingBox: 0 0 ' + _fmt(tw, 4) + ' ' + _fmt(H, 4), txt, count=1, flags=re.M)
     txt = re.sub(r'^%%BoundingBox:.*$', lambda _m: '%%BoundingBox: 0 0 ' + str(int(math.ceil(tw - 1e-6))) + ' ' + str(int(math.ceil(H - 1e-6))), txt, count=1, flags=re.M)
+    if not re.search(r'^%%Pages:', txt, re.M):
+        txt = re.sub(r'^(%%BoundingBox:.*)$', lambda _m: '%%Pages: 1' + chr(10) + _m.group(1), txt, count=1, flags=re.M)
     ep = txt.find('%%EndProlog')
     if ep >= 0:
         nl = txt.find('\n', ep)

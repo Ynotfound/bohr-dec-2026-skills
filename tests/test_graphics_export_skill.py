@@ -1010,5 +1010,84 @@ class GraphicsExportSkillTest(unittest.TestCase):
             ea.export_pdf_embed = orig_embed
 
 
+    def test_margin_inset_alpha_and_eps_pages(self):
+        import numpy as np
+        import fitz
+        for name in ('pdf_embed', 'pdf_outline', 'vec_height_cap', 'vec_height_cap_outline'):
+            self.assertAllPass(name)
+            doc = fitz.open(str(self.runs[name]['file']))
+            try:
+                for dpi in (72, 100):
+                    pix = doc[0].get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.h, pix.w, 3)
+                    ys, xs = np.where(arr.min(axis=2) < 245)
+                    self.assertGreater(len(xs), 500, (name, dpi))
+                    self.assertGreaterEqual(int(xs.min()), 2, (name, dpi))
+                    self.assertGreaterEqual(int(ys.min()), 2, (name, dpi))
+                    self.assertGreaterEqual(int(pix.w - 1 - xs.max()), 2, (name, dpi))
+                    self.assertGreaterEqual(int(pix.h - 1 - ys.max()), 2, (name, dpi))
+            finally:
+                doc.close()
+        for name in ('eps_embed', 'eps_outline', 'eps_height_cap'):
+            self.assertAllPass(name)
+            raw = self.runs[name]['file'].read_text('latin-1')
+            head = raw[:raw.find('%%EndComments')] if '%%EndComments' in raw else raw[:4000]
+            self.assertIn('%%Pages: 1', head, name)
+        d = self.tmp / 'inset_alpha_case'
+        d.mkdir()
+        figp = d / 'fig_inset.py'
+        figp.write_text("""
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+
+
+def make_figure():
+    fig, ax = plt.subplots(figsize=(3.0, 2.0))
+    ax.plot([0, 1, 2, 3], [0.0, 1.0, 0.4, 0.9], lw=0.4)
+    rgba = np.zeros((16, 16, 4), dtype=np.float32)
+    rgba[:, :, 0] = 0.85
+    rgba[::2, :, 1] = 0.2
+    rgba[:, :, 3] = np.linspace(0.15, 1.0, 16)[None, :]
+    box = OffsetImage(rgba, zoom=1.4)
+    ab = AnnotationBbox(box, (0.6, 0.55), xycoords='axes fraction', frameon=True)
+    ax.add_artist(ab)
+    ax.set_title('Inset alpha probe')
+    return fig
+""", encoding='utf8')
+        outs = {}
+        for tag, req_file, upd in (
+                ('pdf', 'pdf_embed.json', {'file_name': 'Inset.pdf', 'width_mm': 89, 'dpi': 300}),
+                ('eps', 'eps_embed.json', {'file_name': 'Inset.eps', 'width_mm': 120, 'dpi': 300})):
+            req = json.loads((REQS / req_file).read_text('utf8'))
+            req.update(upd)
+            rp = d / ('req_' + tag + '.json')
+            rp.write_text(json.dumps(req), encoding='utf8')
+            out = d / ('out_' + tag)
+            cp = _run([sys.executable, '-B', '-X', 'utf8', str(TOOL), str(rp),
+                       str(figp), str(out)], cwd=str(self.tmp))
+            self.assertEqual(cp.returncode, 0, cp.stderr[-800:])
+            pre = json.loads((out / 'preflight.json').read_text('utf8'))
+            self.assertTrue(pre['all_pass'], (tag, pre['checks']))
+            self.assertEqual(pre['checks']['transparency']['measured'], 'none')
+            self.assertEqual(pre['checks']['transparency']['required'], 'none')
+            outs[tag] = out
+        raw = (outs['pdf'] / 'Inset.pdf').read_bytes()
+        self.assertNotIn(b'/SMask', raw)
+        self.assertNotIn(b'/ExtGState', raw)
+        doc = fitz.open(str(outs['pdf'] / 'Inset.pdf'))
+        try:
+            pix = doc[0].get_pixmap(dpi=150, colorspace=fitz.csRGB, alpha=False)
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.h, pix.w, 3)
+            spread = arr.max(axis=2).astype(int) - arr.min(axis=2).astype(int)
+            self.assertGreater(int((spread > 30).sum()), 300, 'inset pixels missing')
+        finally:
+            doc.close()
+        raw = (outs['eps'] / 'Inset.eps').read_text('latin-1')
+        head = raw[:raw.find('%%EndComments')] if '%%EndComments' in raw else raw[:4000]
+        self.assertIn('%%Pages: 1', head)
+        self.assertNotIn('/SMask', raw)
+
+
 if __name__ == '__main__':
     unittest.main()

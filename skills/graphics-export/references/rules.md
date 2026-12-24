@@ -24,13 +24,13 @@ matplotlib 3.10 在 fonttype 42 下写出的是 `Type0 / Identity-H / CIDFontTyp
 
 ## 2. 透明度白底拼合（`flatten_alpha`）
 
-对 `Text`、`Line2D`、`Patch`、`Collection` 的颜色按 `c_out = alpha * c + (1 - alpha) * 1.0` 与白底拼合后把 alpha 置 1；有效 alpha 与 matplotlib 渲染一致：artist 显式设置的 `alpha` 覆盖颜色自带的 alpha（但对 alpha = 0 的透明颜色，如 `edgecolor='none'` 对应的 (0, 0, 0, 0)，保持不绘制、不会被 `alpha` “复活”），未设置时取颜色 RGBA 的 alpha。完全透明（alpha ≤ 0）的对象保持“不绘制”，不会变成白色实心块。图像（`AxesImage`/`FigureImage`）的 RGBA 或带掩码数组同样与白底拼合（图像的有效 alpha = 数据 alpha × `set_alpha` 值，与 matplotlib 一致），掩码像素变白。
+对 `Text`、`Line2D`、`Patch`、`Collection` 的颜色按 `c_out = alpha * c + (1 - alpha) * 1.0` 与白底拼合后把 alpha 置 1；有效 alpha 与 matplotlib 渲染一致：artist 显式设置的 `alpha` 覆盖颜色自带的 alpha（但对 alpha = 0 的透明颜色，如 `edgecolor='none'` 对应的 (0, 0, 0, 0)，保持不绘制、不会被 `alpha` “复活”），未设置时取颜色 RGBA 的 alpha。完全透明（alpha ≤ 0）的对象保持“不绘制”，不会变成白色实心块。图像（`AxesImage`/`FigureImage`）的 RGBA 或带掩码数组同样与白底拼合（图像的有效 alpha = 数据 alpha × `set_alpha` 值，与 matplotlib 一致），掩码像素变白；`AnnotationBbox` 内嵌的 `OffsetImage` 小图不继承 AxesImage/FigureImage，另行按同一公式与白底拼合（支持 2D/单通道/3/4 通道、0–1 浮点或 0–255 整型数据及 `set_alpha`），避免 PDF 后端为其写出 SMask 软蒙版。
 
 结果：写出的 PDF 不含 `/ca`、`/CA`、SMask；EPS 不含透明；TIFF 可选无 Alpha 通道的模式。`transparency_allowed` 为 `true` 时流程同样白底拼合（题目不要求保留透明），为 `false` 时满足“无半透明对象/软蒙版/Alpha 通道”。
 
 ## 3. 尺寸与纵横比（`calibrate` + 闭环）
 
-- 用 Agg 渲染器的 tight bbox 量出内容外接框，四周加 `PAD_IN = 0.012 in` 留白，防止边缘文字被裁。
+- 用 Agg 渲染器的 tight bbox 量出内容外接框，四周加 `PAD_IN = 0.04 in`（约 1.0 mm）留白，防止边缘文字被裁；72 dpi 栅格化后四边仍有 ≥2 px 空白，100 dpi 约 3–5 px。
 - `scale_figure(k)` 等比缩放：figsize、所有字号、线宽、markersize、mutation_scale、hatch 线宽同乘 k，保持版式与字号/线宽/图幅的比例关系；迭代 3 轮把宽度对准 `width_mm`。
 - 若高度超过 `max_height_mm`：**不压扁布局**，而是把整张图再等比缩小（`scale_figure`），再居中放到宽度精确等于 `width_mm` 的白色页面上：PDF（改 `MediaBox`、白色页面矩形、内容流平移）、EPS（改 `BoundingBox`/`HiResBoundingBox`、白色整页矩形、`translate` 平移内容）、TIFF（白色目标像素宽画布居中粘贴）都如此。
 - 写出后以实测页面框为准：高度仍超上限时继续等比缩小重写（最多 4 轮）；正常路径宽度由页面白底居中合成精确等于要求值，内容不裁边，纵横比不变。
@@ -66,11 +66,11 @@ matplotlib 3.10 在 fonttype 42 下写出的是 `Type0 / Identity-H / CIDFontTyp
 ## 7. PDF / EPS 嵌入字体路径（`embed`）
 
 - `fig.savefig(format='pdf'|'eps', dpi=ceil(dpi×1.01), bbox_inches='tight', pad_inches=PAD_IN, facecolor='white', transparent=False)`。
-- 页面宽度合成：PDF 用 PyMuPDF 在内容流前插入白色页面矩形与 `q 1 0 0 1 dx 0 cm`、末尾补 `Q`，重设 `MediaBox` 为目标宽度（移除旧的 CropBox/TrimBox 等框）；EPS 文本后处理改 `%%BoundingBox`/`%%HiResBoundingBox` 为目标宽度，在 `%%EndProlog` 后画白色整页矩形并插入 `gsave dx 0 translate`，文件尾补 `grestore`。内容居中，宽度精确；位图放置尺寸不变，`dpi` 量测不受影响。
+- 页面宽度合成：PDF 用 PyMuPDF 在内容流前插入白色页面矩形与 `q 1 0 0 1 dx 0 cm`、末尾补 `Q`，重设 `MediaBox` 为目标宽度（移除旧的 CropBox/TrimBox 等框）；EPS 文本后处理改 `%%BoundingBox`/`%%HiResBoundingBox` 为目标宽度，头部若缺 `%%Pages:` 则补 `%%Pages: 1`（matplotlib PS 后端不写该行，补齐后 DSC 头与 `write_vector_eps` 一致），在 `%%EndProlog` 后画白色整页矩形并插入 `gsave dx 0 translate`，文件尾补 `grestore`。内容居中，宽度精确；位图放置尺寸不变，`dpi` 量测不受影响。
 - PDF 后处理 `_pdf_strip_extgstate`：matplotlib 即使全不透明也会写 `/A1 << /CA 0 /ca 1 >>` 并在内容流中 `/A1 gs`。这里先找出页面资源里的 ExtGState 名称，从页面内容流及 Form XObject / Pattern 流中移除对应的 `/<name> gs` 操作符，再从页面/表单/图案的资源字典（含间接对象）中删除整个 `/ExtGState` 键，并清除 PyMuPDF 写键可能留下的 `fitz: replace me!` 占位文本；所有 PyMuPDF 保存都用 `no_new_id=True`。结果是文件既无 alpha 状态，也无悬空的 `/ExtGState` 资源条目，严格解析器（如 pypdf）重写或搬运资源时不会出错。
 - PDF 原始指令流线宽复核 `_clamp_pdf_widths`：除在 artist 层钳制外，还把页面内容流与 Form XObject / Pattern 流按 PDF 词法扫描（跳过字符串、注释、内联图像 `BI...EI`），把 `w` 操作符前的数值操作数钳到 ≥ `min_line_width_pt`；PDF outline 路径写出的内容流同样经此检查。EPS embed 另用 `_eps_clamp_widths` 把 `setlinewidth` 的字面数值钳到下限。这样 `get_drawings()` 的实测值与直接扫描原始内容流或严格解析器看到的最小线宽一致，不会残留 `0 w` 发丝线。
 - 确定性字节输出：PDF/EPS 保存时抑制时间戳（`metadata={'CreationDate': None, 'ModDate': None, 'Creator': 'graphics-export'}`；EPS 后端忽略该参数，故把 `%%CreationDate` 行后处理为固定 `Thu Jan 01 00:00:00 1970`），不使用随机文件 ID；同一输入重复运行得到逐字节相同的 PDF/EPS。EPS 写入器的 `%%Title` 只保留可打印 ASCII，避免中文标题导致 DSC 头乱码。
-- EPS：matplotlib PS 后端输出，字体为 `/FontType 42` + `/sfnts`（真实 TrueType 程序），文字通过 `glyphshow`/`show` 等操作符写出。
+- EPS：matplotlib PS 后端输出，字体为 `/FontType 42` + `/sfnts`（真实 TrueType 程序），文字通过 `glyphshow`/`show` 等操作符写出；头部固定 `%%CreationDate` 并含 `%%Pages: 1`。
 - 矢量内容保持矢量，不栅格化。
 
 ## 8. PDF / EPS 转曲路径（`outline`）

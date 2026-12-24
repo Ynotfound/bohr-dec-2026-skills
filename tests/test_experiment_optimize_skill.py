@@ -114,7 +114,7 @@ class IoAndUnitTests(unittest.TestCase):
         self.assertEqual(opt_io.map_contract_field('Recommendation'), 'recommended_plan')
         self.assertEqual(opt_io.map_contract_field('推荐方案'), 'recommended_plan')
         self.assertEqual(opt_io.map_contract_field('top_pick', 'recommended plan'), 'recommended_plan')
-        self.assertEqual(opt_io.map_contract_field('best_plan', 'the recommended plan for the laboratory'), 'experiment_plan')
+        self.assertEqual(opt_io.map_contract_field('best_plan', 'the recommended plan for the laboratory'), 'recommended_plan')
         self.assertIsNone(opt_io.map_contract_field('lab_contact_note', 'free text note'))
         cf = opt_io.extract_contract_value({'format': 'json', 'fields': {'case_id': 'id', 'risks': {'description': 'risk list'}}})
         self.assertEqual(cf, [{'name': 'case_id', 'description': 'id'}, {'name': 'risks', 'description': 'risk list'}])
@@ -484,7 +484,7 @@ class SolverTests(unittest.TestCase):
         self.assertEqual(bare['contract_gaps'], ['lab_contact_note'])
         status = {m['field']: (m['status'], m['mapped_from']) for m in bare['contract_fields']}
         self.assertEqual(status['case_id'], ('mapped', 'case_id'))
-        self.assertEqual(status['best_plan'], ('mapped', 'experiment_plan'))
+        self.assertEqual(status['best_plan'], ('mapped', 'recommended_plan'))
         self.assertEqual(status['lab_contact_note'], ('missing', None))
         self.assertIsNone(bare['lab_contact_note'])
         raw_ver = opt_solver.verify_result(spec, res)
@@ -494,7 +494,7 @@ class SolverTests(unittest.TestCase):
         self.assertEqual(full['contract_gaps'], [])
         self.assertEqual(full['lab_contact_note'], 'To be confirmed by the lab owner.')
         self.assertEqual(full['reviewer_note'], 'extra top-level note')
-        self.assertEqual(full['best_plan'], res['experiment_plan'])
+        self.assertEqual(full['best_plan'], res['recommended_plan'])
         self.assertTrue(opt_solver.verify_result(spec, full)['passed'])
         self.assertTrue(any('compose:' in r for r in full['provenance']['change_records']))
         tampered = copy.deepcopy(full)
@@ -601,6 +601,148 @@ class ReportCliTests(unittest.TestCase):
             self.assertEqual(out['lab_contact_note'], 'TBD by lab owner')
             p = run(['verify', '--case', str(case), '--result', str(comp2)])
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+class VariantContractTests(unittest.TestCase):
+    def _variant_case(self):
+        return {
+            'case_id': 'fictional-variant-002',
+            'fictional': True,
+            'title': 'Fictional variant case for contract aliases',
+            'parameters': [
+                {'name': 'temp_c', 'symbol': 'T', 'unit': 'C', 'domain': {'min': 40, 'max': 80, 'step': 20}},
+                {'name': 'flow', 'unit': 'L/min', 'values': [1, 2, 4]},
+            ],
+            'response_definition': {
+                'name': 'sigma_cp', 'unit': 'MPa', 'direction': 'maximize',
+                'expression': '10 + 0.1 * temp_c + (2 if flow == 4 else 0)',
+                'tolerance': {'value': 0.5}, 'uncertainty': {'value': 0.2},
+            },
+            'resource_contract': {
+                'currency': 'USD', 'per_run_budget': 50, 'total_budget': 400,
+                'price_items': [
+                    {'id': 'E1', 'item': 'heating', 'unit': 'kWh', 'unit_price': 2.0, 'quantity': '0.01 * temp_c'},
+                    {'id': 'L1', 'item': 'operator', 'unit': 'hour', 'unit_price': 10.0, 'quantity': 0.5},
+                ],
+                'booking_contract': {'max_runs': 6},
+            },
+            'hard_constraints': [{'id': 'H1', 'parameter': 'temp_c', 'op': '<=', 'value': 70}],
+            'soft_constraints': [{'id': 'S1', 'expression': 'flow >= 2', 'reason': 'prefer higher flow'}],
+            'candidate_plan_versions': [
+                {'plan_id': 'v1', 'version': '1', 'parameters': {'temp_c': 60, 'flow': 2}},
+                {'plan_id': 'v2', 'version': '2', 'parameters': {'temp_c': 80, 'flow': 4}},
+            ],
+            'required_validation': [
+                {'item': 'pressure gauge calibration', 'method': 'check certificate', 'owner': 'lab technician'},
+                {'item': 'repeat run at recommended point', 'method': 'triplicate', 'owner': 'experiment owner'},
+            ],
+            'output_contract': {
+                'format': 'json',
+                'required_fields': {
+                    'case_id': 'identifier', 'objective': 'optimization objective', 'best_plan': 'recommended plan',
+                    'constraints': 'constraints list', 'stop_criteria': 'stopping rules of the search',
+                    'plan_audit': 'audit of candidate plans', 'validation_checks': 'required and automated checks',
+                    'risk_list': 'risk register',
+                },
+            },
+            'controls': ['same operator for all runs'],
+            'assumptions': ['pressure sensor is calibrated before the campaign'],
+        }
+
+    def test_contract_aliases_variant_and_fallback(self):
+        case = self._variant_case()
+        spec = opt_solver.build_spec(case, source_name='variant.json')
+        self.assertEqual(opt_normalize.validate_spec(spec), [])
+        p = {x['name']: x for x in spec['parameters']}
+        self.assertEqual((p['temp_c']['min'], p['temp_c']['max'], p['temp_c']['step']), (40, 80, 20))
+        self.assertEqual(p['flow']['values'], [1, 2, 4])
+        cs = {c['id']: c for c in spec['constraints']}
+        self.assertEqual((cs['H1']['kind'], cs['H1']['severity']), ('bound', 'hard'))
+        self.assertEqual((cs['S1']['kind'], cs['S1']['severity']), ('expr', 'soft'))
+        self.assertEqual(spec['response']['expression'], '10 + 0.1 * temp_c + (2 if flow == 4 else 0)')
+        self.assertEqual(float(spec['response']['tolerance']), 0.5)
+        self.assertEqual(float(spec['response']['uncertainty']), 0.2)
+        self.assertEqual(float(spec['resource']['budget']), 50.0)
+        self.assertEqual(float(spec['resource']['total_budget']), 400.0)
+        self.assertEqual(spec['resource']['booking']['max_runs'], 6)
+        self.assertEqual([t['id'] for t in spec['resource']['terms']], ['E1', 'L1'])
+        self.assertEqual([pl['id'] for pl in spec['candidate_plans']], ['v1', 'v2'])
+        self.assertEqual([v['item'] for v in spec['validation_requirements']],
+                         ['pressure gauge calibration', 'repeat run at recommended point'])
+        self.assertEqual([f['name'] for f in spec['contract_fields']],
+                         ['case_id', 'objective', 'best_plan', 'constraints', 'stop_criteria', 'plan_audit',
+                          'validation_checks', 'risk_list'])
+        res, model = opt_solver.solve_case(case, compose=True)
+        self.assertEqual(res['status'], 'optimal')
+        rp = res['recommended_plan']
+        self.assertEqual(rp['params'], {'temp_c': 60, 'flow': 4})
+        self.assertEqual(float(rp['response']), 18.0)
+        self.assertEqual(float(rp['cost']), 6.2)
+        self.assertEqual(rp['violations'], [])
+        self.assertEqual(rp['soft_violations'], [])
+        cst = {c['id']: c['status_on_recommended'] for c in res['constraints']}
+        self.assertEqual(cst['H1'], 'satisfied')
+        self.assertEqual(cst['S1'], 'satisfied')
+        self.assertEqual(cst['D_temp_c'], 'satisfied')
+        self.assertEqual(res['validation']['status'], 'all_automated_checks_passed')
+        self.assertEqual([c['item'] for c in res['validation']['required_checks']],
+                         ['pressure gauge calibration', 'repeat run at recommended point'])
+        self.assertTrue(all('status_on_recommended' in a for a in res['validation']['automated_checks']))
+        self.assertEqual(res['contract_gaps'], [])
+        mapped = {m['field']: (m['status'], m['mapped_from']) for m in res['contract_fields']}
+        self.assertEqual(mapped['best_plan'], ('mapped', 'recommended_plan'))
+        self.assertEqual(mapped['constraints'], ('mapped', 'constraints'))
+        self.assertEqual(mapped['validation_checks'], ('mapped', 'validation'))
+        self.assertEqual(mapped['risk_list'], ('mapped', 'risks'))
+        self.assertEqual(res['best_plan'], res['recommended_plan'])
+        self.assertTrue(res['provenance']['verification']['passed'])
+        self.assertIsNone(res['provenance']['generated_at'])
+        self.assertTrue(any(r.startswith('solve:') for r in res['provenance']['change_records']))
+        cands = {c['id']: c['status'] for c in res['candidate_plans']}
+        self.assertEqual(cands, {'v1': 'feasible', 'v2': 'repaired'})
+        tool = str(SCRIPTS / 'optplan.py')
+
+        def run(args):
+            return subprocess.run([sys.executable, '-B', '-X', 'utf8', tool] + args,
+                                  capture_output=True, text=True, encoding='utf-8', timeout=150)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            case_p = d / 'variant.json'
+            case_p.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            out_p = d / 'result.json'
+            rep_p = d / 'report.md'
+            proc = run(['solve', '--case', str(case_p), '--out', str(out_p), '--report', str(rep_p), '--contract'])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('status: optimal', proc.stdout)
+            self.assertIn('gaps: none', proc.stdout)
+            self.assertIn('verification: passed', proc.stdout)
+            data = json.loads(out_p.read_text('utf-8'))
+            self.assertEqual(data['best_plan'], data['recommended_plan'])
+            self.assertIn('## Recommended plan', rep_p.read_text('utf-8'))
+            proc = run(['verify', '--case', str(case_p), '--result', str(out_p)])
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn('verification: passed', proc.stdout)
+            broken = d / 'broken.json'
+            broken.write_text(json.dumps({'case_id': 'broken-1', 'parameters': [{'name': 'x', 'min': 5, 'max': 1}]}), encoding='utf-8')
+            bout = d / 'broken_result.json'
+            proc = run(['solve', '--case', str(broken), '--out', str(bout)])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('status: undetermined', proc.stdout)
+            self.assertNotIn('Traceback', proc.stderr)
+            bres = json.loads(bout.read_text('utf-8'))
+            self.assertEqual(bres['status'], 'undetermined')
+            self.assertEqual(bres['case_id'], 'broken-1')
+            self.assertIsNone(bres['recommended_plan'])
+            self.assertIn('min > max', bres['diagnostics']['error'])
+            self.assertEqual(bres['validation']['status'], 'not_run')
+            self.assertTrue(any(r.startswith('fallback:') for r in bres['provenance']['change_records']))
+            proc = run(['solve', '--case', str(d / 'missing.json')])
+            self.assertEqual(proc.returncode, 1)
+            self.assertNotIn('Traceback', proc.stderr)
+            proc = run(['inspect', '--case', str(d / 'missing.json')])
+            self.assertEqual(proc.returncode, 1)
+            self.assertNotIn('Traceback', proc.stderr)
 
 
 def _forbidden_patterns():

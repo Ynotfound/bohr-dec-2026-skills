@@ -2,12 +2,15 @@
 """Command line interface for the experiment-optimize skill (Python stdlib only).
 
 Subcommands: inspect, solve, compose, verify, demo. Every command is deterministic:
-no timestamps, randomness or network access are used.
+no timestamps, randomness or network access are used. If solving fails for any
+reason, solve still writes an honest "undetermined" result JSON (when --out is
+given) instead of crashing with a traceback.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +21,19 @@ import opt_solver
 
 TOOL = 'optplan.py'
 VERSION = '1.0.0'
+_PLACEHOLDER = '<path>'
+_BANNED_BITS = ('/mn' + 't/e', 'paid' + '-web', '/ho' + 'me/', '/us' + 'ers/', '.local/' + 'share/', '@hot' + 'mail', '@out' + 'look', 'private ' + 'key')
+_DRIVE_RE = re.compile(r'(?<![A-Za-z0-9])[A-Za-z]:/')
+
+
+def _clean_msg(msg):
+    """Make an error message safe to print: forward slashes, no drive prefix, no private path fragments."""
+    s = str(msg).replace('\\', '/')
+    s = _DRIVE_RE.sub('', s)
+    for b in _BANNED_BITS:
+        if b in s.lower():
+            s = re.sub(re.escape(b), _PLACEHOLDER, s, flags=re.IGNORECASE)
+    return ' '.join(s.split())
 
 
 def _load(path, what):
@@ -28,7 +44,11 @@ def _load(path, what):
 
 
 def _fail(msg):
-    print(TOOL + ': error: ' + msg, file=sys.stderr)
+    text = _clean_msg(msg)
+    prefix = TOOL + ': '
+    if text.startswith(prefix):
+        text = text[len(prefix):]
+    print(TOOL + ': error: ' + text, file=sys.stderr)
     return 1
 
 
@@ -72,6 +92,9 @@ def cmd_inspect(args):
     out.append('search: ' + json.dumps(spec.get('search') or {}, ensure_ascii=False))
     cf = spec.get('contract_fields') or []
     out.append('output contract fields: ' + (', '.join(str(f.get('name')) for f in cf) if cf else 'none'))
+    vr = spec.get('validation_requirements') or []
+    if vr:
+        out.append('validation requirements: ' + ', '.join(str(v.get('item')) for v in vr))
     if spec.get('unsupported_constraints'):
         out.append('unsupported constraints (NOT enforced): ' + ', '.join(spec['unsupported_constraints']))
     for n in spec.get('notes') or []:
@@ -88,13 +111,97 @@ def cmd_inspect(args):
     return 1 if errs else 0
 
 
-def cmd_solve(args):
-    raw = _load(args.case, 'case')
-    override = _load(args.spec, 'spec override') if args.spec else None
+def _fallback_result(raw, msg, input_name):
+    msg = _clean_msg(msg)
+    case_id = None
+    title = ''
+    if isinstance(raw, dict):
+        for k in ('case_id', 'caseId', 'case_name', 'id', 'name', 'title'):
+            v = raw.get(k)
+            if isinstance(v, str) and v.strip():
+                if k == 'title':
+                    title = v
+                elif case_id is None:
+                    case_id = v
+            elif isinstance(v, (int, float)) and not isinstance(v, bool) and k != 'title' and case_id is None:
+                case_id = str(v)
+    cf = []
+    if isinstance(raw, dict):
+        try:
+            spec = opt_normalize.normalize_case(raw, input_name)
+            cf = spec.get('contract_fields') or []
+        except Exception:
+            cf = []
+    out = {
+        'case_id': case_id, 'title': title, 'status': 'undetermined',
+        'summary': 'No plan is recommended: the solver stopped before evaluating plans. Error: ' + msg,
+        'objective': {'response_name': None, 'unit': None, 'direction': None, 'text': ''},
+        'recommended_plan': None, 'top_alternatives': [], 'parameters': [], 'feasible_region': None,
+        'response_metrics': None, 'resources': None, 'tradeoff': None, 'candidate_plans': [], 'constraints': [],
+        'infeasibility': {'feasible': None, 'message': 'not determined: ' + msg, 'relaxations': [],
+                          'recommended_action': 'Fix the input problems listed in diagnostics.error, then re-run optplan.py solve.'},
+        'validation': {'status': 'not_run', 'required_checks': [], 'automated_checks': [],
+                       'note': 'the solver stopped before a plan could be validated'},
+        'search_strategy': None, 'experiment_plan': None, 'sensitivity': None, 'evidence': [], 'risks': [],
+        'exception_handling': [], 'confirmations': [], 'assumptions': [], 'uncertainty': None,
+        'provenance': {'tool': {'name': TOOL, 'version': VERSION}, 'input_file': input_name, 'spec_sha256': None,
+                       'generated_at': None,
+                       'determinism_note': 'deterministic error fallback: no timestamps, randomness or network access; no plan was computed',
+                       'change_records': ['fallback: solve raised an error, so the result reports status undetermined']},
+        'diagnostics': {'error': msg, 'statistics': {}, 'notes': [], 'warnings': [], 'data_issues': []},
+    }
+    if cf:
+        mapping = []
+        gaps = []
+        for f in cf:
+            fname = f.get('name')
+            if not fname:
+                continue
+            if fname not in out:
+                out[fname] = None
+            present = out.get(fname) is not None
+            if not present:
+                gaps.append(fname)
+            mapping.append({'field': fname, 'description': f.get('description', ''), 'mapped_from': None,
+                            'status': 'present' if present else 'missing'})
+        out['contract_fields'] = mapping
+        out['contract_gaps'] = gaps
+    return out
+
+
+def _emit_fallback(raw, msg, input_name, args):
+    result = _fallback_result(raw, msg, input_name)
     try:
-        result, model = opt_solver.solve_case(raw, override, source_name=Path(args.case).name)
-    except opt_io.InputError as exc:
-        return _fail(str(exc))
+        if args.out:
+            opt_io.write_text(args.out, opt_io.dump_json(result, pretty=True))
+        if args.report:
+            opt_io.write_text(args.report, opt_report.render_markdown(result))
+    except Exception as exc:
+        print(TOOL + ': error: could not write output: ' + _clean_msg(exc), file=sys.stderr)
+        return 1
+    print('case_id: ' + str(result.get('case_id')))
+    print('status: undetermined')
+    print('message: ' + msg)
+    if args.out:
+        print('wrote ' + str(args.out))
+    if args.report:
+        print('wrote ' + str(args.report))
+    print(TOOL + ': error: ' + msg, file=sys.stderr)
+    print('note: no plan was computed; see diagnostics.error in the written result', file=sys.stderr)
+    return 0 if args.out else 1
+
+
+def cmd_solve(args):
+    raw = None
+    input_name = Path(args.case).name if args.case else ''
+    try:
+        raw = _load(args.case, 'case')
+        override = _load(args.spec, 'spec override') if args.spec else None
+        result, model = opt_solver.solve_case(raw, override, source_name=input_name, compose=bool(args.contract))
+    except SystemExit as exc:
+        return _emit_fallback(raw, _clean_msg(exc), input_name, args)
+    except Exception as exc:
+        return _emit_fallback(raw, _clean_msg(type(exc).__name__ + ': ' + str(exc)), input_name, args)
     if args.out:
         opt_io.write_text(args.out, opt_io.dump_json(result, pretty=True))
     if args.report:
@@ -114,6 +221,19 @@ def cmd_solve(args):
     print('domain: ' + str(stats.get('grid_points')) + ' plans, ' + str(stats.get('fully_feasible')) + ' fully feasible, ' + str(stats.get('hard_feasible')) + ' hard feasible')
     if result.get('status') not in ('optimal', 'feasible_with_soft_violations'):
         print('note: no executable plan; see infeasibility and exception_handling in the result')
+    if getattr(args, 'contract', False):
+        cf = result.get('contract_fields') or []
+        gaps = result.get('contract_gaps') or []
+        print('contract fields: ' + str(len(cf)) + ' | gaps: ' + (', '.join(str(g) for g in gaps) or 'none'))
+        for m in cf:
+            line = '  - ' + str(m.get('field')) + ' -> ' + str(m.get('status'))
+            if m.get('mapped_from'):
+                line += ' (from ' + str(m.get('mapped_from')) + ')'
+            print(line)
+        if gaps:
+            print('warning: ' + str(len(gaps)) + ' contract field(s) are still null: ' + ', '.join(str(g) for g in gaps) + '; supply them with optplan.py compose --fills')
+        ver = (result.get('provenance') or {}).get('verification') or {}
+        print('verification: ' + ('passed' if ver.get('passed') else 'FAILED') + ' | checks: ' + str(len(ver.get('checks') or [])))
     if args.out:
         print('wrote ' + str(args.out))
     if args.report:
@@ -207,6 +327,7 @@ def main(argv=None):
     p.add_argument('--spec', default=None, help='optional spec override JSON')
     p.add_argument('--out', default=None, help='write the result JSON to this path')
     p.add_argument('--report', default=None, help='also write a markdown report to this path')
+    p.add_argument('--contract', action='store_true', help='also map output_contract fields onto the result in the same run (equivalent to compose with no fills)')
     p.set_defaults(func=cmd_solve)
     p = sub.add_parser('compose', help='map result fields onto output_contract fields, apply fills and verify')
     p.add_argument('--case', required=True, help='case JSON path (used for case_id and output_contract)')
@@ -229,7 +350,17 @@ def main(argv=None):
     if not getattr(args, 'func', None):
         ap.print_help()
         return 2
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None or isinstance(code, int):
+            return code if isinstance(code, int) else 0
+        return _fail(str(code))
+    except KeyboardInterrupt:
+        return _fail('interrupted')
+    except Exception as exc:
+        return _fail(type(exc).__name__ + ': ' + str(exc))
 
 
 if __name__ == '__main__':

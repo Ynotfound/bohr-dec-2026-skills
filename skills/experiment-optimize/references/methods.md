@@ -104,5 +104,37 @@
 ## 13. 确定性、compose 与 verify
 
 - 全流程无随机数、无系统时间依赖（`generated_at` 恒为 null，不读取本机时钟）；数值计算使用 Decimal，输出 JSON 使用固定键序和 `ensure_ascii=False`，同一输入与 override 重复运行逐字节一致。
-- `compose_result`：按 `opt_io.map_contract_field` 把输出合同字段名/描述映射到规范字段（如 `best_plan` → `experiment_plan`）；在结果顶层写入同名字段，记录每个合同字段的 `{field, description, mapped_from, status}`（`mapped/filled/present/missing`），`contract_gaps` 列出仍缺字段（值置 null），并把摘要追加到 `provenance.change_records`；`fills` 中非合同字段直接写入顶层。
+- `compose_result`：按 `opt_io.map_contract_field` 把输出合同字段名/描述映射到规范字段（如 `best_plan` → `recommended_plan`、`stop_criteria` → `search_strategy`、`plan_audit` → `candidate_plans`、`validation_checks` → `validation`）；在结果顶层写入同名字段，记录每个合同字段的 `{field, description, mapped_from, status}`（`mapped/filled/present/present_null/missing`）；规范字段存在但值为 null 时记 `present_null` 且不列入缺口；`contract_gaps` 只列出值仍为 null 的字段，并把摘要追加到 `provenance.change_records`；`fills` 中非合同字段直接写入顶层。
+- `solve_case(..., compose=True)`（CLI `--contract`）在同一次运行中执行 `compose_result(spec, result, None)`，随后对合成结果做 `verify_result` 并把结论写回 `provenance.verification`，追加一条以 `solve:` 开头的变更记录。
 - `verify_result`：检查 `case_id`、`contract_fields` 是否齐全，重新求解并逐项比较 `status`、推荐方案 `params/response/cost/violations`（数值相对容差 1e-6）、候选方案 `(id, status)` 顺序；返回 `{passed, checks, errors}`。任何人工改动推荐点数值都会导致对应检查 fail。
+
+## 14. 顶层约束清单与 validation 复核
+
+- 结果顶层 `constraints` 列出模型实际采用的全部约束（显式 + 自动 `D_*`、`R_budget`、`R_time`），按约束定义顺序；每条给出
+  `status_on_recommended`：无推荐方案为 `not_evaluated`；推荐方案硬违反列表包含该 id 为 `violated`；软违反列表包含为 `violated_soft`；否则 `satisfied`。
+- 结果 `validation.required_checks` 原样保留输入的 `validation_requirements`；`automated_checks` 把每条约束的
+  `status_on_recommended` 与参数域检查（推荐方案取值是否落在声明水平或步长格点，`_plan_domain_issues`）汇总为检查项。
+- `validation.status` 判定：无推荐方案 → `no_plan_to_validate`；存在 `violated` → `hard_violation_found`；仅有 `violated_soft` →
+  `soft_violations_only`；否则 `all_automated_checks_passed`。该块只做自检汇总，不改变 `status`，也不改变 `provenance.verification` 的四个检查名。
+
+## 15. 规范化容错规则
+
+- 键名识别不区分大小写，先按别名表在 `_search_scopes`（顶层 + `case_data`、`experiment`、`optimization_problem` 等容器键）内查找；
+  响应优先取 dict/list 形式，纯字符串仅当能被解析为表达式或单个标识符时采用。
+- 参数域支持 `domain: {min, max, step}` 字典、内层 `levels/allowed/options/choices/grid/items/enum/labels` 的 `values` 字典以及对象取值的解包。
+- 表达式约束可从 `expr/expression/rule/formula/math/constraint_expr/...` 或字符串文本中抽取：先替换 `≤ ≥ × − ÷ ≠`、把单 `=` 规范为 `==`、
+  长度 ≤300 字符且必须含比较运算符；解析或变量检查失败的表达式约束降级为 `unsupported` 并给出 warning，而不是让求解失败。
+- 表达式里可使用参数符号、`[name]`/`{name}` 占位符，以及作为别名的参数 `name`（合法标识符且不与保留名冲突），三者指向同一取值。
+- `hard_constraints`/`soft_constraints` 等拆分列表合并后按语义键去重，`soft` 覆盖同键 `hard`；重复 `id` 追加 `_2`、`_3` 后缀。
+- `tolerance`/`uncertainty` 支持数值、对象或带 `±`/`+/-`/百分号/单位的字符串；`expr` 首部为 `lhs = rhs`（左侧单标识符）时取右侧。
+- 预算/时间/预约等标量字段若误放 dict/list 会被忽略或解包，不会因类型不符中断 `validate_spec`；非法取值在规范化或校验阶段以 warning/error 报告。
+
+## 16. 错误回退与诚实结果
+
+- CLI `solve` 捕获 `InputError`、`SystemExit`、`KeyboardInterrupt` 与任何未预期异常，不把 traceback 作为唯一输出；
+  错误信息经 `_clean_msg` 清洗（反斜杠转 `/`、去盘符、私有路径片段替换为 `<path>`、空白压缩）。
+- 回退结果 `_fallback_result` 保持完整顶层字段集：`status: undetermined`、`recommended_plan: null`、`infeasibility.message` 与
+  `diagnostics.error` 记录原因、`validation.status: not_run`、`provenance.generated_at: null`、`change_records` 含 `fallback:` 记录；
+  能从输入读出 `case_id`/`title` 时写入，能规范化出合同字段时写出同名 null 字段、`contract_fields` 与 `contract_gaps`。
+- 回退结果写出到 `--out`（及可选 `--report`）时退出码为 0，标准输出给出 `status: undetermined` 与原因；未提供 `--out` 时退出码为 1。
+  其它子命令（`inspect`/`compose`/`verify`/`demo`）的异常由 `main` 统一转成 `optplan.py: error: ...` 与退出码 1。

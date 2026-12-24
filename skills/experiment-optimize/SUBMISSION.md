@@ -10,9 +10,9 @@
 ## 好作品
 
 - 交付物：`SKILL.md`、`references/input-spec.md`（输入字段与 spec override）、`references/methods.md`（算法与判定规则）、`references/output-schema.md`（输出字段）、`assets/` 四个虚构样例与模板、`scripts/` 七个 Python 标准库脚本、测试文件、许可证与仓库地址。
-- 核心设计：先用 `opt_normalize` 将自由格式 case 规范化为可校验 spec（可叠加 override，保留未支持约束告警与历史数据清洗），再由 `opt_model` 在有限网格上以 Decimal 精确计算成本/时间/响应/约束，由 `opt_solver` 一次性产出推荐方案、近优区间、成本-响应前沿、候选审计与修复、不可行 MUS 与放宽建议、分轮搜索与预算核对、敏感性、风险/确认/异常与内部复核；`compose` 把规范字段映射到输出合同，`verify` 通过重算逐项核对。
-- 脚本：`opt_expr.py`（AST 白名单安全表达式）、`opt_io.py`（数值/单位/合同字段映射）、`opt_normalize.py`、`opt_model.py`、`opt_solver.py`、`opt_report.py`、`optplan.py`（CLI：`inspect/solve/compose/verify/demo`）。全部仅用标准库，无随机数、无本机时钟、无本地化格式依赖，同一输入重复运行输出一致。
-- 测试：测试文件共 25 个 unittest 用例，覆盖表达式安全、单位换算、规范化校验、约束语义、求解结果、替代模型拟合、冲突诊断、搜索计划、基线、compose/verify、CLI、资产与卫生检查。运行命令与结果：`python -B -X utf8 tests/test_experiment_optimize_skill.py` → `Ran 25 tests ... OK`（约 4.5 秒，允许额外 0.1 秒级波动）。
+- 核心设计：先用 `opt_normalize` 将自由格式 case 规范化为可校验 spec（可叠加 override，保留未支持约束告警与历史数据清洗），再由 `opt_model` 在有限网格上以 Decimal 精确计算成本/时间/响应/约束，由 `opt_solver` 一次性产出推荐方案、近优区间、成本-响应前沿、候选审计与修复、不可行 MUS 与放宽建议、分轮搜索与预算核对、敏感性、风险/确认/异常与内部复核；`solve --contract` 可在同一次运行内完成合同字段映射与复核；`compose` 把规范字段映射到输出合同，`verify` 通过重算逐项核对；任何输入或内部错误都不会以 traceback 崩溃，而是写出 `status=undetermined` 的诚实结果（`diagnostics.error` 记录原因，合同字段保持 null 并列入 `contract_gaps`）。
+- 脚本：`opt_expr.py`（AST 白名单安全表达式）、`opt_io.py`（数值/单位/合同字段映射）、`opt_normalize.py`、`opt_model.py`、`opt_solver.py`、`opt_report.py`、`optplan.py`（CLI：`inspect/solve/compose/verify/demo`，`solve` 支持 `--contract` 与错误回退）。全部仅用标准库，无随机数、无本机时钟、无本地化格式依赖，同一输入重复运行输出一致。
+- 测试：测试文件共 26 个 unittest 用例，覆盖表达式安全、单位换算、规范化校验、约束语义、求解结果、替代模型拟合、冲突诊断、搜索计划、基线、compose/verify、CLI、合同别名与变体输入、错误回退、资产与卫生检查。运行命令与结果：`python -B -X utf8 tests/test_experiment_optimize_skill.py` → `Ran 26 tests ... OK`（约 10-15 秒，随机器波动）。
 
 ## 好效果
 
@@ -57,6 +57,14 @@
 
 - 叠加示例 override（新增 `K5`、`K6`，容差改为 2.5，增加示例假设）后仍为 `optimal`：硬可行 118、完全可行 96，推荐方案不变，`binding_constraints` 为 `["K1","K5","K6","R_budget"]`，`response_metrics.tolerance=2.5`，`assumptions` 含 `Example assumption`。
 
+### 5. 变体合同与诚实回退（测试内构造的虚构变体 `fictional-variant-002`）
+
+- 输入写法：参数用 `domain: {min: 40, max: 80, step: 20}` 字典（`temp_c`，符号 `T`）与离散 `values: [1, 2, 4]`（`flow`）；响应用 `response_definition`，表达式直接写参数 `name`：`10 + 0.1 * temp_c + (2 if flow == 4 else 0)`，容差/不确定度为 `{"value": 0.5}` / `{"value": 0.2}`；资源用 `resource_contract` + `price_items` + `booking_contract`；约束拆成 `hard_constraints`（H1：`temp_c <= 70`）与 `soft_constraints`（S1：`flow >= 2`）；候选用 `candidate_plan_versions`；另有 2 条 `required_validation` 与 8 个 `output_contract.required_fields`。
+- 求解：9 个网格点、硬可行 6、完全可行 4（`feasible_fraction` 0.4444）；推荐 `temp_c=60`、`flow=4` → `sigma_cp = 18 MPa`，成本 6.2 USD（E1 1.2 + L1 5.0）；近优带 0.5 内 1 个方案（占 0.25）；候选 `v1` 可行，`v2` 违反 H1 后被修复到 `(60, 4)`（距离 1.0 步）。
+- 顶层 `constraints` 列出 `H1、S1、D_temp_c、R_budget`，`status_on_recommended` 均为 `satisfied`；`validation.status=all_automated_checks_passed`（2 条 `required_checks` + 5 条 `automated_checks`）。
+- `solve --contract` 一次写出最终结果：8 个合同字段全部 `mapped`、`contract_gaps=[]`、`verification: passed`（`best_plan`→`recommended_plan`、`stop_criteria`→`search_strategy`、`plan_audit`→`candidate_plans`、`validation_checks`→`validation`、`risk_list`→`risks`）；随后 `verify` 退出码 0。
+- 诚实回退：`{"case_id": "broken-1", "parameters": [{"name": "x", "min": 5, "max": 1}]}` 经 `solve --out` 写出 `status: undetermined`、`case_id: broken-1`、`diagnostics.error: InputError: invalid case specification: parameter x: min > max`、`validation.status: not_run`、`provenance.change_records` 含 `fallback:` 记录，退出码 0 且无 traceback；缺失输入文件时 `solve`（未给 `--out`）与 `inspect` 均退出码 1 且无 traceback。
+
 ### 已知限制
 
 - 只做有限域精确枚举（网格点上限 200000，单参数步长水平上限 20000）；无步长的连续参数默认取 5 个等距水平并记入假设，可能漏掉水平之间的更优点。
@@ -64,7 +72,8 @@
 - 容差未声明时近优区间与停止阈值默认取预测最优的 2%；成本与机时是输入合同价的计划估算，不是报价。
 - 不可行诊断只在硬约束上做删减法求 MUS，放宽建议由最小超限见证点生成，是否放宽须由人确认。
 - 搜索计划是固定模板（第 1 轮确认 + 相异备选，后续轮按同等预算预留），不执行真实实验、不回写测量值。
-- 输出合同字段映射依赖字段名/描述关键词，未匹配项在 `contract_gaps` 中明确列出而非猜测填充。
+- 输出合同字段映射依赖字段名/描述关键词，未匹配项在 `contract_gaps` 中明确列出而非猜测填充；变体输入只覆盖文档列出的别名与嵌套位置，未识别的键名不会猜测。
+- 错误回退只保证写出诚实结果（`status: undetermined` + `diagnostics.error`），不会自动修正输入。
 - 测试仅覆盖自造合成样例与本地 CLI，未在官方赛题数据上运行。
 
 ### 复现命令

@@ -10,15 +10,19 @@
 | `case_id` | caseId, id, 案例编号 | 结果中的案例标识；缺失时 verify 跳过该项 |
 | `title` | name, 标题 | 报告标题 |
 | `objective_text` | goal, aim, 目标文字 | 目标文字说明；响应公式放在 `response.expression` |
-| `parameters` | params, variables, 参数 | 参数列表（见下） |
-| `response` | metric, 响应 | 响应定义（表达式或历史拟合） |
-| `resource` | resources, cost, budget | 成本与时间合同 |
-| `constraints` | rules, restrictions, 约束 | 约束列表 |
-| `history` | records, runs, 历史 | 历史实验记录（替代模型用） |
-| `candidate_plans` | plans, candidates, 候选方案 | 版本化候选方案 |
-| `search` | search_plan, search_strategy | 搜索预算与轮次设置 |
-| `output_contract` | output_fields, required_fields, outputs | 输出字段合同 |
-| `evidence` / `risks` / `confirmations` / `exceptions` / `controls` / `assumptions` | 同义中文键 | 证据、风险、确认项、异常处理、控制变量、假设 |
+| `parameters` | params, variables, parameter_domains, decision_params, optimization_parameters, variable_domains, 参数 | 参数列表（见下） |
+| `response` | metric, response_definition, response_model, response_spec, response_formula, objective_function, primary_response, 响应 | 响应定义（表达式或历史拟合） |
+| `resource` | resources, cost, budget, resource_contract, pricing_contract, cost_model, costestimate, 成本合同 | 成本与时间合同 |
+| `constraints` | rules, restrictions, constraint_list, 约束 | 约束列表（可与下面两个拆分键并用） |
+| `hard_constraints` | hard_rules, hard_limits, hard_requirements, mandatory_constraints, mandatory_rules | 拆分写法：强制为 hard |
+| `soft_constraints` | soft_rules, preferences, preference_constraints, optional_constraints, soft_limits | 拆分写法：强制为 soft |
+| `history` | records, runs, history_rows, experimental_records, run_history, previous_runs, past_runs, 历史 | 历史实验记录（替代模型用） |
+| `candidate_plans` | plans, candidates, candidate_plan_versions, plan_versions, plan_candidates, plan_proposals, 候选方案 | 版本化候选方案 |
+| `search` | search_plan, search_strategy, search_budget, staged_search, search_protocol, stop_criteria, stopping_rules | 搜索预算与轮次设置 |
+| `output_contract` | output_fields, required_fields, required_output_fields, result_contract, outputs, output_requirements, output_schema, deliverable_fields | 输出字段合同 |
+| `required_validation` | validation, validation_requirements, validation_checks, required_checks, verification, verification_requirements | 人工/实验室校验要求（进入结果 `validation.required_checks`） |
+| `evidence` / `risks` / `confirmations` / `exceptions` / `controls` / `assumptions` | 同义中文键（如 risk_list、pending_confirmations、failure_handling、control_group、working_assumptions） | 证据、风险、确认项、异常处理、控制变量、假设；可放在顶层或 `case_data`、`experiment`、`optimization_problem` 等容器对象中 |
+
 
 ## 参数 parameters
 
@@ -30,12 +34,18 @@
   连续区间缺少 `step` 时会取 5 个等距水平并在 notes 记录假设；`max` 不在步长格点上时给出提示。
 
 字段：`name`（必填）、`unit`、`role`（decision/control）、`source`、`type`（填 `categorical` 可强制按类别处理）。
+变体写法：`{"name": "temp_c", "domain": {"min": 40, "max": 80, "step": 10}}` 等价于步长区间；
+`"values": {"levels": [...]}`（或 `allowed/options/choices/grid/items/enum/labels`）会解包为离散取值；
+取值写成对象（`{"value": 60}` 等）时自动解包为标量。若表达式直接写参数 `name`（合法标识符且不与参数符号、
+`cost/total_cost/total_time/time_hours/response` 冲突），求解器会把它作为该参数的别名注入求值环境。
 
 ## 响应 response
 
 - 解析响应：`{"name": "yield_pct", "unit": "%", "direction": "maximize", "expression": "38 + ...", "tolerance": 2.0, "uncertainty": 1.5}`。
   `direction` 支持 maximize/minimize 及其同义词；`tolerance` 必须大于 0，用于近优带（最优 ± tolerance）与停止判据；
   `uncertainty` 为声明的预测不确定度（单位为响应单位），用于“测量值与预测矛盾”的判据。
+  二者可写成数值、对象（`{"value": 0.5}`）或带 `±`、`+/-` 与百分号/单位的字符串；表达式写成 `y = 10 + ...`
+  这类单标识符赋值时自动取右侧。响应也可由 `response_definition`、`response_model`、`objective_function` 等键给出。
 - 替代模型响应：省略 `expression`，提供 `history`。模型按二次 OLS（含类别哑变量）→ 线性 OLS → 最近邻加权 → 均值的顺序自动选择，
   并在 `uncertainty.response_model` 中报告类型、R²、RMSE、残差自由度、被剔除的共线项与排除的脏数据行。
 - 附加响应可放在 `extra_responses`，只进入报告，不参与主目标排序。
@@ -62,7 +72,11 @@
 ```
 
 - `unit_price` 必须是数值（不同取值的不同单价请拆成多条 term 并用条件 `quantity` 表达）；`quantity` 可以是数值或安全表达式字符串。
-- 单次运行成本上限来自 `budget`（别名 `budget_per_run`、`max_cost`）；`total_budget` 与 `booking.max_runs` 用于多轮搜索预算。
+- 拆分写法：`resource_contract` 等价于 `resource`；价格项也可放在 `price_items`、`cost_terms`、`unit_prices`、`cost_components`、
+  `pricing_items`、`resource_items`、`price_schedule`、`cost_lines` 下；单价别名含 `unit_rate`、`rate_per_unit`、`price_per_hour`、`cost_per_run`。
+- 单次运行成本上限来自 `budget`（别名 `budget_per_run`、`per_run_budget`、`per_experiment_budget`、`max_cost`）；
+  `total_budget`（别名 `budget_total`、`max_total_budget`）与 `booking.max_runs` 用于多轮搜索预算；`booking_contract` 等价于 `booking`，
+  也接受 `max_runs_total`、`total_runs`、`available_hours`、`total_hours`、`max_total_hours`、`time_budget_hours` 等标量键。
 - 时间模型：`time_budget_hours` 为单次时长上限；`time_expr` 或单位为小时的 term 汇总为总时长（小时）。
 - 自动生成的约束：参数域水平约束（`D_<param>_level`）、预算上限（`R_budget`）、时长上限（`R_time`）会在内部参与枚举，
   不需要在 `constraints` 中重复声明；显式重复声明会被去重。
@@ -82,6 +96,13 @@
 | `max_time` | `{"id": "K7", "max_hours": 2}`（或 `time_budget_hours`） |
 | `allowed` / `forbidden` | `{"id": "K8", "param": "solvent", "allowed": ["ethanol", "acetone"]}` / `{"forbidden": [...]}` |
 
+- 表达式可放在 `expr`、`expression`、`formula`、`math`、`constraint_expr`、`rule_expr` 等键，或直接把整个约束写成字符串
+  （如 `"temperature_c <= 70"`：不超过 300 字符且含比较运算符；`≤ ≥ × − ÷ ≠` 会换算，单个 `=` 按 `==` 处理）。
+- `id` 别名：`cid`、`constraint_code`、`rule_id`；软约束也可用 `hint` 含 `soft` 或 `hard: false/no/0` 声明。
+- 合并与去重：`constraints`、`hard_constraints`、`soft_constraints`（及各自别名）可同时出现；按约束语义生成去重键，
+  重复项只保留一条且 `soft` 版本会覆盖同键的 `hard` 版本；显式 `id` 冲突时后者追加 `_2`、`_3` 后缀。
+- 无法通过安全解析器或引用未知变量的表达式约束不会中断求解：降级为 `unsupported`（保留 `raw` 与 `reason`，
+  记入 warning 与 risks/confirmations），需在 override 中改写。
 - `if`/`then` 与 `a`/`b` 子句可以是比较形式（如 `catalyst_pct >= 2.0`）或参数表达式，内部由安全解析器编译。
 - 条件表达式支持三元式；字符串仅支持 `==`、`!=`、`in`、`not in` 比较。
 - 软约束违反不阻止可行；存在无软违反的硬可行方案时状态为 `optimal`，否则为 `feasible_with_soft_violations`。
@@ -96,7 +117,16 @@
 ## 输出合同 output_contract
 
 支持 `{"fields": {"case_id": "说明", "recommended_plan": "说明", ...}}`、字段名列表、`required_fields` 列表等写法。
-字段名按规范化（小写去符号）匹配内置别名表（含中文别名），未命中再按描述文本匹配；仍无法匹配的字段由 `compose --fills` 补充，否则保持 null 并列入 `contract_gaps`。
+字段名按规范化（小写去符号）匹配内置别名表（含中文别名），未命中再按字段名文本、描述文本匹配（取最长命中）；
+仍无法匹配的字段由 `compose --fills` 补充，否则保持 null 并列入 `contract_gaps`。常见映射：`best_plan`/`optimal_plan`/`chosen_plan`/`recommended_parameters` → `recommended_plan`；`stop_criteria`/`stopping_rules` → `search_strategy`；`plan_audit`/`plan_versions` → `candidate_plans`；`validation_checks` → `validation`；`risk_list` → `risks`；`cost_breakdown`/`costestimate` → `resources`；`change_records` → `provenance`；可行时 `infeasibility` 为 null，映射为 `present_null` 且不计入缺口。
+`output_contract` 可写成 `{"fields": {...}}` 或字段名列表，可识别的键名还包括 `output_fields`、`required_fields`、`required_output_fields`、`result_contract`、`outputs`、`output_requirements`、`required_outputs`、`deliverable_fields`、`output_schema`。
+
+## 校验要求 required_validation
+
+`required_validation`（别名 `validation`、`validation_requirements`、`validation_checks`、`required_checks`、`verification` 等）
+可以是字符串列表或对象列表（`item`/`check`/`description`、`method`、`owner`、`source`）。规范化后存入 `validation_requirements`，
+求解器把它们原样放入结果 `validation.required_checks`（`status` 默认 `required`），并在同一结果块给出自动复核项
+`validation.automated_checks`（每条约束与参数域检查在推荐方案上的状态及其汇总 `validation.status`）。
 
 ## spec override（--spec）
 

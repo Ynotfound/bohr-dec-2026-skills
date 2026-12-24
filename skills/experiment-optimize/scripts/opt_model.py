@@ -148,6 +148,13 @@ class Model:
             self.params.append(dom)
         self.param_by_name = {d["name"]: d for d in self.params}
         self.known_names = set(self.symbols.values()) | {"cost", "total_cost", "total_time", "time_hours", "response"}
+        self.alias_names = {}
+        for p in spec["parameters"]:
+            nm = p.get("name")
+            if isinstance(nm, str) and nm.isidentifier() and nm not in self.known_names and nm not in self.alias_names:
+                self.alias_names[nm] = nm
+                self.known_names.add(nm)
+        self.expr_names = set(self.symbols.values()) | set(self.alias_names)
         self.extra_responses = []
         used = set(self.known_names)
         for j, rx in enumerate(spec.get("responses_extra") or []):
@@ -157,7 +164,7 @@ class Model:
             entry = {"name": rname, "symbol": sym, "unit": rx.get("unit", ""), "expression": None, "limit": rx.get("limit")}
             if rx.get("expression"):
                 e = SafeExpr(rx["expression"], self.placeholders)
-                unknown = e.names - set(self.symbols.values())
+                unknown = e.names - (self.known_names - {"response"})
                 if unknown:
                     raise InputError(f"extra response {rname}: unknown variable(s) {sorted(unknown)}")
                 entry["expression"] = e
@@ -189,7 +196,7 @@ class Model:
             qraw = t.get("quantity", 1)
             if isinstance(qraw, str):
                 q = SafeExpr(qraw, self.placeholders)
-                unknown = q.names - set(self.symbols.values())
+                unknown = q.names - self.expr_names
                 if unknown:
                     raise InputError(f"term {tid}: unknown variable(s) {sorted(unknown)}")
             else:
@@ -204,7 +211,7 @@ class Model:
             if isinstance(te, str):
                 if te.strip():
                     e = SafeExpr(te, self.placeholders)
-                    unknown = e.names - set(self.symbols.values())
+                    unknown = e.names - self.expr_names
                     if unknown:
                         raise InputError(f"resource.time_expr: unknown variable(s) {sorted(unknown)}")
                     self.time_expr = e
@@ -226,7 +233,7 @@ class Model:
         self.data_issues = []
         if resp.get("expression"):
             e = SafeExpr(resp["expression"], self.placeholders)
-            unknown = e.names - set(self.symbols.values())
+            unknown = e.names - self.expr_names
             if unknown:
                 raise InputError(f"response expression: unknown variable(s) {sorted(unknown)}")
             unc = D(resp["uncertainty"]) if resp.get("uncertainty") is not None else None
@@ -551,6 +558,9 @@ class Model:
 
     def evaluate_point(self, pv):
         base_env = {self.symbols[n]: v for n, v in pv.items()}
+        for nm, pn in self.alias_names.items():
+            if pn in pv:
+                base_env[nm] = pv[pn]
         res = {"params": dict(pv), "cost": None, "cost_breakdown": [], "time_total": None,
                "response": None, "uncertainty": None, "extrapolation": False, "response_error": None,
                "violations": [], "soft_violations": [], "errors": [], "undetermined": False, "extra": {}}

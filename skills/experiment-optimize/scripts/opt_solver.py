@@ -749,10 +749,20 @@ def build_spec(raw, spec_override=None, source_name=''):
     return spec
 
 
-def solve_case(raw, spec_override=None, source_name=''):
+def solve_case(raw, spec_override=None, source_name='', compose=False):
     spec = build_spec(raw, spec_override, source_name)
     model = opt_model.Model(spec)
-    return solve_model(model), model
+    result = solve_model(model)
+    if compose:
+        result = compose_result(spec, result, None)
+        ver = verify_result(spec, result)
+        prov = result.get('provenance')
+        if isinstance(prov, dict):
+            prov['verification'] = ver
+            recs = prov.get('change_records')
+            if isinstance(recs, list):
+                recs.append('solve: output_contract fields were mapped in the same run (--contract)')
+    return result, model
 
 
 def solve_model(model):
@@ -993,6 +1003,49 @@ def solve_model(model):
                    'parameter_domains': [{'name': d['name'], 'kind': d['kind'], 'n_levels': len(d['values']),
                                           'values': ([json_value(v) for v in d['values']][:25] if d['kind'] == 'numeric' else list(d['values'])),
                                           'source': d['source']} for d in model.params]}
+    rec_viol = set(rec_plan['violations']) if rec_plan else set()
+    rec_soft = set(rec_plan['soft_violations']) if rec_plan else set()
+    constraints_list = []
+    for c in model.constraints:
+        cj = constraint_json(c)
+        cid = c.get('id')
+        if c.get('kind') == 'expr':
+            cj['expr'] = c.get('text', '')
+        if rec_plan is None:
+            cj['status_on_recommended'] = 'not_evaluated'
+        elif cid in rec_viol:
+            cj['status_on_recommended'] = 'violated'
+        elif cid in rec_soft:
+            cj['status_on_recommended'] = 'violated_soft'
+        else:
+            cj['status_on_recommended'] = 'satisfied'
+        constraints_list.append(cj)
+    auto_checks = [{'check': 'constraint ' + str(c.get('id')), 'kind': c.get('kind'), 'severity': c.get('severity'),
+                    'status_on_recommended': c.get('status_on_recommended'), 'text': c.get('text', '')} for c in constraints_list]
+    dom_issues = []
+    if rec_plan is not None:
+        pv_rec = {}
+        for d in model.params:
+            v = rec_plan['params'].get(d['name'])
+            pv_rec[d['name']] = D(v) if d['kind'] == 'numeric' else str(v)
+        dom_issues = _plan_domain_issues(model, pv_rec)
+        auto_checks.append({'check': 'recommended plan lies inside every declared parameter domain', 'kind': 'domain', 'severity': 'hard',
+                            'status_on_recommended': 'violated' if dom_issues else 'satisfied',
+                            'text': '; '.join(x['detail'] for x in dom_issues) if dom_issues else 'all recommended values are declared levels or on the declared step grid'})
+    hard_bad = [a for a in auto_checks if a.get('status_on_recommended') in ('violated', 'undetermined')]
+    soft_bad = [a for a in auto_checks if a.get('status_on_recommended') == 'violated_soft']
+    if rec_plan is None:
+        val_status = 'no_plan_to_validate'
+    elif hard_bad:
+        val_status = 'hard_violation_found'
+    elif soft_bad:
+        val_status = 'soft_violations_only'
+    else:
+        val_status = 'all_automated_checks_passed'
+    validation = {'status': val_status,
+                  'required_checks': [dict(v, status=v.get('status', 'required')) for v in (spec.get('validation_requirements') or [])],
+                  'automated_checks': auto_checks,
+                  'note': 'automated_checks re-evaluate the recommended plan against every constraint and the declared domains; required_checks are imported from the case input and remain the responsibility of their owners'}
     result = {'case_id': spec.get('case_id'), 'title': spec.get('title', ''), 'status': status, 'summary': summary.strip(),
               'objective': {'response_name': model.response_name, 'unit': model.response_unit, 'direction': model.direction, 'text': spec.get('objective_text') or ''},
               'recommended_plan': rec_plan, 'top_alternatives': alternatives, 'parameters': parameters,
@@ -1001,7 +1054,8 @@ def solve_model(model):
               'response_metrics': response_metrics, 'resources': resources,
               'tradeoff': {'cost_response_frontier': tradeoff,
                            'note': 'each row is the best predicted response reachable with cost <= cost_cap; loss_vs_optimum is the response sacrificed versus the recommended plan'},
-              'candidate_plans': candidates, 'infeasibility': infeas, 'search_strategy': search, 'experiment_plan': exp_plan,
+              'candidate_plans': candidates, 'constraints': constraints_list, 'infeasibility': infeas,
+              'validation': validation, 'search_strategy': search, 'experiment_plan': exp_plan,
               'sensitivity': sensitivity, 'evidence': evidence, 'risks': risks, 'exception_handling': exceptions,
               'confirmations': confirmations, 'assumptions': assumptions, 'uncertainty': uncertainty,
               'provenance': prov, 'diagnostics': diagnostics}
@@ -1033,13 +1087,15 @@ def compose_result(spec, result, fills=None):
             out[fname] = copy.deepcopy(fills[fname])
             status = 'filled'
             n_filled += 1
-        elif canon and canon in out and out[canon] is not None:
+        elif canon and canon in out:
             if fname != canon:
                 out[fname] = copy.deepcopy(out[canon])
-            status = 'mapped'
+            status = 'mapped' if out[canon] is not None else 'present_null'
             n_mapped += 1
         elif fname in out and out.get(fname) is not None:
             status = 'present'
+        elif fname in out:
+            status = 'present_null'
         else:
             if fname not in out:
                 out[fname] = None

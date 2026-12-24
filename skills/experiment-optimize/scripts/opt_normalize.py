@@ -10,22 +10,26 @@ import opt_io
 from opt_io import D, InputError, extract_contract_value, symbol_map
 from opt_expr import SafeExpr, EvalError
 
-PARAM_KEYS = ("parameters", "params", "decision_variables", "variables", "factors", "inputs", "knobs")
-CONSTRAINT_KEYS = ("constraints", "limits", "restrictions", "rules", "feasibility_constraints")
-PLAN_KEYS = ("candidate_plans", "candidate_plan", "plans", "candidates", "proposed_plans", "plan_versions", "versions")
-RESPONSE_KEYS = ("response", "responses", "objective", "objectives", "targets", "metrics", "readouts")
-RESOURCE_KEYS = ("resource", "resources", "resource_contract", "price_contract", "pricing", "cost_contract", "contract", "procurement")
-HISTORY_KEYS = ("history", "historical_data", "observations", "measurements", "experiment_history", "records", "runs", "trials", "prior_runs")
-SEARCH_KEYS = ("search", "search_strategy", "experimental_budget", "run_plan", "budget_plan")
-EVIDENCE_KEYS = ("evidence", "sources", "references", "citations", "source_notes", "materials")
-RISK_KEYS = ("risks", "risk_register", "hazards", "safety_notes")
-CONFIRM_KEYS = ("confirmations", "confirmation_items", "approvals", "required_confirmations")
-EXCEPTION_KEYS = ("exceptions", "exception_handling", "failure_modes", "contingencies", "error_handling")
-SCOPE_KEYS = ("input", "inputs", "case", "task", "problem", "scenario", "data", "specification", "payload", "content", "materials", "source_materials")
-PRICE_KEYS = ("unit_price", "price", "rate", "unit_cost", "cost_per_unit", "cost_per_hour", "price_per_unit", "fee")
+PARAM_KEYS = ("parameters", "params", "decision_variables", "variables", "factors", "inputs", "knobs", "parameter_domains", "parameter_domain", "decision_params", "optimization_parameters", "variable_domains", "parameter_table")
+CONSTRAINT_KEYS = ("constraints", "limits", "restrictions", "rules", "feasibility_constraints", "constraint_list", "constraint_items", "constraint_set", "feasibility_rules")
+HARD_CONSTRAINT_KEYS = ("hard_constraints", "hard_rules", "mandatory_constraints", "hard_limits", "hard_requirements", "mandatory_rules")
+SOFT_CONSTRAINT_KEYS = ("soft_constraints", "soft_rules", "preference_constraints", "preferences", "soft_limits", "optional_constraints")
+PLAN_KEYS = ("candidate_plans", "candidate_plan", "plans", "candidates", "proposed_plans", "plan_versions", "versions", "candidate_plan_versions", "candidate_versions", "plan_candidates", "plan_proposals")
+RESPONSE_KEYS = ("response", "responses", "objective", "objectives", "targets", "metrics", "readouts", "response_definition", "response_model", "response_spec", "response_formula", "objective_function", "objective_spec", "primary_response", "target_response", "response_variable")
+RESOURCE_KEYS = ("resource", "resources", "resource_contract", "price_contract", "pricing", "cost_contract", "contract", "procurement", "booking_contract", "budget_contract", "resource_pricing", "pricing_contract", "cost_model")
+HISTORY_KEYS = ("history", "historical_data", "observations", "measurements", "experiment_history", "records", "runs", "trials", "prior_runs", "history_rows", "experimental_records", "run_history", "previous_runs", "past_runs")
+SEARCH_KEYS = ("search", "search_strategy", "experimental_budget", "run_plan", "budget_plan", "search_budget", "search_settings", "staged_search", "search_protocol", "adaptive_plan", "stop_criteria", "stopping_rules")
+EVIDENCE_KEYS = ("evidence", "sources", "references", "citations", "source_notes", "materials", "source_materials", "literature", "data_sources", "background_sources")
+RISK_KEYS = ("risks", "risk_register", "hazards", "safety_notes", "risk_list", "risk_assessment")
+CONFIRM_KEYS = ("confirmations", "confirmation_items", "approvals", "required_confirmations", "pending_confirmations", "manual_confirmations", "required_approvals", "expert_confirmations")
+EXCEPTION_KEYS = ("exceptions", "exception_handling", "failure_modes", "contingencies", "error_handling", "failure_handling", "contingency_plans", "degradation_plan")
+SCOPE_KEYS = ("input", "inputs", "case", "task", "problem", "scenario", "data", "specification", "payload", "content", "materials", "source_materials", "case_data", "case_input", "experiment", "experiment_case", "optimization_problem", "problem_spec", "task_spec")
+PRICE_KEYS = ("unit_price", "price", "rate", "unit_cost", "cost_per_unit", "cost_per_hour", "price_per_unit", "fee", "unit_rate", "rate_per_unit", "price_per_hour", "per_unit_price", "cost_per_run")
 QTY_KEYS = ("quantity", "qty", "amount", "usage", "consumption", "quantity_expr", "formula", "expression", "count", "multiplier", "per_run")
 BOUND_HINTS = ("max", "maximum", "upper", "at_most", "cap", "min", "minimum", "lower", "at_least", "range", "bound", "limit")
 SUPPORTED_KINDS = ("expr", "bound", "implies", "not_both", "linear", "max_cost", "max_time", "allowed", "forbidden")
+CONTRACT_KEYS = ("output_contract", "output_fields", "required_fields", "result_contract", "outputs", "output_requirements", "required_output_fields", "required_outputs", "deliverable_fields", "output_schema")
+VALIDATION_KEYS = ("validation", "validation_requirements", "required_validation", "validation_checks", "verification", "verification_requirements", "required_checks", "validation_plan", "required_validations", "validation_tasks")
 
 
 def _ci(d, *keys, default=None):
@@ -129,8 +133,40 @@ def empty_spec():
         "response": {"name": "response", "unit": "", "direction": "maximize", "expression": None, "tolerance": None, "uncertainty": None, "measurement": "", "source": ""},
         "responses_extra": [], "history": [], "candidate_plans": [], "search": {},
         "evidence": [], "risks": [], "confirmations": [], "exceptions": [],
-        "contract_fields": [], "unsupported_constraints": [], "notes": [], "source_file": "",
+        "contract_fields": [], "validation_requirements": [], "unsupported_constraints": [], "notes": [], "source_file": "",
     }
+
+
+def _unwrap_val(v):
+    if isinstance(v, dict):
+        w = _ci(v, "value", "val", "level", "setting", "quantity", "amount")
+        if w is not None and not isinstance(w, (dict, list)):
+            return w
+    return v
+
+
+def _lenient_num(v):
+    if isinstance(v, str):
+        s0 = v.strip().replace("\u00b1", "").replace("+/-", "").replace("+-", "").strip()
+        if s0 and _numeric_like(s0):
+            return _num_or_str(s0)
+        m = re.match(r"^([+-]?\d+(?:\.\d+)?)\s*(?:%|percent|percentage points?|[a-zA-Z\u00b0]+)$", s0)
+        if m:
+            return _num_or_str(m.group(1))
+    return v
+
+
+def _clean_expr(e):
+    if not isinstance(e, str):
+        return None
+    s0 = e.strip()
+    if not s0:
+        return None
+    m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*([^=].*)$", s0)
+    if m:
+        s0 = m.group(1).strip()
+    return s0
+
 
 
 def _parse_param(item, idx, notes):
@@ -146,29 +182,62 @@ def _parse_param(item, idx, notes):
     unit = unit.strip() if isinstance(unit, str) else ""
     sym = _ci(item, "symbol", "short_name", "code")
     symbol = sym.strip() if isinstance(sym, str) and sym.strip().isidentifier() else None
-    force_cat = str(_ci(item, "type", "dtype", "kind") or "").lower() in ("categorical", "category", "enum", "discrete_str", "string")
-    values = _ci(item, "values", "levels", "allowed", "domain", "options", "candidates", "grid", "choices", "allowed_values", "discrete_values", "list")
+    force_cat = str(_ci(item, "type", "dtype", "kind", "value_type") or "").lower() in ("categorical", "category", "enum", "discrete_str", "string")
+    dom_min = dom_max = dom_step = None
+    dom_values = None
+    domain = _ci(item, "domain", "value_domain", "allowed_domain")
+    if isinstance(domain, dict):
+        inner = _ci(domain, "values", "levels", "allowed", "options", "choices", "grid", "listed", "items", "enum", "labels")
+        if inner is not None:
+            dom_values = inner
+        else:
+            dom_min = _ci(domain, "min", "minimum", "low", "lower", "lo", "lower_bound", "min_value", "start")
+            dom_max = _ci(domain, "max", "maximum", "high", "upper", "hi", "upper_bound", "max_value", "end")
+            dom_step = _ci(domain, "step", "step_size", "increment", "resolution", "granularity", "spacing")
+    elif isinstance(domain, (list, tuple)):
+        dom_values = list(domain)
+    elif isinstance(domain, str) and domain.strip():
+        dom_values = domain
+    values = _ci(item, "values", "levels", "allowed", "options", "candidates", "grid", "choices", "allowed_values", "discrete_values", "list", "value_options", "enum", "candidate_values")
+    if values is None and dom_values is not None:
+        values = dom_values
     if isinstance(values, dict):
-        values = _ci(values, "values", "levels", "allowed", "options") or list(values.keys())
+        inner = _ci(values, "values", "levels", "allowed", "options", "choices", "grid", "listed", "items", "enum", "labels")
+        if inner is not None:
+            values = inner
+        else:
+            vmin = _ci(values, "min", "minimum", "low", "lower", "lo", "lower_bound", "min_value", "start")
+            vmax = _ci(values, "max", "maximum", "high", "upper", "hi", "upper_bound", "max_value", "end")
+            vstep = _ci(values, "step", "step_size", "increment", "resolution", "granularity", "spacing")
+            dom_min = dom_min if dom_min is not None else vmin
+            dom_max = dom_max if dom_max is not None else vmax
+            dom_step = dom_step if dom_step is not None else vstep
+            values = None
     if isinstance(values, str):
         if "," in values or ";" in values:
             values = [x.strip() for x in re.split(r"[,;]", values) if x.strip()]
         else:
             values = [values.strip()]
-    bounds = _ci(item, "bounds", "range", "limits", "allowed_range")
+    bounds = _ci(item, "bounds", "range", "limits", "allowed_range", "allowed_bounds")
     lo = _ci(item, "min", "minimum", "low", "lower", "lower_bound", "min_value", "lo")
     hi = _ci(item, "max", "maximum", "high", "upper", "upper_bound", "max_value", "hi")
     if isinstance(bounds, dict):
-        lo = lo if lo is not None else _ci(bounds, "min", "minimum", "low", "lower", "lo")
-        hi = hi if hi is not None else _ci(bounds, "max", "maximum", "high", "upper", "hi")
+        lo = lo if lo is not None else _ci(bounds, "min", "minimum", "low", "lower", "lo", "start")
+        hi = hi if hi is not None else _ci(bounds, "max", "maximum", "high", "upper", "hi", "end")
     elif isinstance(bounds, (list, tuple)) and len(bounds) == 2:
         lo = lo if lo is not None else bounds[0]
         hi = hi if hi is not None else bounds[1]
     step = _ci(item, "step", "step_size", "increment", "resolution", "granularity", "spacing")
+    if lo is None:
+        lo = dom_min
+    if hi is None:
+        hi = dom_max
+    if step is None:
+        step = dom_step
     fixed = _ci(item, "fixed", "fixed_value", "frozen", "constant")
-    default = _ci(item, "default", "nominal", "baseline")
+    default = _ci(item, "default", "nominal", "baseline", "initial", "reference_value")
     role = str(_ci(item, "role", "category", "class") or "decision").lower()
-    source = _ci(item, "source", "basis", "reference", "origin", "provenance", "note", "description", "rationale", "justification", "clause")
+    source = _ci(item, "source", "basis", "reference", "origin", "provenance", "note", "description", "definition", "rationale", "justification", "clause")
     if not isinstance(source, str):
         source = json.dumps(source, ensure_ascii=False) if source is not None else ""
     p = {"name": name, "symbol": symbol, "unit": unit, "role": role, "source": source.strip() if source else ""}
@@ -179,8 +248,9 @@ def _parse_param(item, idx, notes):
             values = [values]
         vals = []
         for v in values:
+            v = _unwrap_val(v)
             if isinstance(v, dict):
-                v = _ci(v, "value", "level", "name", "label")
+                v = _ci(v, "value", "level", "name", "label", "val", "id")
             vals.append(v)
         if force_cat:
             p["values"] = [str(v) for v in vals]
@@ -219,6 +289,35 @@ def _norm_op(op, default="<="):
     return OPS.get(s, default)
 
 
+def _extract_expr(text):
+    s0 = text.strip()
+    for a, b in (("\u2264", "<="), ("\u2265", ">="), ("\u00d7", "*"), ("\u2212", "-"), ("\u00f7", "/"), ("\u2260", "!=")):
+        s0 = s0.replace(a, b)
+    if not s0 or len(s0) > 300:
+        return None
+    try:
+        s0.encode("ascii")
+    except UnicodeEncodeError:
+        return None
+    s0 = re.sub(r"\bAND\b", "and", s0)
+    s0 = re.sub(r"\bOR\b", "or", s0)
+    s0 = s0.replace("^", "**")
+    if re.search(r"<=|>=|==|!=|<|>", s0):
+        pass
+    elif re.search(r"(?<![<>!=])=(?!=)", s0):
+        s0 = re.sub(r"(?<![<>!=])=(?!=)", "==", s0)
+    else:
+        return None
+    s0 = re.sub(r"\s+", " ", s0).strip()
+    try:
+        e = SafeExpr(s0)
+    except EvalError:
+        return None
+    if not e.names:
+        return None
+    return s0
+
+
 def _parse_cond(c):
     if isinstance(c, str):
         return {"expr": c}
@@ -247,25 +346,28 @@ def _parse_cond(c):
 
 def _parse_constraint(item, idx, notes):
     if isinstance(item, str):
-        s = item.strip()
-        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*(<=|>=|<|>|==|!=)\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", s)
+        s0 = item.strip()
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*(<=|>=|<|>|==|!=)\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", s0)
         if m:
             op = _norm_op(m.group(2))
             val = _num_or_str(m.group(3))
             if op in ("<=", "<"):
-                return {"id": f"C{idx}", "kind": "bound", "param": m.group(1), "max": val, "strict": op == "<", "severity": "hard", "source": s}
+                return {"id": f"C{idx}", "kind": "bound", "param": m.group(1), "max": val, "strict": op == "<", "severity": "hard", "source": s0}
             if op in (">=", ">"):
-                return {"id": f"C{idx}", "kind": "bound", "param": m.group(1), "min": val, "strict": op == ">", "severity": "hard", "source": s}
+                return {"id": f"C{idx}", "kind": "bound", "param": m.group(1), "min": val, "strict": op == ">", "severity": "hard", "source": s0}
             if op == "==":
-                return {"id": f"C{idx}", "kind": "allowed", "param": m.group(1), "values": [val], "severity": "hard", "source": s}
-        return {"id": f"C{idx}", "kind": "expr", "expr": s, "severity": "hard", "source": ""}
+                return {"id": f"C{idx}", "kind": "allowed", "param": m.group(1), "values": [val], "severity": "hard", "source": s0}
+        ex0 = _extract_expr(s0)
+        return {"id": f"C{idx}", "kind": "expr", "expr": ex0 if ex0 else s0, "severity": "hard", "source": ""}
     if not isinstance(item, dict):
         return None
-    cid = _ci(item, "id", "constraint_id", "name", "key", "code", "label")
+    cid = _ci(item, "id", "constraint_id", "cid", "name", "key", "code", "constraint_code", "rule_id", "label")
     cid = str(cid).strip() if cid not in (None, "") else f"C{idx}"
-    hint = str(_ci(item, "kind", "type", "category", "constraint_type", "class") or "").lower().strip()
+    hint = str(_ci(item, "kind", "type", "category", "constraint_type", "constraint_class", "rule_type", "class") or "").lower().strip()
     sev_raw = str(_ci(item, "severity", "level", "priority", "importance", "status") or "").lower()
-    is_soft = bool(_ci(item, "optional", "soft", default=False)) or any(w in sev_raw for w in ("soft", "prefer", "warn", "optional", "nice", "低"))
+    hard_raw = str(_ci(item, "hard", default="")).lower()
+    is_soft = (bool(_ci(item, "optional", "soft", default=False)) or any(w in sev_raw for w in ("soft", "prefer", "warn", "optional", "nice", "\u4f4e"))
+               or ("soft" in hint) or hard_raw in ("false", "no", "0"))
     severity = "soft" if is_soft else "hard"
     src = _ci(item, "source", "basis", "reference", "origin", "clause", "section", "note", "description", "text", "rationale", "justification")
     source = src if isinstance(src, str) else (json.dumps(src, ensure_ascii=False) if src is not None else "")
@@ -276,9 +378,9 @@ def _parse_constraint(item, idx, notes):
         out.update(d)
         return out
 
-    cond = _ci(item, "if", "when", "condition")
-    then = _ci(item, "then", "require", "requirement", "consequence", "constraint")
-    if cond is not None and then is not None and hint in ("", "implies", "if_then", "conditional", "implication", "rule"):
+    cond = _ci(item, "if", "when", "condition", "if_clause", "antecedent")
+    then = _ci(item, "then", "require", "requirement", "consequence", "constraint", "then_clause", "consequent")
+    if cond is not None and then is not None and hint in ("", "implies", "if_then", "conditional", "implication", "rule", "condition", "conditional_rule", "logic", "constraint", "relation", "if_then_rule"):
         a = _parse_cond(cond)
         b = _parse_cond(then)
         if a and b:
@@ -290,7 +392,12 @@ def _parse_constraint(item, idx, notes):
         cb = _parse_cond(b)
         if ca and cb:
             return with_base({"kind": "not_both", "a": ca, "b": cb})
-    if hint in ("not_both", "mutex", "mutually_exclusive", "exclusive", "incompatible", "notboth"):
+    if isinstance(a, str) and isinstance(b, str) and a.strip() and b.strip() and hint in ("", "not_both", "mutex", "mutually_exclusive", "exclusive", "incompatible", "notboth", "exclusion"):
+        va = _ci(item, "values", "values_a", "value_a", "a_values")
+        vb = _ci(item, "values_b", "value_b", "b_values")
+        if va is not None and vb is not None:
+            return with_base({"kind": "not_both", "a": {"param": a.strip(), "op": "in", "value": va if isinstance(va, list) else [va]}, "b": {"param": b.strip(), "op": "in", "value": vb if isinstance(vb, list) else [vb]}})
+    if hint in ("not_both", "mutex", "mutually_exclusive", "exclusive", "incompatible", "notboth", "exclusion"):
         pairs = _ci(item, "params", "parameters", "variables", "pair")
         if isinstance(pairs, list) and len(pairs) == 2:
             p1, p2 = pairs
@@ -302,50 +409,53 @@ def _parse_constraint(item, idx, notes):
                 v1 = _ci(item, "values") or _ci(item, "values_a")
                 v2 = _ci(item, "values_b")
                 return with_base({"kind": "not_both", "a": {"param": p1, "op": "in", "value": v1}, "b": {"param": p2, "op": "in", "value": v2}})
-    for k in ("expr", "formula", "expression", "predicate", "inequality"):
+    for k in ("expr", "formula", "expression", "predicate", "inequality", "constraint_expr", "rule_expr", "math", "relation_expr"):
         e = _ci(item, k)
         if isinstance(e, str) and e.strip():
-            return with_base({"kind": "expr", "expr": e.strip()})
-    bval = _ci(item, "budget", "max_cost", "cost_limit", "cost_cap")
-    if bval is None and hint in ("budget", "max_cost", "cost", "cost_limit"):
-        bval = _ci(item, "value", "limit", "max", "amount")
-    if bval is not None and hint not in ("bound", "range"):
+            return with_base({"kind": "expr", "expr": _clean_expr(e) or e.strip()})
+    bval = _unwrap_val(_ci(item, "budget", "max_cost", "cost_limit", "cost_cap", "cost_budget", "max_budget"))
+    if bval is None and hint in ("budget", "max_cost", "cost", "cost_limit", "budget_limit"):
+        bval = _unwrap_val(_ci(item, "value", "limit", "max", "amount"))
+    if bval is not None and hint not in ("bound", "range") and not isinstance(bval, (dict, list)):
         return with_base({"kind": "max_cost", "value": _num_or_str(bval)})
-    tval = _ci(item, "time_budget", "time_budget_hours", "max_time", "max_time_hours", "max_hours", "hours")
-    if tval is not None:
+    tval = _unwrap_val(_ci(item, "time_budget", "time_budget_hours", "max_time", "max_time_hours", "max_hours", "hours", "time_limit", "time_limit_hours"))
+    if tval is not None and not isinstance(tval, (dict, list)):
         return with_base({"kind": "max_time", "value": _num_or_str(tval)})
-    if hint in ("max_time", "time", "time_limit", "time_budget") and _ci(item, "value", "limit") is not None:
-        return with_base({"kind": "max_time", "value": _num_or_str(_ci(item, "value", "limit"))})
+    tv0 = _unwrap_val(_ci(item, "value", "limit"))
+    if hint in ("max_time", "time", "time_limit", "time_budget") and tv0 is not None and not isinstance(tv0, (dict, list)):
+        return with_base({"kind": "max_time", "value": _num_or_str(tv0)})
     terms = _ci(item, "terms", "coefficients", "coeffs", "weights")
-    rhs = _ci(item, "rhs", "right", "value", "limit", "cap")
+    rhs = _unwrap_val(_ci(item, "rhs", "right", "value", "limit", "cap"))
     op = _norm_op(_ci(item, "op", "operator", "relation", "comparison"), "<=")
     lhs = _ci(item, "lhs", "left")
-    if isinstance(terms, dict) and rhs is not None:
+    if isinstance(terms, dict) and rhs is not None and not isinstance(rhs, (dict, list)):
         return with_base({"kind": "linear", "terms": {str(k): _num_or_str(v) for k, v in terms.items()}, "op": op, "rhs": _num_or_str(rhs)})
-    if isinstance(terms, list) and rhs is not None:
+    if isinstance(terms, list) and rhs is not None and not isinstance(rhs, (dict, list)):
         d = {}
         for t in terms:
             if not isinstance(t, dict):
                 d = None
                 break
-            pn = _ci(t, "param", "parameter", "name")
+            pn = _ci(t, "param", "parameter", "name", "variable")
             if not isinstance(pn, str):
                 d = None
                 break
-            d[pn] = _num_or_str(_ci(t, "coeff", "coefficient", "weight", "factor", default=1))
+            d[pn] = _num_or_str(_ci(t, "coeff", "coefficient", "weight", "factor", "value", default=1))
         if d:
             return with_base({"kind": "linear", "terms": d, "op": op, "rhs": _num_or_str(rhs)})
-    if lhs is not None and rhs is not None:
+    if lhs is not None and rhs is not None and not isinstance(rhs, (dict, list)):
         if isinstance(lhs, dict):
             return with_base({"kind": "linear", "terms": {str(k): _num_or_str(v) for k, v in lhs.items()}, "op": op, "rhs": _num_or_str(rhs)})
         if isinstance(lhs, str):
             return with_base({"kind": "expr", "expr": f"({lhs}) {op} ({_num_str(rhs) if not isinstance(rhs, str) else rhs})"})
-    p = _ci(item, "param", "parameter", "variable", "factor")
-    if isinstance(p, str) and p.strip() and (hint in BOUND_HINTS or hint in ("", "bound", "range", "constraint", "limit") or any(k in item for k in ("min", "max", "minimum", "maximum", "low", "high", "upper", "lower", "limit"))):
+    p0 = _ci(item, "param", "parameter", "variable", "factor")
+    if isinstance(p0, str) and p0.strip() and (hint in BOUND_HINTS or hint in ("", "bound", "range", "constraint", "limit") or any(k in item for k in ("min", "max", "minimum", "maximum", "low", "high", "upper", "lower", "limit"))):
         lo = _ci(item, "min", "minimum", "low", "lower", "lower_bound", "lo")
         hi = _ci(item, "max", "maximum", "high", "upper", "upper_bound", "hi")
-        v = _ci(item, "value", "limit", "threshold")
-        if lo is None and hi is None and v is not None:
+        v = _unwrap_val(_ci(item, "value", "limit", "threshold"))
+        lo = None if isinstance(lo, (dict, list)) else lo
+        hi = None if isinstance(hi, (dict, list)) else hi
+        if lo is None and hi is None and v is not None and not isinstance(v, (dict, list)):
             if hint in ("min", "minimum", "lower", "at_least") or "min" in hint:
                 lo = v
             elif hint in ("max", "maximum", "upper", "at_most", "cap", "ceiling") or "max" in hint:
@@ -357,40 +467,47 @@ def _parse_constraint(item, idx, notes):
                 elif op2 in (">=", ">"):
                     lo = v
                 elif op2 == "==":
-                    return with_base({"kind": "allowed", "param": p.strip(), "values": [_num_or_str(v)]})
+                    return with_base({"kind": "allowed", "param": p0.strip(), "values": [_num_or_str(v)]})
         if lo is not None or hi is not None:
-            out = {"kind": "bound", "param": p.strip()}
+            out2 = {"kind": "bound", "param": p0.strip()}
             if lo is not None:
-                out["min"] = _num_or_str(lo)
+                out2["min"] = _num_or_str(lo)
             if hi is not None:
-                out["max"] = _num_or_str(hi)
+                out2["max"] = _num_or_str(hi)
             if _ci(item, "strict") is True:
-                out["strict"] = True
-            return with_base(out)
+                out2["strict"] = True
+            return with_base(out2)
     plist = _ci(item, "params", "parameters", "variables")
     if isinstance(plist, list) and plist and all(isinstance(x, str) for x in plist):
-        rhs2 = _ci(item, "rhs", "value", "limit", "max", "budget")
-        if rhs2 is not None:
+        rhs2 = _unwrap_val(_ci(item, "rhs", "value", "limit", "max", "budget"))
+        if rhs2 is not None and not isinstance(rhs2, (dict, list)):
             w = _ci(item, "weights", "coefficients")
             terms2 = {x: (_num_or_str(w.get(x, 1)) if isinstance(w, dict) else 1) for x in plist}
             return with_base({"kind": "linear", "terms": terms2, "op": op, "rhs": _num_or_str(rhs2)})
     allowed = _ci(item, "allowed", "allowed_values", "one_of", "in")
-    if isinstance(allowed, (list, tuple)) and isinstance(p, str):
-        return with_base({"kind": "allowed", "param": p.strip(), "values": [_num_or_str(v) for v in allowed]})
+    if isinstance(allowed, (list, tuple)) and isinstance(p0, str):
+        return with_base({"kind": "allowed", "param": p0.strip(), "values": [_num_or_str(v) for v in allowed]})
     forbidden = _ci(item, "forbidden", "exclude", "excluded", "not_allowed")
     if forbidden is not None:
-        if isinstance(p, str) and isinstance(forbidden, (list, tuple)):
-            return with_base({"kind": "forbidden", "assign": {p.strip(): [_num_or_str(v) for v in forbidden]}})
+        if isinstance(p0, str) and isinstance(forbidden, (list, tuple)):
+            return with_base({"kind": "forbidden", "assign": {p0.strip(): [_num_or_str(v) for v in forbidden]}})
         if isinstance(forbidden, dict):
             assign = {}
             for k, v in forbidden.items():
                 assign[str(k)] = [_num_or_str(x) for x in (v if isinstance(v, list) else [v])]
             return with_base({"kind": "forbidden", "assign": assign})
+    if hint in ("", "expr", "expression", "inequality", "linear", "predicate", "rule", "logic", "formula", "constraint", "condition", "range", "bound", "limit", "requirement", "restriction", "hard", "hard_rule"):
+        for k in ("text", "rule", "statement", "formal", "predicate_text", "description", "description_en", "note", "requirement", "definition"):
+            tv = _ci(item, k)
+            if isinstance(tv, str) and tv.strip():
+                ex = _extract_expr(tv)
+                if ex:
+                    return with_base({"kind": "expr", "expr": ex})
     notes.append({"level": "warning", "path": f"constraints[{idx}]", "note": f"constraint '{cid}' could not be normalized automatically; add it via a spec override"})
     return {"id": cid, "kind": "unsupported", "raw": item, "severity": severity, "source": source}
 
 
-RESOURCE_SCALAR_CLOSURE = ("budget", "cost_budget", "max_budget", "per_run_budget", "max_cost_per_run", "total_budget", "campaign_budget", "currency", "time_budget_hours", "time_budget", "time_expr", "time_formula", "booking", "instrument_booking")
+RESOURCE_SCALAR_CLOSURE = ("budget", "cost_budget", "max_budget", "per_run_budget", "max_cost_per_run", "budget_per_run", "total_budget", "campaign_budget", "overall_budget", "budget_total", "max_total_budget", "currency", "time_budget_hours", "time_budget", "max_hours", "max_total_hours", "time_expr", "time_formula", "booking", "instrument_booking", "booking_contract")
 
 
 def _parse_term(item, idx, notes, path):
@@ -442,23 +559,38 @@ def _assemble_resource(raw, scopes, res_bits, notes):
             cur = _ci(v, "currency", "currency_code", "unit")
             if isinstance(cur, str) and re.fullmatch(r"[A-Za-z]{3}", cur.strip()):
                 set_field("currency", cur.strip().upper(), path)
-            b = _ci(v, "budget", "per_run_budget", "max_cost_per_run", "cost_limit", "max_cost")
+            b = _ci(v, "budget", "per_run_budget", "max_cost_per_run", "cost_limit", "max_cost", "budget_per_run", "per_experiment_budget")
             if b is not None and not isinstance(b, (dict, list)):
                 set_field("budget", _num_or_str(b), path)
-            tb = _ci(v, "total_budget", "campaign_budget", "overall_budget")
+            tb = _ci(v, "total_budget", "campaign_budget", "overall_budget", "budget_total", "max_total_budget")
             if tb is not None and not isinstance(tb, (dict, list)):
                 set_field("total_budget", _num_or_str(tb), path)
-            th = _ci(v, "time_budget_hours", "time_budget", "max_hours", "instrument_hours", "hours_budget", "max_time")
+            th = _ci(v, "time_budget_hours", "time_budget", "max_hours", "instrument_hours", "hours_budget", "max_time", "max_total_hours", "total_hours", "time_limit_hours")
             if th is not None and not isinstance(th, (dict, list)):
                 set_field("time_budget_hours", _num_or_str(th), path)
             te = _ci(v, "time_expr", "time_formula", "duration_expr", "run_time_expr", "duration")
             if isinstance(te, str):
                 set_field("time_expr", te.strip(), path)
-            bk = _ci(v, "booking", "instrument_booking", "schedule", "availability", "calendar")
+            bk = _ci(v, "booking", "instrument_booking", "schedule", "availability", "calendar", "booking_contract")
             if isinstance(bk, dict):
                 set_field("booking", bk, path)
+            else:
+                bkeys = {}
+                for src_k, dst_k in (("max_runs", "max_runs"), ("max_runs_total", "max_runs"), ("max_experiments", "max_experiments"),
+                                     ("total_runs", "max_runs"), ("available_hours", "available_hours"), ("total_hours", "available_hours"),
+                                     ("max_total_hours", "available_hours"), ("time_budget_hours", "available_hours"),
+                                     ("booked_hours", "booked_hours"), ("instrument", "instrument"), ("equipment", "equipment")):
+                    vv = v.get(src_k)
+                    if vv is None or dst_k in bkeys or isinstance(vv, (dict, list)) or not isinstance(vv, (int, float, str)):
+                        continue
+                    if dst_k in ("instrument", "equipment"):
+                        bkeys[dst_k] = str(vv)
+                    elif _numeric_like(vv):
+                        bkeys[dst_k] = _num_or_str(vv)
+                if bkeys:
+                    set_field("booking", bkeys, path)
             found_terms = False
-            for tk in ("terms", "items", "line_items", "cost_items", "prices", "price_table", "price_list", "fees", "charges"):
+            for tk in ("terms", "items", "line_items", "cost_items", "prices", "price_table", "price_list", "fees", "charges", "price_items", "resource_items", "cost_terms", "unit_prices", "price_schedule", "cost_lines", "cost_components", "pricing_items"):
                 tv = v.get(tk)
                 if isinstance(tv, list):
                     for j, item in enumerate(tv):
@@ -482,20 +614,22 @@ def _assemble_resource(raw, scopes, res_bits, notes):
             kl = str(k).lower()
             if kl not in RESOURCE_SCALAR_CLOSURE:
                 continue
+            if kl in ("booking", "instrument_booking", "booking_contract"):
+                if isinstance(v, dict):
+                    set_field("booking", v, f"$.{k}")
+                continue
             if isinstance(v, (dict, list)):
                 continue
-            if kl in ("budget", "cost_budget", "max_budget", "per_run_budget", "max_cost_per_run"):
+            if kl in ("budget", "cost_budget", "max_budget", "per_run_budget", "max_cost_per_run", "budget_per_run"):
                 set_field("budget", _num_or_str(v), f"$.{k}")
-            elif kl in ("total_budget", "campaign_budget"):
+            elif kl in ("total_budget", "campaign_budget", "overall_budget", "budget_total", "max_total_budget"):
                 set_field("total_budget", _num_or_str(v), f"$.{k}")
             elif kl == "currency":
                 set_field("currency", str(v).strip().upper(), f"$.{k}")
-            elif kl in ("time_budget_hours", "time_budget"):
+            elif kl in ("time_budget_hours", "time_budget", "max_total_hours", "max_hours"):
                 set_field("time_budget_hours", _num_or_str(v), f"$.{k}")
             elif kl in ("time_expr", "time_formula"):
                 set_field("time_expr", str(v).strip(), f"$.{k}")
-            elif kl == "booking":
-                set_field("booking", v, f"$.{k}")
     seen = set()
     for item, path in term_items:
         t = _parse_term(item, len(res["terms"]), notes, path)
@@ -512,30 +646,44 @@ def _parse_response_item(item, notes, default_name="response"):
         return {"name": default_name, "unit": "", "direction": None, "expression": item.strip(), "tolerance": None, "uncertainty": None, "measurement": "", "source": ""}
     if not isinstance(item, dict):
         return None
-    name = _ci(item, "name", "metric", "response", "target", "label", "key", "id") or default_name
-    unit = _ci(item, "unit", "units", "uom") or ""
-    direction = _ci(item, "direction", "sense", "goal", "optimize", "mode", "objective")
+    name = _ci(item, "name", "metric", "response", "target", "label", "key", "id", "response_name", "variable") or default_name
+    unit = _ci(item, "unit", "units", "uom", "response_unit") or ""
+    if isinstance(unit, dict):
+        unit = _ci(unit, "symbol", "label", "name", "unit") or ""
+    if not isinstance(unit, str):
+        unit = str(unit)
+    direction = _ci(item, "direction", "sense", "goal", "optimize", "mode", "objective", "optimization_direction", "criterion", "polarity")
     d = None
     if isinstance(direction, str):
         dl = direction.lower()
-        if any(w in dl for w in ("min", "最小", "降低", "减少", "lower")):
+        if any(w in dl for w in ("min", "\u6700\u5c0f", "\u964d\u4f4e", "\u51cf\u5c11", "lower")):
             d = "minimize"
-        elif any(w in dl for w in ("max", "最大", "提高", "提升", "增加", "higher")):
+        elif any(w in dl for w in ("max", "\u6700\u5927", "\u63d0\u9ad8", "\u63d0\u5347", "\u589e\u52a0", "higher")):
             d = "maximize"
-    expr = _ci(item, "expression", "formula", "model", "response_formula", "function", "equation")
+    expr = _ci(item, "expression", "formula", "model", "response_formula", "function", "equation", "response_expression", "response_function", "objective_function", "predictor")
+    if isinstance(expr, dict):
+        expr = _ci(expr, "expression", "formula", "expr", "equation", "function", "body", "text")
     if expr is not None and not isinstance(expr, str):
         expr = None
-    tol = _ci(item, "tolerance", "acceptable_fluctuation", "acceptable_variation", "fluctuation", "tolerance_pct_points", "noise", "noise_sd", "sd_limit")
+    if isinstance(expr, str):
+        expr = _clean_expr(expr)
+    tol = _ci(item, "tolerance", "acceptable_fluctuation", "acceptable_variation", "fluctuation", "tolerance_pct_points", "noise", "noise_sd", "sd_limit", "acceptable_range", "acceptance_tolerance", "tolerance_value")
     if isinstance(tol, dict):
-        tol = _ci(tol, "value", "max", "limit")
-    unc = _ci(item, "uncertainty", "prediction_sd", "se", "standard_error")
-    meas = _ci(item, "measurement", "measurement_method", "method", "assay", "readout", "protocol", "procedure")
+        tol = _ci(tol, "value", "max", "limit", "absolute", "abs", "band", "half_width", "tolerance")
+        if isinstance(tol, dict):
+            tol = _ci(tol, "value", "max", "limit")
+    tol = _lenient_num(tol)
+    unc = _ci(item, "uncertainty", "prediction_sd", "se", "standard_error", "prediction_uncertainty", "prediction_standard_error", "measurement_uncertainty")
+    if isinstance(unc, dict):
+        unc = _ci(unc, "value", "sd", "standard_error", "se", "max", "absolute")
+    unc = _lenient_num(unc)
+    meas = _ci(item, "measurement", "measurement_method", "method", "assay", "readout", "protocol", "procedure", "measurement_protocol", "readout_method", "instrument")
     if isinstance(meas, (dict, list)):
         meas = json.dumps(meas, ensure_ascii=False)
     src = _ci(item, "source", "basis", "reference", "origin", "note", "description")
     if not isinstance(src, str):
         src = json.dumps(src, ensure_ascii=False) if src is not None else ""
-    out = {"name": str(name).strip(), "unit": unit.strip() if isinstance(unit, str) else str(unit), "direction": d,
+    out = {"name": str(name).strip(), "unit": unit.strip(), "direction": d,
            "expression": expr.strip() if isinstance(expr, str) and expr.strip() else None,
            "tolerance": _num_or_str(tol) if tol is not None else None,
            "uncertainty": _num_or_str(unc) if unc is not None else None,
@@ -562,7 +710,7 @@ def _parse_history(val, spec_params, resp_name, notes):
     if isinstance(val, list):
         raw_items = val
     elif isinstance(val, dict):
-        for k in ("records", "rows", "observations", "history", "data", "items"):
+        for k in ("records", "rows", "observations", "history", "data", "items", "entries", "runs", "trials"):
             if isinstance(val.get(k), list):
                 raw_items = val[k]
                 break
@@ -575,17 +723,17 @@ def _parse_history(val, spec_params, resp_name, notes):
         if not isinstance(rec, dict):
             continue
         params = {}
-        nested = _ci(rec, "params", "parameters", "inputs", "x", "settings", "conditions", "factors")
+        nested = _ci(rec, "params", "parameters", "inputs", "x", "settings", "conditions", "factors", "parameter_values", "config", "configuration")
         if isinstance(nested, dict):
             for pn in pnames:
                 v = _lookup_ci(nested, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(v)
+                    params[pn] = _num_or_str(_unwrap_val(v))
         for pn in pnames:
             if pn not in params:
                 v = _lookup_ci(rec, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(v)
+                    params[pn] = _num_or_str(_unwrap_val(v))
         unit = _ci(rec, "unit", "units", "response_unit", "y_unit")
         y = None
         nested_resp = _ci(rec, "responses", "outputs")
@@ -600,7 +748,7 @@ def _parse_history(val, spec_params, resp_name, notes):
                 y = _ci(rec, k)
         if isinstance(y, dict):
             y = _ci(y, "value", "mean", "measured", "result")
-        sd = _ci(rec, "sd", "std", "stderr", "uncertainty", "error", "sigma", "response_sd")
+        sd = _ci(rec, "sd", "std", "stderr", "uncertainty", "error", "sigma", "response_sd", "std_error")
         if isinstance(sd, dict):
             sd = _ci(sd, "value", "sd")
         source = _ci(rec, "source", "id", "run_id", "record_id", "label", "ref", "batch")
@@ -620,7 +768,7 @@ def _parse_plans(val, spec_params, notes):
         entries = [(None, v) for v in val]
     elif isinstance(val, dict):
         inner = None
-        for k in ("plans", "candidates", "versions", "items", "list"):
+        for k in ("plans", "candidates", "versions", "items", "list", "candidate_plans", "plan_versions", "proposals"):
             if isinstance(val.get(k), (list, dict)):
                 inner = val[k]
                 break
@@ -635,7 +783,7 @@ def _parse_plans(val, spec_params, notes):
     for i, (key, item) in enumerate(entries):
         if not isinstance(item, dict):
             continue
-        pid = _ci(item, "id", "plan_id", "name", "label", "key") or key or f"v{i+1}"
+        pid = _ci(item, "id", "plan_id", "name", "label", "key", "version_id", "code") or key or f"v{i+1}"
         pid = str(pid)
         if pid in used_ids:
             k = 2
@@ -643,20 +791,29 @@ def _parse_plans(val, spec_params, notes):
                 k += 1
             pid = f"{pid}_{k}"
         used_ids.add(pid)
-        ver = _ci(item, "version", "rev", "revision", "label")
-        nested = _ci(item, "params", "parameters", "values", "settings", "x", "conditions")
+        ver = _ci(item, "version", "plan_version", "rev", "revision", "tag", "label")
+        nested = _ci(item, "params", "parameters", "values", "settings", "x", "conditions", "parameter_values", "assignment", "config", "configuration", "plan_parameters", "param_values")
         params = {}
+        if isinstance(nested, list):
+            d2 = {}
+            for e in nested:
+                if isinstance(e, dict):
+                    pn2 = _ci(e, "name", "param", "parameter", "key", "variable")
+                    vv = _ci(e, "value", "level", "setting", "val")
+                    if isinstance(pn2, str) and vv is not None:
+                        d2[pn2.strip()] = vv
+            nested = d2
         if isinstance(nested, dict):
             for pn in pnames:
                 v = _lookup_ci(nested, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(v)
+                    params[pn] = _num_or_str(_unwrap_val(v))
         for pn in pnames:
             if pn not in params:
                 v = _lookup_ci(item, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(v)
-        note = _ci(item, "notes", "note", "rationale", "description", "comment", "summary")
+                    params[pn] = _num_or_str(_unwrap_val(v))
+        note = _ci(item, "notes", "note", "rationale", "description", "comment", "summary", "explanation", "justification", "review", "remarks")
         source = _ci(item, "source", "basis", "reference", "origin", "provenance")
         out.append({"id": pid, "version": str(ver) if ver is not None else str(key if key is not None else pid),
                     "params": params, "notes": note if isinstance(note, str) else (json.dumps(note, ensure_ascii=False) if note is not None else ""),
@@ -666,24 +823,33 @@ def _parse_plans(val, spec_params, notes):
 
 def _parse_search(raw, res, notes):
     s = {}
-    _, val = _pick(raw, SEARCH_KEYS)
-    if isinstance(val, dict):
-        mapping = {
-            "run_budget": ("run_budget", "evaluation_budget", "n_runs", "runs", "max_experiments", "experiment_budget", "budget_runs"),
-            "batch_size": ("batch_size", "batch", "points_per_round", "per_round"),
-            "max_rounds": ("max_rounds", "rounds", "n_rounds", "iterations"),
-            "improvement_tolerance": ("improvement_tolerance", "min_improvement", "resolution", "delta"),
-            "total_budget": ("total_budget", "campaign_budget", "budget"),
-        }
-        for outk, keys in mapping.items():
-            v = _ci(val, *keys)
-            if v is not None:
-                s[outk] = _num_or_str(v)
+    mapping = {
+        "run_budget": ("run_budget", "evaluation_budget", "n_runs", "runs", "max_experiments", "experiment_budget", "budget_runs", "max_runs", "run_limit"),
+        "batch_size": ("batch_size", "batch", "points_per_round", "per_round", "batch_count"),
+        "max_rounds": ("max_rounds", "rounds", "n_rounds", "iterations", "max_iterations", "round_limit"),
+        "improvement_tolerance": ("improvement_tolerance", "min_improvement", "resolution", "delta", "min_gain"),
+        "total_budget": ("total_budget", "campaign_budget", "budget"),
+    }
+    search_low = {x.lower() for x in SEARCH_KEYS}
+    for sc in _search_scopes(raw):
+        for k, v in sc.items():
+            if str(k).lower() not in search_low or not isinstance(v, dict):
+                continue
+            for outk, keys in mapping.items():
+                if outk in s:
+                    continue
+                val = _ci(v, *keys)
+                if val is not None and not isinstance(val, (dict, list)):
+                    num = _num_or_str(val)
+                    if isinstance(num, (int, float, Decimal)):
+                        s[outk] = num
     booking = res.get("booking") if isinstance(res, dict) else None
     if "run_budget" not in s and isinstance(booking, dict):
-        v = _ci(booking, "max_runs", "run_budget", "max_experiments", "runs")
-        if v is not None:
-            s["run_budget"] = _num_or_str(v)
+        v = _ci(booking, "max_runs", "run_budget", "max_experiments", "runs", "max_runs_total", "total_runs")
+        if v is not None and not isinstance(v, (dict, list)):
+            num = _num_or_str(v)
+            if isinstance(num, (int, float, Decimal)):
+                s["run_budget"] = num
     if "total_budget" not in s and isinstance(res, dict) and res.get("total_budget") is not None:
         s["total_budget"] = res["total_budget"]
     return s
@@ -691,22 +857,39 @@ def _parse_search(raw, res, notes):
 
 def _parse_evidence(val, raw):
     out = []
-    items = val if isinstance(val, list) else ([val] if val not in (None, "", {}, []) else [])
-    for rec in items:
-        if isinstance(rec, str) and rec.strip():
-            out.append({"item": rec.strip(), "source": ""})
-        elif isinstance(rec, dict):
-            text = _ci(rec, "claim", "item", "text", "description", "note", "title", "material", "name", "content", "summary")
-            src = _ci(rec, "source", "reference", "locator", "location", "path", "file", "citation", "origin", "url", "doi", "page", "section")
-            if src is not None and not isinstance(src, str):
-                src = json.dumps(src, ensure_ascii=False)
-            if text is None:
-                text = json.dumps(rec, ensure_ascii=False)
-            elif not isinstance(text, str):
-                text = json.dumps(text, ensure_ascii=False)
-            out.append({"item": text, "source": src or ""})
+
+    def add_items(v, container=None):
+        items = v if isinstance(v, list) else ([v] if v not in (None, "", {}, []) else [])
+        for rec in items:
+            if isinstance(rec, str) and rec.strip():
+                out.append({"item": rec.strip(), "source": container or ""})
+            elif isinstance(rec, dict):
+                text = _ci(rec, "claim", "item", "text", "description", "note", "title", "material", "name", "content", "summary", "statement", "value", "fact")
+                src = _ci(rec, "source", "reference", "locator", "location", "path", "file", "citation", "origin", "url", "doi", "page", "section")
+                if src is not None and not isinstance(src, str):
+                    src = json.dumps(src, ensure_ascii=False)
+                if text is None:
+                    text = json.dumps(rec, ensure_ascii=False)
+                elif not isinstance(text, str):
+                    text = json.dumps(text, ensure_ascii=False)
+                if not src and container:
+                    src = container
+                out.append({"item": text, "source": src or ""})
+
+    if isinstance(val, dict):
+        inner = None
+        for k in ("items", "materials", "documents", "papers", "sources", "records", "evidence", "references", "notes", "entries", "rows", "list"):
+            if isinstance(val.get(k), list):
+                inner = val[k]
+                break
+        if inner is not None:
+            add_items(inner)
+        else:
+            add_items(val)
+    else:
+        add_items(val)
     if isinstance(raw, dict):
-        for k in ("source", "citation", "reference", "background", "context", "abstract", "summary"):
+        for k in ("source", "citation", "reference", "background", "context", "abstract", "summary", "source_material"):
             v = raw.get(k)
             if isinstance(v, str) and v.strip():
                 out.append({"item": v.strip()[:2000], "source": k})
@@ -789,6 +972,210 @@ def _param_kind(p):
     return "numeric"
 
 
+def _constraint_dedupe_key(c):
+    kind = c.get("kind")
+    if kind == "expr":
+        return ("expr", re.sub(r"\s+", "", str(c.get("expr", ""))))
+    if kind == "bound":
+        return ("bound", c.get("param"), str(c.get("min")), str(c.get("max")), bool(c.get("strict")))
+    if kind in ("max_cost", "max_time"):
+        return (kind, str(c.get("value")))
+    if kind == "allowed":
+        return ("allowed", c.get("param"), json.dumps(c.get("values"), ensure_ascii=False, sort_keys=True, default=str))
+    if kind == "forbidden":
+        return ("forbidden", json.dumps(c.get("assign"), ensure_ascii=False, sort_keys=True, default=str))
+    if kind == "linear":
+        return ("linear", json.dumps(c.get("terms"), ensure_ascii=False, sort_keys=True, default=str), c.get("op"), str(c.get("rhs")))
+    if kind == "implies":
+        return ("implies", json.dumps([c.get("if"), c.get("then")], ensure_ascii=False, sort_keys=True, default=str))
+    if kind == "not_both":
+        return ("not_both", json.dumps([c.get("a"), c.get("b")], ensure_ascii=False, sort_keys=True, default=str))
+    return ("raw", json.dumps(c.get("raw"), ensure_ascii=False, sort_keys=True, default=str))
+
+
+def _constraint_items(val):
+    out = []
+    if isinstance(val, list):
+        out.extend(val)
+    elif isinstance(val, dict):
+        inner = None
+        for k in ("items", "list", "constraints", "rules", "entries"):
+            if isinstance(val.get(k), list):
+                inner = val[k]
+                break
+        if inner is not None:
+            return _constraint_items(inner)
+        for k, v in val.items():
+            if isinstance(v, dict):
+                d = dict(v)
+                d.setdefault("id", k)
+                out.append(d)
+            elif isinstance(v, str):
+                out.append(v)
+    return out
+
+
+def _collect_constraints(raw, notes):
+    groups = []
+    seen_vals = set()
+    for keys, forced in ((CONSTRAINT_KEYS, None), (HARD_CONSTRAINT_KEYS, "hard"), (SOFT_CONSTRAINT_KEYS, "soft")):
+        target = {x.lower() for x in keys}
+        for sc in _search_scopes(raw):
+            for k, v in sc.items():
+                kl = str(k).lower()
+                if kl not in target or v in (None, "", [], {}):
+                    continue
+                tag = (kl, id(v))
+                if tag in seen_vals:
+                    continue
+                seen_vals.add(tag)
+                groups.append((kl, v, forced))
+    out = []
+    by_key = {}
+    used_ids = set()
+    n = 0
+    for key_name, val, forced in groups:
+        for item in _constraint_items(val):
+            n += 1
+            c = _parse_constraint(item, n, notes)
+            if not c:
+                continue
+            if forced == "soft":
+                c["severity"] = "soft"
+            elif forced == "hard":
+                c["severity"] = "hard"
+            k = _constraint_dedupe_key(c)
+            prev = by_key.get(k)
+            if prev is not None:
+                if forced == "soft" and prev.get("severity") != "soft":
+                    prev["severity"] = "soft"
+                continue
+            base_id = str(c.get("id") or f"C{n}")
+            cid = base_id
+            kk = 2
+            while cid in used_ids:
+                cid = f"{base_id}_{kk}"
+                kk += 1
+            c["id"] = cid
+            used_ids.add(cid)
+            by_key[k] = c
+            out.append(c)
+    return out
+
+
+def _parse_validation(val):
+    out = []
+
+    def add_item(it, container=None):
+        if isinstance(it, str) and it.strip():
+            out.append({"id": f"V{len(out)+1}", "item": it.strip(), "description": "", "method": "", "owner": "", "source": container or ""})
+            return
+        if not isinstance(it, dict):
+            return
+        text = _ci(it, "item", "text", "description", "name", "requirement", "check", "validation", "rule", "title", "statement", "value", "task")
+        vid = _ci(it, "id", "key", "code", "name") or f"V{len(out)+1}"
+        method = _ci(it, "method", "how", "procedure", "approach", "automated_check", "verification", "criterion", "criteria", "acceptance")
+        owner = _ci(it, "owner", "role", "responsible", "who")
+        src = _ci(it, "source", "basis", "reference") or container or ""
+        if text is None:
+            text = json.dumps(it, ensure_ascii=False)
+        elif not isinstance(text, str):
+            text = json.dumps(text, ensure_ascii=False)
+        out.append({"id": str(vid), "item": text, "description": str(_ci(it, "details", "detail", "description") or ""),
+                    "method": method if isinstance(method, str) else json.dumps(method, ensure_ascii=False),
+                    "owner": owner if isinstance(owner, str) else str(owner),
+                    "source": src if isinstance(src, str) else json.dumps(src, ensure_ascii=False)})
+
+    if isinstance(val, list):
+        for it in val:
+            add_item(it)
+    elif isinstance(val, dict):
+        inner = None
+        for k in ("checks", "items", "requirements", "validations", "tasks", "steps", "list", "records"):
+            if isinstance(val.get(k), list):
+                inner = val[k]
+                break
+        if inner is not None:
+            for it in inner:
+                add_item(it)
+        elif any(k in val for k in ("item", "text", "description", "check", "requirement", "validation", "statement")) and not any(isinstance(v, (dict, list)) for v in val.values()):
+            add_item(val)
+        else:
+            for k, v in val.items():
+                if isinstance(v, dict):
+                    d = dict(v)
+                    d.setdefault("id", k)
+                    add_item(d, container=k)
+                elif isinstance(v, str):
+                    add_item({"id": k, "item": v}, container=k)
+                elif isinstance(v, list):
+                    for x in v:
+                        add_item(x, container=k)
+    return out
+
+
+def _pick_response(raw):
+    keys = {x.lower() for x in RESPONSE_KEYS}
+    str_cand = None
+    for sc in _search_scopes(raw):
+        for k, v in sc.items():
+            if str(k).lower() not in keys or v in (None, "", [], {}):
+                continue
+            if isinstance(v, (dict, list)):
+                return v
+            if isinstance(v, str) and str_cand is None:
+                ex = _extract_expr(v)
+                if ex is None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v.strip()):
+                    ex = v.strip()
+                if ex is not None:
+                    str_cand = ex
+    return str_cand
+
+
+def _expr_names(spec):
+    syms = symbol_map(spec)
+    params = spec.get("parameters") or []
+    reserved = {"cost", "total_cost", "total_time", "time_hours", "response"}
+    symbols = set(syms.values())
+    placeholders = {p["name"]: syms[p["name"]] for p in params if isinstance(p.get("name"), str) and p.get("name") in syms}
+    aliases = set()
+    for p in params:
+        name = p.get("name")
+        if isinstance(name, str) and name.isidentifier() and name not in reserved and name not in symbols and name not in aliases:
+            aliases.add(name)
+    used = symbols | reserved | aliases
+    extra_names = set()
+    for j, rx in enumerate(spec.get("responses_extra") or []):
+        rname = rx.get("name") or f"response_{j+1}"
+        extra_names.add(opt_io.extra_symbol(rname, used | extra_names))
+    return syms, placeholders, symbols | reserved | aliases, extra_names
+
+
+def _downgrade_bad_exprs(spec, notes):
+    syms, placeholders, base_names, extra_names = _expr_names(spec)
+    allowed = base_names | extra_names
+    for c in spec.get("constraints") or []:
+        if c.get("kind") != "expr":
+            continue
+        expr_text = c.get("expr", "")
+        reason = None
+        try:
+            e = SafeExpr(expr_text, placeholders)
+            unknown = sorted(e.names - allowed)
+            if unknown:
+                reason = "unknown variable(s): " + ", ".join(unknown)
+        except EvalError as exc:
+            reason = str(exc)
+        if reason:
+            raw0 = c.get("raw") if c.get("raw") is not None else expr_text
+            c["kind"] = "unsupported"
+            c["raw"] = raw0
+            c["reason"] = reason
+            c.pop("expr", None)
+            notes.append({"level": "warning", "path": "constraints", "note": "constraint '" + str(c.get("id")) + "' could not be enforced automatically (" + reason + "); it is kept as unsupported and reported in risks and confirmations"})
+    return spec
+
+
 def normalize_case(raw, source_name=""):
     spec = empty_spec()
     notes = spec["notes"]
@@ -836,7 +1223,7 @@ def normalize_case(raw, source_name=""):
                 spec["parameters"].append(p)
     else:
         notes.append({"level": "warning", "path": "$", "note": "no parameter list detected; supply parameters in a spec override"})
-    _, rval = _pick(raw, RESPONSE_KEYS)
+    rval = _pick_response(raw)
     resp_items = []
     if isinstance(rval, list):
         for it in rval:
@@ -877,22 +1264,8 @@ def normalize_case(raw, source_name=""):
                 notes.append({"level": "info", "path": "response.direction", "note": "direction inferred as maximize from objective text"})
     _, hval = _pick(raw, HISTORY_KEYS)
     spec["history"] = _parse_history(hval, spec["parameters"], spec["response"]["name"], notes)
-    _, cval = _pick(raw, CONSTRAINT_KEYS)
-    if isinstance(cval, list):
-        for i, item in enumerate(cval):
-            c = _parse_constraint(item, i + 1, notes)
-            if c:
-                spec["constraints"].append(c)
-    elif isinstance(cval, dict):
-        for i, (k, v) in enumerate(cval.items()):
-            if isinstance(v, dict):
-                d = dict(v)
-                d.setdefault("id", k)
-                c = _parse_constraint(d, i + 1, notes)
-            else:
-                c = _parse_constraint(v, i + 1, notes)
-            if c:
-                spec["constraints"].append(c)
+    spec["constraints"] = _collect_constraints(raw, notes)
+    _downgrade_bad_exprs(spec, notes)
     res_bits = []
     res_key_set = {x.lower() for x in RESOURCE_KEYS}
     for sc in scopes:
@@ -912,19 +1285,23 @@ def normalize_case(raw, source_name=""):
     _, ex = _pick(raw, EXCEPTION_KEYS)
     spec["exceptions"] = _parse_exceptions(ex)
     contract = None
+    contract_keys = {x.lower() for x in CONTRACT_KEYS}
     for sc in scopes:
-        for k in ("output_contract", "output_fields", "required_fields", "result_contract", "outputs"):
-            if k in sc and sc[k] not in (None, "", [], {}):
-                contract = sc[k]
+        for k, v in sc.items():
+            if str(k).lower() in contract_keys and v not in (None, "", [], {}):
+                contract = v
                 break
         if contract is not None:
             break
     spec["contract_fields"] = extract_contract_value(contract)
+    _, vval = _pick(raw, VALIDATION_KEYS)
+    spec["validation_requirements"] = _parse_validation(vval)
     spec["unsupported_constraints"] = [c["id"] for c in spec["constraints"] if c.get("kind") == "unsupported"]
     if spec["unsupported_constraints"]:
         notes.append({"level": "warning", "path": "constraints", "note": "unsupported constraints: " + ", ".join(spec["unsupported_constraints"]) + "; encode them manually in a spec override"})
-    for extra_key in ("controls", "assumptions"):
-        ev = raw.get(extra_key)
+    for extra_key, aliases in (("controls", ("controls", "control_arms", "control_group", "control_experiment", "control")),
+                               ("assumptions", ("assumptions", "assumption", "premises", "working_assumptions"))):
+        _, ev = _pick(raw, aliases)
         if ev not in (None, "", [], {}):
             spec[extra_key] = copy.deepcopy(ev)
     return spec
@@ -1099,14 +1476,11 @@ def validate_spec(spec):
             errs.append(f"parameter {name}: {exc}")
     if errs:
         return errs
-    placeholders = {p["name"]: syms[p["name"]] for p in params}
-    base_names = set(syms.values()) | {"cost", "total_cost", "total_time", "time_hours", "response"}
-    extra_names = set()
+    syms, placeholders, base_names, extra_names = _expr_names(spec)
     for j, rx in enumerate(spec.get("responses_extra") or []):
         rname = rx.get("name") or f"response_{j+1}"
         if rx.get("expression"):
-            _validate_names_expr(errs, f"extra response {rname}", rx["expression"], placeholders, set(syms.values()))
-        extra_names.add(opt_io.extra_symbol(rname, base_names | extra_names))
+            _validate_names_expr(errs, f"extra response {rname}", rx["expression"], placeholders, base_names)
     allowed_expr = base_names | extra_names
     ids = set()
     for i, c in enumerate(spec.get("constraints") or []):
@@ -1133,7 +1507,7 @@ def validate_spec(spec):
         if res.get("time_budget_hours") is not None and D(res["time_budget_hours"], "time_budget_hours") <= 0:
             errs.append("resource.time_budget_hours must be > 0")
         if isinstance(res.get("time_expr"), str):
-            _validate_names_expr(errs, "resource.time_expr", res["time_expr"], placeholders, set(syms.values()))
+            _validate_names_expr(errs, "resource.time_expr", res["time_expr"], placeholders, allowed_expr)
         tids = set()
         for j, t in enumerate(res.get("terms") or []):
             tid = str(t.get("id") or f"T{j+1}")
@@ -1144,7 +1518,7 @@ def validate_spec(spec):
                 errs.append(f"term {tid}: unit_price must be >= 0")
             q = t.get("quantity", 1)
             if isinstance(q, str):
-                _validate_names_expr(errs, f"term {tid} quantity", q, placeholders, set(syms.values()))
+                _validate_names_expr(errs, f"term {tid} quantity", q, placeholders, allowed_expr)
             elif D(q, f"term {tid} quantity") < 0:
                 errs.append(f"term {tid}: quantity must be >= 0")
     except InputError as exc:
@@ -1153,7 +1527,7 @@ def validate_spec(spec):
     if resp.get("direction") not in ("maximize", "minimize"):
         errs.append(f"response.direction must be maximize or minimize, got {resp.get('direction')!r}")
     if resp.get("expression"):
-        _validate_names_expr(errs, "response.expression", resp["expression"], placeholders, set(syms.values()))
+        _validate_names_expr(errs, "response.expression", resp["expression"], placeholders, allowed_expr)
     for key in ("tolerance", "uncertainty"):
         if resp.get(key) is not None:
             try:

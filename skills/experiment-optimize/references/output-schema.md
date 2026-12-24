@@ -18,7 +18,9 @@
 | `resources` | 币种、单次预算、总预算、时间预算、价格项、时间模型、推荐点成本/明细/时间、预算余额、`booking` |
 | `tradeoff` | `{cost_response_frontier, note}` |
 | `candidate_plans` | 候选方案逐个审计结果 |
+| `constraints` | 全部约束（显式 + 自动 `D_*`、`R_budget`、`R_time`）的清单：`id, kind, severity, text, source, auto`，`bound` 另含 `param/min/max/strict`，`max_cost/max_time` 含 `value`，`expr` 另含 `expr`；每条附 `status_on_recommended`（`satisfied` / `violated` / `violated_soft` / `not_evaluated`） |
 | `infeasibility` | 仅当无可行解时给出，否则 null |
+| `validation` | `{status, required_checks, automated_checks, note}`：`status` ∈ `all_automated_checks_passed` / `soft_violations_only` / `hard_violation_found` / `no_plan_to_validate`（错误回退时为 `not_run`）；`required_checks` 来自输入 `validation_requirements`（各附 `status: required`）；`automated_checks` 每项 `{check, kind, severity, status_on_recommended, text}`，最后一条为参数域检查 |
 | `search_strategy` | 分轮搜索计划、预算核对、停止条件 |
 | `experiment_plan` | 目标、变量、对照、步骤、读数、完成标准、缺失信息 |
 | `sensitivity` | 单因素敏感性统计 |
@@ -73,4 +75,6 @@
 
 - `provenance.verification`：`{passed, checks:[{name, status, detail}]}`；检查名 `response, cost, time_hours, violations`（无推荐方案时仅 `recommended_point_recheck: skipped`）。
 - `diagnostics.parameter_domains` 元素 `{name, kind, n_levels, values, source}`；数值域超过 25 个水平时 `values` 截断为前 25 个。
-- `compose` 追加：`contract_fields`（`[{field, description, mapped_from, status}]`，`status` ∈ `mapped/filled/present/missing`）、`contract_gaps`（缺失字段名列表）；`fills` 中与合同字段同名的值写入对应字段（状态 `filled`），其余键直接写入顶层并把 `provenance.change_records` 追加一条以 `compose:` 开头的记录。
+- `compose` 追加：`contract_fields`（`[{field, description, mapped_from, status}]`，`status` ∈ `mapped/filled/present/present_null/missing`）、`contract_gaps`（值仍为 null 的合同字段名列表）；规范字段存在但值为 null（例如可行时的 `infeasibility`）映射为 `present_null` 且不计入缺口；`fills` 中与合同字段同名的值写入对应字段（状态 `filled`），其余键直接写入顶层并把 `provenance.change_records` 追加一条以 `compose:` 开头的记录。
+- `solve --contract` 等价于在同一次运行内执行 `compose_result(spec, result, None)`，并把合成后结果重新 `verify_result` 的结论写回 `provenance.verification`，`change_records` 追加一条以 `solve:` 开头的记录。
+- 错误回退结果（`solve` 无法完成时写出的诚实结果）：`status: undetermined`、`recommended_plan: null`、`diagnostics.error` 为清洗后的错误信息、`validation.status: not_run`、`provenance.change_records` 含 `fallback:` 记录；若合同字段可读出，则同名写入 null 并给出 `contract_fields`（状态 `missing`/`present`）与 `contract_gaps`，`case_id`/`title` 尽量从输入读取。

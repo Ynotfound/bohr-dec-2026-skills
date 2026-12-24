@@ -84,6 +84,7 @@ def plan_summary(plan, ledger):
 
 def strip_markers(text):
     t = L.norm(text or '')
+    t = re.sub(r'([。！？!?])\s*(\[[^\[\]\n]+\])\s*[。．.]', r'\1', t)
     t = L.MARKER_RE.sub('', t)
     t = L.TAGLIKE_RE.sub('', t)
     lines = []
@@ -91,6 +92,8 @@ def strip_markers(text):
         line = re.sub(r'[ \t]+', ' ', line).strip()
         line = re.sub(r' ([.,;:!?。，；：！？）)])', r'\1', line)
         line = re.sub(r'([（(]) ', r'\1', line)
+        line = re.sub(r'(?<!\.)\.\.(?!\.)', '.', line)
+        line = re.sub(r'([。！？；，、])\1+', r'\1', line)
         lines.append(line)
     out = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
     return out + ('\n' if out else '')

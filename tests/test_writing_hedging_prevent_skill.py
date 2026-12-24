@@ -1,4 +1,5 @@
 '''Self-tests for the writing-hedging-prevent skill (stdlib unittest only).'''
+import hashlib
 import json
 import os
 import subprocess
@@ -705,6 +706,107 @@ class ContractFallbackTests(unittest.TestCase):
             self.assertIn('uncertainties', result)
             self.assertNotIn('uncertainty', result)
             self.assertEqual(res['report']['status'], 'complete')
+
+
+class RoundFourRegressionTests(unittest.TestCase):
+    def test_status_alias_negation_and_exact_match(self):
+        ns = hp_lexicon.normalize_status
+        cs = hp_lexicon.classify_status
+        for v in ['unverified', 'unconfirmed', 'not_verified', 'not confirmed', 'unestablished',
+                  '未核实', '未确认', '未证实']:
+            self.assertEqual(ns(v), 'unverified', v)
+        for v in ['verified', 'confirmed', 'confirmed_fact', '已核实', '已证实']:
+            self.assertEqual(ns(v), 'fact', v)
+        self.assertEqual(cs('x', {'source_status': 'unverified'})[0], 'unverified')
+        self.assertEqual(cs('x', {'status': 'unconfirmed'})[0], 'unverified')
+        self.assertEqual(cs('x', {'verification': 'not verified'})[0], 'unverified')
+        self.assertEqual(cs('x', {'evidence_status': 'verified'})[0], 'fact')
+        self.assertEqual(ns('设计边界'), 'boundary')
+        self.assertEqual(ns('未报告'), 'unreported')
+        self.assertEqual(ns('阴性结果'), 'negative')
+        self.assertIsNone(ns('something-else'))
+
+    def test_interrogative_open_question_not_flagged(self):
+        loaded, ledger, plan = asset_env()
+        for text in ['[O03:Q] 是否存在混杂因素尚不清楚。',
+                     '[O03:Q] 其他因素是否会构成混杂，现有记录尚无法回答。',
+                     '[O03:Q] 工作压力等其他因素是否会混杂这一关联，现有记录尚无法回答。']:
+            rep = hp_analyze.lint_draft(text, ledger, plan, loaded)
+            codes = code_set(rep)
+            self.assertNotIn('UNVERIFIED_AS_DEFECT', codes, text)
+            self.assertNotIn('UNLICENSED_TOPIC', codes, text)
+            self.assertNotIn('ROLE_STATUS_MISMATCH', codes, text)
+        rep = hp_analyze.lint_draft('[O03:Q] 本研究存在明显局限，这是本研究的一项局限。', ledger, plan, loaded)
+        self.assertIn('UNVERIFIED_AS_DEFECT', code_set(rep))
+        rep = hp_analyze.lint_draft('[O03:Q] 这是否是一项研究局限，本研究存在明显局限？', ledger, plan, loaded)
+        self.assertIn('UNVERIFIED_AS_DEFECT', code_set(rep))
+
+    def test_marker_after_sentence_punctuation_merges(self):
+        loaded, ledger, plan = asset_env()
+        text = ('绿地暴露最高三分位组平均睡眠时长为 7.1 小时。[O01:F]。\n\n'
+                '调整年龄与体质指数后差值仍为 0.5 小时（95% CI 0.2–0.8）。[O02:F]\n\n'
+                '未观察到绿地暴露与入睡困难之间的显著关联（OR 1.04，95% CI 0.86–1.26）[O04:N]。\n\n'
+                '横断面设计只能反映同一时点关联，不能确立时间顺序；样本来自单一城市两个社区，年龄范围限 18–65 岁。[O05:B]。')
+        clean = hp_plan.compile_clean(text)
+        self.assertNotIn('。。', clean)
+        self.assertNotIn('[', clean)
+        self.assertEqual(hp_analyze.check_clean(clean), '')
+        self.assertIn('为 7.1 小时。', clean)
+        self.assertIn('（95% CI 0.2–0.8）。', clean)
+        rep = hp_analyze.lint_draft(text, ledger, plan, loaded)
+        self.assertEqual(rep['coverage']['missing'], [])
+        self.assertEqual(rep['counts']['high'], 0)
+        codes = code_set(rep)
+        for c in ['UNTAGGED_SENTENCE', 'REQUIRED_ITEM_MISSING', 'TAG_UNKNOWN', 'RESIDUAL_MARKER']:
+            self.assertNotIn(c, codes)
+
+    def test_run_summary_is_deterministic_with_hashes(self):
+        loaded, ledger, plan = asset_env()
+        curated = ASSET_CURATED.read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            hp_build.build_all(str(ASSET_CASE), ledger, plan, curated, str(tmp / 'o1'), report_dir=str(tmp / 'w1'))
+            hp_build.build_all(str(ASSET_CASE), ledger, plan, curated, str(tmp / 'o2'), report_dir=str(tmp / 'w2'))
+            b1 = (tmp / 'w1' / 'run_summary.json').read_bytes()
+            b2 = (tmp / 'w2' / 'run_summary.json').read_bytes()
+            self.assertEqual(b1, b2)
+            summary = json.loads(b1.decode('utf-8'))
+            self.assertEqual(summary['rule_version'], 'whp-rules-v1')
+            self.assertEqual(summary['case_id'], 'synthetic-hedging-case-01')
+            self.assertEqual(summary['status'], 'complete')
+            self.assertEqual(summary['counts'], {'high': 0, 'medium': 0, 'low': 0})
+            self.assertEqual(summary['coverage_missing'], [])
+            self.assertEqual(summary['result_sha256'],
+                             hashlib.sha256((tmp / 'o1' / 'result.json').read_bytes()).hexdigest())
+            self.assertEqual(summary['discussion_sha256'],
+                             hashlib.sha256((tmp / 'o1' / 'discussion.md').read_bytes()).hexdigest())
+            text = b1.decode('utf-8')
+            self.assertNotIn('\\', text)
+            self.assertNotIn(':/', text)
+            ver = hp_build.verify_build(str(ASSET_CASE), ledger, plan, curated, str(tmp / 'o1'))
+            self.assertTrue(ver['match'])
+
+    def test_contract_dotted_fields_and_dict_outline(self):
+        doc = ('| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n'
+               '| `case_id` | string | 原样带回 |\n'
+               '| `result.discussion` | string | 正文 |\n'
+               '| `result.word_count` | integer | 字数 |\n'
+               '| `status` | string | 状态 |\n')
+        fs = hp_io.contract_from_text(doc)
+        self.assertEqual([f['field'] for f in fs], ['case_id', 'result', 'status'])
+        self.assertEqual(fs[1]['children'], ['discussion', 'word_count'])
+        self.assertEqual(fs[1]['type'], 'object')
+        doc2 = ('| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n'
+                '| `result` | object | 含 `discussion` |\n'
+                '| `result.discussion` | string | 正文 |\n'
+                '| `result.word_count` | integer | 字数 |\n')
+        fs2 = hp_io.contract_from_text(doc2)
+        self.assertEqual([f['field'] for f in fs2], ['result'])
+        self.assertEqual(fs2[0]['children'], ['discussion', 'word_count'])
+        items = hp_io.extract_outline_items({'发现': ['甲句。', '乙句。'],
+                                             '边界': [{'id': 'B1', 'text': '仅限单中心。'}]})
+        self.assertEqual([it['id'] for it in items], ['O01', 'O02', 'B1'])
+        self.assertEqual([it['meta'].get('section') for it in items], ['发现', '发现', '边界'])
 
 
 if __name__ == '__main__':

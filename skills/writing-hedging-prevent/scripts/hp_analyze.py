@@ -16,6 +16,7 @@ ROLE_OK = {
 }
 OPEN_FRAME_RE = re.compile(r'是否|会不会|能否|有没有|尚不清楚|尚不明确|尚无法|尚不能|无法回答|无法确定|不得而知|未知|有待核实|待核实|待确认|不确定|存疑|还需|仍需(?:回答|确认|核实|检验|验证)|\?|？|whether|unclear|unknown|not known|remains? (?:unclear|unknown|open)|to be (?:verified|confirmed|determined|answered)|unanswered|cannot be (?:determined|answered|assessed)', re.I)
 ASSERT_DEFECT_RE = re.compile(r'(?:存在|有|具有|属于|构成)(?:明显|一定|一些|若干|诸多|重要|主要|不可忽视|固有|关键)?[^。，；]{0,6}?(?:局限|缺陷|不足(?!以)|短板|弱点|偏倚|混杂)|是(?:一项|一个|本研究(?:的)?)?(?:明显|一定|一些|诸多|重要|主要|不可忽视|固有)?[^。，；的]{0,4}?(?:局限|缺陷|不足(?!以)|短板|弱点)|局限(?:性)?(?:在于|包括)|(?:限制了|影响了)(?:研究|结果|结论)', re.I)
+INTERROG_STRIP_RE = re.compile(r'(?:是否|会不会|有没有|能否|可否|是不是)(?:可能|会|能|可以|可|是)?(?:存在|有|具有|属于|构成|成为|是|算作|算)?')
 
 
 def detect_design(text):
@@ -278,7 +279,7 @@ def lint_draft(annotated_text, ledger, plan, loaded):
         unreported_cue = bool(L.UNREPORTED_RE.search(clean))
         defect_topics = set(L.detect_topics(clean))
         open_ok = (role == 'open_question' and bool(OPEN_FRAME_RE.search(clean))
-                   and not bool(ASSERT_DEFECT_RE.search(clean)))
+                   and not bool(ASSERT_DEFECT_RE.search(INTERROG_STRIP_RE.sub('', clean))))
         if defect_match:
             if ref_open and not open_ok:
                 _add(findings, 'UNVERIFIED_AS_DEFECT', 'high', clean, 'unconfirmed/unreported material stated as defect (%s)' % defect_match.group(0))

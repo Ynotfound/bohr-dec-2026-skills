@@ -15,7 +15,7 @@
 | ambiguous | 状态不明或超出授权范围 | omit | 否（触发人工复核） |
 
 判定优先级（`hp_lexicon.classify_status`）：
-1. 条目元数据里的状态字段（如 `source_status` / `status` / `evidence_status` / `verification` / `来源状态` / `状态`），支持中英文别名（已核实/verified、阴性/negative、设计边界/局限/boundary、待核实/unverified、未报告/unreported、未来/建议/future 等）；
+1. 条目元数据里的状态字段（如 `source_status` / `status` / `evidence_status` / `verification` / `来源状态` / `状态`），支持中英文别名（已核实/verified、阴性/negative、设计边界/局限/boundary、待核实/unverified、未报告/unreported、未来/建议/future 等）；别名先精确匹配再子串匹配，子串匹配时 fact 组最后检查且带否定线索（un-/not/non/未/无/非/不/没）的值不判 fact，因此 `unverified`/`unconfirmed`/`not_verified`/`未核实` 等均判为 unverified；
 2. 文本行内的状态标签（如“（待核实）”）；
 3. 元数据里的类型字段（`type` / `kind` / `tag` / `label` / `category` / `role` / `source_type`，支持 F/N/B/Q/R 及中英文别名）；
 4. 文本模式：先判“未报告/未测量”，再判“待核实/是否疑问句”，再判阴性、设计边界、未来建议，最后才是事实；
@@ -42,7 +42,7 @@
   - future_generic 仅在角色为 future 且计划/台账中存在未省略的 future 条目时许可（`future_licensed`，默认计划含未来条目时通常成立）；
   - epistemic 只允许出现在 boundary / open_question / future 角色，出现在 finding/negative 报 `HEDGE_ON_FINDING`，其他角色报 `UNLICENSED_BOILERPLATE`。
 - 重叠命中：按起点排序，长匹配优先、套话优先于语气词，被覆盖的命中丢弃（`hp_lexicon.find_hedges`）。
-- 待核实问句豁免（`open_ok`）：句子角色为 `open_question`（显式 `[ID:Q]` 或由待核实条目推断）、含疑问/未知框架词（是否、会不会、尚不清楚、尚无法回答、待核实、问号等）且不含缺陷断言（“存在/属于/是…局限/缺陷/偏倚/混杂”等）时，缺陷词不触发 `UNVERIFIED_AS_DEFECT`，topic 防御词按已许可处理（`caution_generic`/`future_generic` 仍受禁）。若句子直接断言“本研究存在…局限/偏倚”，仍报 `UNVERIFIED_AS_DEFECT`（high）。
+- 待核实问句豁免（`open_ok`）：句子角色为 `open_question`（显式 `[ID:Q]` 或由待核实条目推断）、含疑问/未知框架词（是否、会不会、尚不清楚、尚无法回答、待核实、问号等）且不含缺陷断言（“存在/属于/是…局限/缺陷/偏倚/混杂”等）时，缺陷词不触发 `UNVERIFIED_AS_DEFECT`，topic 防御词按已许可处理（`caution_generic`/`future_generic` 仍受禁）。检查缺陷断言前先去掉“是否存在/是否会/有没有/能否/可否/是不是（+可能/会/属于/构成…）”等疑问短语，所以“是否存在混杂因素尚不清楚”不会误报；若句子直接断言“本研究存在…局限/偏倚”，仍报 `UNVERIFIED_AS_DEFECT`（high）。
 
 - 否定防护：谨慎类套话（`谨慎解读`、`需谨慎`）带否定前瞻保护，紧邻“无/不/非/需/必”等否定或承接词时不命中，如“无需谨慎解读”“不必谨慎解读”不计为防御表达。
 - 主题词表补充：`scope` 额外含医院、学校、门诊、住院、抽样、样本来源、招募、机构、场所；`measurement` 额外含自评、自测。
@@ -51,7 +51,7 @@
 
 - `[O01:F]`：引用提纲条目 ID + 角色；角色字母 F=finding、N=negative、B=boundary、Q=open_question、R=future、C=context（背景/衔接，不承担事实主张）。
 - `[C]`：无 ID 的背景句。
-- 标记建议写在句末标点之前（如 `……[O01:F]。`）；若写在句号之后，标记会归属下一句，可能导致角色/覆盖错位。
+- 标记建议写在句末标点之前（如 `……[O01:F]。`）；若误写在句号之后（`……。[O01:F]。`），`split_sentences` 会把仅含标记的片段并入前一句，`strip_markers` 会去掉标记夹在两句号之间产生的重复标点，但仍应按建议写法以免角色错位。
 - `compile_clean` 编译时删除全部标记并规整空格（含标点前空格、左括号后空格），不改变正文标点与字符宽度。
 - 未知标记报 `TAG_UNKNOWN`；若编译后正文仍残留 `[X:F]` 形态文本报 `RESIDUAL_MARKER`（high）。
 - 未标记句子：若与某条目 token 重合度 ≥ 0.5（`match_item`）则按该条目状态推断角色；否则视为 untagged；在混合标记草稿中对其报 `UNTAGGED_SENTENCE`（low）。
@@ -102,8 +102,8 @@
 
 ## 8. 构建产物与自查
 
-- `out/result.json`：字段顺序为 `case_id` 在最前，随后按 `output_contract` 声明顺序填入全部字段，再补齐 `status`、`uncertainty`、`needs_human_review`（契约已含 `uncertainties` 时不重复补 `uncertainty`）。契约可来自 case 的 `output_contract`，也可由 `common/output-requirements.md` 的字段表/JSON 示例/字段清单推断（`loaded['contract_source']` 为 `case`/`requirements_doc`/`none`）；带子字段的 `object` 字段（如 `result` 内含 `discussion`、`word_count`）按子字段自动填充；`evidence` 填充 lint/字数/覆盖/限定自检摘要。若公共说明给出中文状态词（成功/部分完成/无法判断/失败，`loaded['status_vocab']=='zh'`），`status` 输出对应中文词（complete->成功，partial/needs_review->部分完成），lint 报告内部仍保留英文。
+- `out/result.json`：字段顺序为 `case_id` 在最前，随后按 `output_contract` 声明顺序填入全部字段，再补齐 `status`、`uncertainty`、`needs_human_review`（契约已含 `uncertainties` 时不重复补 `uncertainty`）。契约可来自 case 的 `output_contract`，也可由 `common/output-requirements.md` 的字段表/JSON 示例/字段清单推断（`loaded['contract_source']` 为 `case`/`requirements_doc`/`none`）；带子字段的 `object` 字段（如 `result` 内含 `discussion`、`word_count`）按子字段自动填充；`evidence` 填充 lint/字数/覆盖/限定自检摘要。若公共说明给出中文状态词（成功/部分完成/无法判断/失败，`loaded['status_vocab']=='zh'`），`status` 输出对应中文词（complete->成功，partial/needs_review->部分完成），lint 报告内部仍保留英文。字段表或字段清单中的点号字段（如 `result.discussion`）归并到父对象的子字段。
 - `out/discussion.md`：`compile_clean` 编译后的干净正文（UTF-8 无 BOM）。
-- `report-dir`（默认 `work/`）：`lint_report.json`、`plan_used.json`、`ledger_used.json`。
+- `report-dir`（默认 `work/`）：`lint_report.json`、`plan_used.json`、`ledger_used.json`、`run_summary.json`（规则版本、case_id、status、计数、字数与区间、覆盖、contract_source、`result.json` 与 `discussion.md` 的 sha256；确定性、无时间戳与绝对路径）。
 - `verify_build`：在临时目录以相同输入重建并逐字节比较 `result.json` 与 `discussion.md`，返回是否一致及两文件的 sha256 前 16 位摘要。
 - `load_case` 额外支持：目录入口（自动定位 `case.json`/`input.json`；也识别 `cases/*/input.json`、`environment/cases/*/input.json` 与深度限定的唯一 JSON，多案例目录报错并列出候选）、case 字符串字段指向同目录或 `materials/` 的相对文件引用、向上 4 层查找 `common/output-requirements.md`（含 `environment/common/`）并并入需求文本、默认依次扫描案例目录与其上两级的 `materials/` 子目录。

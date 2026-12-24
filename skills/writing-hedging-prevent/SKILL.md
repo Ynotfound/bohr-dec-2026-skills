@@ -16,7 +16,7 @@ keywords: scientific writing, discussion drafting, hedging prevention, evidence 
 ## 输入与输出
 
 - 输入：`/input/case.json`，也可能是 `/input/cases/C0X/input.json`（脚本既接受 case 文件，也接受其所在目录，会自动定位 `case.json`/`input.json`；同目录 `materials/` 与 case 中的相对文件引用会自动读入，`--input-dir` 可显式指定补充材料目录）；字段形态见 `references/workflow.md`。
-- 输出：`/app/output/result.json` 与 `/app/output/discussion.md`（正文逐字一致）；工作记录写入 `/app/work/`（`ledger.json`、`plan.json`、`draft.md`、`lint_report.json`、`plan_used.json`、`ledger_used.json`）。`result.json` 保留 `output_contract` 声明的全部字段（保持声明顺序）并在最前带 `case_id`，另含 `status`、`uncertainty`、`needs_human_review`；案例未声明契约但公共 `common/output-requirements.md` 给出字段表、字段清单或 JSON 示例时，会自动提取字段（支持 `result` 等嵌套对象、`evidence`、`uncertainties`）并填充。若公共说明列出中文状态词（成功/部分完成/无法判断/失败），`status` 会自动用对应中文词。
+- 输出：`/app/output/result.json` 与 `/app/output/discussion.md`（正文逐字一致）；工作记录写入 `/app/work/`（`ledger.json`、`plan.json`、`draft.md`、`lint_report.json`、`plan_used.json`、`ledger_used.json`、`run_summary.json`）。`result.json` 保留 `output_contract` 声明的全部字段（保持声明顺序）并在最前带 `case_id`，另含 `status`、`uncertainty`、`needs_human_review`；案例未声明契约但公共 `common/output-requirements.md` 给出字段表、字段清单或 JSON 示例时，会自动提取字段（支持 `result` 等嵌套对象、`evidence`、`uncertainties`）并填充。若公共说明列出中文状态词（成功/部分完成/无法判断/失败），`status` 会自动用对应中文词。
 - 规则细节：七种条目状态、对冲许可、标记语法、检查编码见 `references/rules.md`；字段发现、契约映射、异常与限制见 `references/workflow.md`。
 
 ## 快速开始
@@ -46,7 +46,7 @@ python3 -B "$S/scripts/hedging.py" demo /app/work/demo   # 一键运行虚构样
    - 必须项（`must_include` 且未 `omit`：已核实事实、阴性结果、设计边界）每条至少一句并带标记；`omit` 的条目（未报告/状态不明）绝不写入。
 5. `lint`：读取 `findings` 的 `code/severity/sentence/detail`，按 high -> medium -> low 改草稿（改正文，不删必需项、不改小 plan）；high 未清零不进入交付，尽量让 medium 也为 0。
 6. `build` + `verify`：`build` 写到 `/app/output` 与 `/app/work`，`verify` 在临时目录重建并逐字节核对；不一致必须排查（通常是 build 后又改了草稿），重新 `build` 再 `verify`。
-7. 交付与回复：确认 `/app/output/result.json` 与 `/app/output/discussion.md` 已落盘且正文一致；**最终回复先逐字粘贴成品正文（与 result.json 的 discussion 完全一致、无任何 `[...]` 标记），再用几行列出运行摘要**：case_id、status、字数/要求区间、必需条目覆盖（如 4/4）、high/medium/low 计数、verify 是否一致、已写文件与主要 uncertainty。
+7. 交付与回复：确认 `/app/output/result.json` 与 `/app/output/discussion.md` 已落盘且正文一致；**最终回复逐字粘贴成品正文（与 result.json 的 discussion 完全一致、无任何 `[...]` 标记）**。正文内不附来源表、自评表、lint 计数或运行摘要——过程记录留在 `/app/work/`（`lint_report.json`、`run_summary.json` 等）供执行器回查；确有未决事项时，最多在正文后另起一行用一两句客观说明（例如待作者确认的问题），不要罗列检查结果。
 
 ## 成稿铁律（按此写讨论正文）
 
@@ -61,8 +61,8 @@ python3 -B "$S/scripts/hedging.py" demo /app/work/demo   # 一键运行虚构样
 - 待核实问题：写成明确的未知/问句，如“其他因素（如工作压力）是否会混杂这一关联，现有记录尚无法回答。”绝不写成“未测量…是一项局限/存在偏倚/可能影响结果”。句式拿不准时宁可省略该句（非必需项）。
 - 未报告与状态不明：不写入正文；确需作者确认的事项写入 `uncertainty`，不要为凑字数添加限制。
 - 未来建议：写提纲给出的具体方向（如“后续研究可采用纵向追踪设计，并结合客观睡眠测量验证时间顺序”），不用“值得进一步研究/尚需更多研究”等泛泛呼吁。
-- 数字与范围：只使用材料中出现的数字，不改写数值与单位；字数瞄准要求区间中部（要求 250–400 字就写 300–350 字），以 lint 报告的 `word_count` 为准；遵守语言、无小标题、无来源表等约束。
-- 标记与编译：标记写在句末标点之前（`……[O01:F]。`）；`build` 会剥离全部标记，成品正文不得残留 `[...]`。
+- 数字与范围：只使用材料中出现的数字，不改写数值与单位；字数瞄准要求区间中部（要求 250–400 字就写 300–350 字）；只有下限时写到下限以上约 10%–20%，只有上限时写到上限的 85%–95%，避免压在边界上被不同计数口径判越界；以 lint 报告的 `word_count` 为准；遵守语言、无小标题、无来源表等约束。
+- 标记与编译：标记写在句末标点之前（`……[O01:F]。`）；写在句号之后（`……。[O01:F]`）虽能把标记归并到前一句并去掉多余标点，但容易错位，不要依赖；`build` 会剥离全部标记，成品正文不得残留 `[...]`。
 - 自查清单：`lint` 的 high=0、medium 尽量=0；`coverage.missing` 为空；`word_count` 在区间内；语言/标题/表格检查通过；`verify` 一致；`discussion.md` 与 `result.json` 正文一致。`status` 由检查结果自动推导（complete/partial/needs_review），不要手工改成 complete 掩盖 high/medium；确有未决事项写入 `uncertainty`。
 - 最后手段（兜底）：只有脚本确实无法运行（缺少 Python 或输入损坏到无法解析）时，才直接从材料起草并手写 `/app/output/result.json`（保留 `case_id` 与全部契约字段，正文纯净无标记）和 `/app/output/discussion.md`，并在 `uncertainty` 写明脚本未运行的原因；不要因为省事跳过脚本流程，不要编造材料或检查结果。
 
@@ -93,7 +93,7 @@ python3 -B "$S/scripts/hedging.py" demo /app/work/demo   # 一键运行虚构样
 
 ## 已知限制
 
-- 规则基于中英文正则与词元重合，不做语义理解；反讽、复杂从句或高度改写可能漏检/误报，high 项应人工确认。疑问框架的待核实句可豁免缺陷/topic 判定，若句式不含疑问/未知线索仍会按缺陷措辞检查。
+- 规则基于中英文正则与词元重合，不做语义理解；反讽、复杂从句或高度改写可能漏检/误报，high 项应人工确认。疑问框架的待核实句（含“是否/会不会/有没有”等问法）可豁免缺陷/topic 判定；写成陈述式缺陷断言（如“本研究存在…局限”）仍判 high。
 - 仅支持中文与英文文本；不解析 PDF、DOCX、图片；数字检查只验证“是否在材料中出现”，不核对数值一致性。
 - 从 `output-requirements.md` 推断契约字段依赖字段表、JSON 示例或字段清单等常见写法；非标准写法可能识别不全，此时以 case 的 `output_contract` 为准，必要时用 `plan.contract_values` 显式补值。
 - 尚未接触官方评测用例；自测数据均来自自造样例。

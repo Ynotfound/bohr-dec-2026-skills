@@ -27,7 +27,7 @@ STATUS_ALIASES = [
     ('fact', ('fact', 'verified', 'confirmed', 'established', 'observed', 'finding', '已核实', '已确认', '事实', '研究事实', '已观察', '实测', '已核实事实', '确认事实', '已证实')),
     ('negative', ('negative', 'null', 'negative_result', 'no_effect', 'null_result', '阴性', '阴性结果', '无显著', '无显著差异', '未发现显著', '未见显著')),
     ('boundary', ('boundary', 'limitation', 'limit', 'design_boundary', 'scope', 'constraint', '设计边界', '边界', '局限', '限制', '真实限制', '设计局限', '研究局限', '边界条件', '范围限制', '方法局限')),
-    ('unverified', ('unverified', 'hypothesis', 'open_question', 'unconfirmed', 'question', 'speculation', '待核实', '待确认', '待核实问题', '待定', '待查', '未验证', '未核实', '未确认', '假设', '开放问题', '存疑')),
+    ('unverified', ('unverified', 'hypothesis', 'open_question', 'unconfirmed', 'question', 'speculation', 'not_verified', 'not verified', 'not_confirmed', 'not confirmed', 'not_established', 'not established', 'unestablished', 'unproven', '待核实', '待确认', '待核实问题', '待定', '待查', '未验证', '未核实', '未确认', '未证实', '假设', '开放问题', '存疑')),
     ('future', ('future', 'recommendation', 'future_work', 'future_direction', '未来', '未来建议', '建议', '后续', '未来工作', '后续研究', '后续工作', '建议方向')),
     ('unreported', ('unreported', 'not_reported', 'missing', 'not_measured', '未报告', '未记录', '未测量', '缺失')),
 ]
@@ -111,7 +111,14 @@ def normalize_status(value):
         return None
     for status, aliases in STATUS_ALIASES:
         for a in aliases:
-            if s == a.lower() or a.lower() in s:
+            if s == a.lower():
+                return status
+    negated = bool(re.match(r'^(?:un|not|non|no|dis)', s) or re.search(r'未|无|非|不|没', s))
+    for status, aliases in sorted(STATUS_ALIASES, key=lambda kv: kv[0] == 'fact'):
+        if status == 'fact' and negated:
+            continue
+        for a in aliases:
+            if a.lower() in s:
                 return status
     return None
 
@@ -228,8 +235,9 @@ def split_sentences(text):
             p = part.strip()
             if not p:
                 continue
-            if merged and re.fullmatch(r'(?:\[[^\[\]\n]+\]\s*)+', p):
-                merged[-1] = merged[-1] + ' ' + p
+            if merged and re.fullmatch(r'(?:\[[^\[\]\n]+\]\s*[。．.，,；;]?\s*)+', p):
+                tags = re.findall(r'\[[^\[\]\n]+\]', p)
+                merged[-1] = merged[-1] + ' ' + ' '.join(tags)
             else:
                 merged.append(p)
         for p in merged:

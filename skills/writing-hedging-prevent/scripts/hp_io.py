@@ -204,6 +204,14 @@ def extract_outline_items(outline_raw):
                         row = dict(v)
                         row.setdefault('id', k)
                         raw_items.append(row)
+                    elif isinstance(v, list):
+                        for x in v:
+                            if isinstance(x, str):
+                                raw_items.append({'text': x, 'section': k})
+                            elif isinstance(x, dict):
+                                row = dict(x)
+                                row.setdefault('section', k)
+                                raw_items.append(row)
     elif isinstance(outline_raw, str):
         for line in norm(outline_raw).split('\n'):
             line = re.sub(r'^\s*(?:[-*]|\d+[.)、])\s*', '', line).strip()
@@ -599,6 +607,14 @@ def _ident_ok(tok):
     return bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{1,30}', tok)) and tok.lower() not in CONTRACT_TOKEN_BLOCK
 
 
+def _dotted_ok(tok):
+    tok = str(tok or '').strip()
+    if '.' in tok:
+        parts = [p for p in tok.split('.') if p]
+        return len(parts) == 2 and all(_ident_ok(p) for p in parts)
+    return _ident_ok(tok)
+
+
 def _fields_from_json_sample(obj):
     out = []
     for k, v in obj.items():
@@ -625,6 +641,18 @@ def contract_from_text(text):
 
     def add(name, typ='string', children=None):
         name = str(name).strip()
+        if '.' in name:
+            parts = [p.strip() for p in name.split('.') if p.strip()]
+            if len(parts) == 2 and all(_ident_ok(p) for p in parts):
+                parent, child = parts
+                for f in fields:
+                    if f['field'] == parent:
+                        if child not in f.setdefault('children', []) and len(f['children']) < 8:
+                            f['children'].append(child)
+                        return
+                seen.add(parent)
+                fields.append({'field': parent, 'type': 'object', 'required': True, 'desc': '', 'children': [child]})
+            return
         if not _ident_ok(name) or name in seen:
             return
         seen.add(name)
@@ -650,8 +678,8 @@ def contract_from_text(text):
     if not fields:
         for line in t.split('\n'):
             s = line.strip()
-            mt = re.match(r'^\|\s*`?([A-Za-z_][A-Za-z0-9_]{1,30})`?\s*\|\s*([^|]*)\|?', s)
-            if mt and _ident_ok(mt.group(1)):
+            mt = re.match(r'^\|\s*`?([A-Za-z_][A-Za-z0-9_.]{1,40})`?\s*\|\s*([^|]*)\|?', s)
+            if mt and _dotted_ok(mt.group(1)):
                 name = mt.group(1)
                 typ = 'string'
                 if re.search(r'object|dict|对象|嵌套', s, re.I):
@@ -663,15 +691,15 @@ def contract_from_text(text):
                     typ = 'object'
                 add(name, typ, kids or None)
                 continue
-            mb = re.match(r'^[-*+]\s*`?([A-Za-z_][A-Za-z0-9_]{1,30})`?\s*[:：]', s)
-            if mb and _ident_ok(mb.group(1)):
+            mb = re.match(r'^[-*+]\s*`?([A-Za-z_][A-Za-z0-9_.]{1,40})`?\s*[:：]', s)
+            if mb and _dotted_ok(mb.group(1)):
                 kids = [k for k in re.findall(r'`([A-Za-z_][A-Za-z0-9_]{1,30})`', s) if _ident_ok(k) and k != mb.group(1)]
                 add(mb.group(1), 'object' if kids else 'string', kids or None)
     if not fields:
         for line in t.split('\n'):
             if re.search(r'字段|field|必须包含|须包含|包含以下|应包含|result\.json', line, re.I):
-                for k in re.findall(r'`([A-Za-z_][A-Za-z0-9_]{1,30})`', line):
-                    if _ident_ok(k):
+                for k in re.findall(r'`([A-Za-z_][A-Za-z0-9_.]{1,40})`', line):
+                    if _dotted_ok(k):
                         add(k, 'string')
     return fields[:12]
 

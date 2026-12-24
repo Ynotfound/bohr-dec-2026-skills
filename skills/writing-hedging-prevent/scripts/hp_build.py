@@ -100,9 +100,20 @@ def build_all(case_path, ledger, plan, annotated_draft, out_dir, input_dir=None,
     IO.dump_json(work / 'lint_report.json', report)
     IO.dump_json(work / 'plan_used.json', plan)
     IO.dump_json(work / 'ledger_used.json', ledger)
+    run_summary = {'rule_version': 'whp-rules-v1', 'case_id': info['case_id'],
+                   'status': report['status'], 'counts': report['counts'],
+                   'word_count': m.get('word_count'), 'word_range': m.get('word_range'),
+                   'words_ok': m.get('words_ok'), 'required': m.get('required_total'),
+                   'covered': m.get('required_covered'),
+                   'coverage_missing': list((report.get('coverage') or {}).get('missing') or []),
+                   'contract_source': loaded.get('contract_source', 'none'),
+                   'result_sha256': hashlib.sha256((out / 'result.json').read_bytes()).hexdigest(),
+                   'discussion_sha256': hashlib.sha256((out / 'discussion.md').read_bytes()).hexdigest(),
+                   'outputs': ['result.json', 'discussion.md']}
+    IO.dump_json(work / 'run_summary.json', run_summary)
     return {'result': result, 'report': report, 'fill': fill['fill'], 'clean': clean,
             'out_files': ['result.json', 'discussion.md'],
-            'work_files': ['lint_report.json', 'plan_used.json', 'ledger_used.json']}
+            'work_files': ['lint_report.json', 'plan_used.json', 'ledger_used.json', 'run_summary.json']}
 
 
 def verify_build(case_path, ledger, plan, annotated_draft, out_dir, input_dir=None):

@@ -37,7 +37,7 @@
 | `CASE_ID_MISMATCH` / `CASE_ID_MISSING` | high/medium | case_id 与 case.json 不一致或缺失 | 保留原 case_id |
 | `STATUS_INVALID` | medium | status 不在 complete/partial/needs_review/failed | 修正 |
 | `MARKER_RESIDUAL` | high | 稿件残留 `[E###]`、`[@...]`、`[[GAP` | 用 `build`/`run` 输出替换 |
-| `MANUSCRIPT_UNAVAILABLE` | high | `check` 找不到稿件文本 | 检查契约的稿件字段或传 `--manuscript` |
+| `MANUSCRIPT_UNAVAILABLE` | high | `check` 找不到稿件文本 | 检查契约的稿件字段或传 `--manuscript`；`result.json` 顶层 `manuscript` 可直接读取 |
 
 ## 2. 数值抽取与匹配
 
@@ -55,7 +55,7 @@
 
 ## 4. 论断追溯率
 
-`evidence_map` 中每句一条 claim。`factual_sentences` = 带 evidence、带 citations 或含数值令牌的句子；`factual_traced` = 其中带 evidence 或 citations 的句子；`ratio` 为两者之比。`build` 的 `checks.summary.traceability` 与 `demo` 报告使用同一算法。
+`evidence_map` 中每句一条 claim。`factual_sentences` = 带 evidence、带 citations 或含数值令牌的句子；`factual_traced` = 其中带 evidence 或 citations 的句子；`ratio` 为两者之比。`build` 的 `checks.summary.traceability` 与 `demo` 报告使用同一算法。`result.json.evidence_map` 每条额外带 `evidence_detail`（id/kind/source/locator/quote，有值时含 value/unit，缺卡为 `missing: true`）与 `citation_detail`（key/label/source/year/title/journal/doi，缺字段时含 `missing_fields`，未解析为 `unresolved: true`），可离线核对来源。
 
 ## 5. 章节、图表与结构
 
@@ -92,4 +92,5 @@
 - 术语/引用支持/缩写检查是启发式，可能漏报或误报低级别提示；以 `notes` 配置修正，不应为消除 low 而编造内容。
 - 约束识别只覆盖明确措辞（英文/中文常见句式），未命中时以任务原文为准人工在 `notes.constraints` 指定；摘要子句与正文子句按标点切分，复杂长句可能需显式覆盖。
 - 文档解析是纯标准库：PDF 支持常见未加密文本 PDF（Flate/ASCIIHex/ASCII85、ObjStm、ToUnicode、Identity-H），不支持加密 PDF、扫描 OCR、LZW/JPEG 流与复杂排版重排；DOCX/XLSX/PPTX 只读正文/单元格/幻灯片文本，不读批注/脚注/图表/公式；HTML 只剥离标签。解析失败或无法提取时返回 warning，不中断流水线，也不编造内容。
+- `.bib/.bibtex` 解析只覆盖常见 BibTeX 字段（作者/年份/标题/期刊/DOI/卷期页/URL），不处理 LaTeX 宏、字符串拼接与交叉引用；解析或读取失败的文件记 warning 不中断其余材料。
 - `build`/`run` 不调用模型、不联网、不修改输入文件；相同输入逐字节重现（`verify`）。

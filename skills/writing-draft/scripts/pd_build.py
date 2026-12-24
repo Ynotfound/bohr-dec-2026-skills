@@ -228,11 +228,14 @@ CJK_RULES = [
     (("译文", "翻译", "双语"), "translation"),
     (("字数", "词数"), "word_count"),
     (("评审意见", "审稿意见", "批注", "修改意见", "评审"), "review_notes"),
-    (("稿件", "成稿", "初稿", "修订稿", "正文", "论文全文", "论文"), "manuscript"),
+    (("边界", "异常", "警告", "版本与边界", "版本说明", "版本信息"), "boundaries"),
+    (("引用格式", "引用体例", "引用风格"), "cite_style"),
+    (("目标产物", "主结果", "主要结果", "交付物", "交付文本", "输出文本", "产物",
+      "稿件", "成稿", "初稿", "修订稿", "正文", "论文全文", "论文", "文稿"), "manuscript"),
     (("章节", "结构", "目录", "覆盖"), "sections"),
     (("参考文献", "参考书目", "文献列表", "文献"), "references"),
     (("引用",), "citations"),
-    (("证据", "事实来源", "来源映射", "事实映射", "溯源", "出处"), "evidence_map"),
+    (("证据", "事实来源", "来源映射", "事实映射", "溯源", "定位", "出处"), "evidence_map"),
     (("局限", "不足"), "limitations"),
     (("缺口", "缺失", "待补", "未支持"), "gaps"),
     (("人工", "待确认", "待核", "复核", "确认项"), "needs_human_review"),
@@ -245,6 +248,7 @@ CJK_RULES = [
 CJK_TOKENS = {
     "case_id": "@case_id", "title": "@title", "abstract": "@abstract", "keywords": "@keywords",
     "translation": "@translation", "word_count": "@word_count", "review_notes": "@review_notes",
+    "boundaries": "@boundaries", "cite_style": "@cite_style",
     "manuscript": "@manuscript", "sections": "@sections", "references": "@references",
     "citations": "@citations", "evidence_map": "@evidence_map", "limitations": "@limitations",
     "gaps": "@gaps", "needs_human_review": "@needs_human_review", "uncertainty": "@uncertainty",
@@ -270,7 +274,8 @@ def auto_map(name, ctx):
     toks = set(n.split("_"))
     has = lambda *words: any(w in n for w in words)
     has_word = lambda *words: bool(toks & set(words))
-    if ("case" in n and "id" in n) or n in ("caseid", "id"):
+    if ("case" in n and "id" in n) or n in ("caseid", "id", "input_id", "sample_id",
+                                            "instance_id", "example_id", "record_id"):
         return ctx["case_id"], "case_id"
     if n in ("title", "paper_title", "manuscript_title") or n.endswith("_title"):
         return ctx["title"], "title"
@@ -278,8 +283,23 @@ def auto_map(name, ctx):
         return ctx["abstract_text"], "abstract"
     if n in ("summary", "synopsis", "executive_summary", "overview", "short_summary"):
         return ctx["abstract_text"], "abstract"
+    if n in ("cite_style", "citation_style", "reference_style", "referencing_style") \
+            or n.endswith("_cite_style"):
+        return (ctx.get("cite_style") or (ctx.get("constraints") or {}).get("cite_style")), "cite_style"
+    if has("boundar") or has("anomal", "exception", "warning") \
+            or n in ("version_and_boundaries", "versions_and_boundaries",
+                     "version_boundaries", "versions_boundaries",
+                     "version_info", "version_note", "version_notes"):
+        return ctx.get("boundaries"), "boundaries"
     if n in ("text", "content", "output_text", "result_text", "deliverable", "deliverable_md",
-             "result_md", "output_md", "final_manuscript", "manuscript_text", "full_text"):
+             "result_md", "output_md", "final_manuscript", "manuscript_text", "full_text",
+             "target_artifact", "target_output", "target_deliverable", "target_manuscript",
+             "main_result", "primary_result", "primary_output", "main_output", "main_deliverable",
+             "final_output", "final_deliverable", "final_draft", "final_paper", "final_article",
+             "manuscript_final", "manuscript_md", "draft_md", "paper_md", "paper_text",
+             "article_text", "draft_text", "revised_manuscript", "revised_draft",
+             "deliverable_text", "deliverable_markdown", "output_manuscript", "output_artifact",
+             "main_manuscript", "full_manuscript", "artifact_text", "primary_artifact"):
         return ctx["manuscript_text"], "manuscript"
     if has("keyword"):
         return (ctx["keywords"], "keywords") if ctx.get("keywords") else (None, "")
@@ -292,7 +312,12 @@ def auto_map(name, ctx):
     if has("constraint"):
         return (ctx.get("constraints") or None), "constraints"
     if has("diff"):
-        return ctx.get("revision"), "revision"
+        rev = ctx.get("revision")
+        if rev is None:
+            rev = {"base_draft": None,
+                   "note": "no base draft was supplied; see changes for the compiled-draft log",
+                   "changes": ctx.get("changes") or []}
+        return rev, "revision"
     if has("review_comment", "review_note", "critique", "reviewer"):
         return ctx.get("review_notes"), "review_notes"
     if has("manuscript", "draft", "paper", "article", "document", "revised", "final_text"):
@@ -302,6 +327,9 @@ def auto_map(name, ctx):
             return "manuscript.md", "manuscript_path"
         elif has("section"):
             return ctx["sections_list"], "sections"
+        elif has("type", "genre", "style", "format", "language", "audience", "venue",
+                 "journal", "template", "rubric", "guideline", "requirement", "length"):
+            pass
         else:
             return ctx["manuscript_text"], "manuscript"
     if has("section", "coverage", "outline"):
@@ -309,10 +337,10 @@ def auto_map(name, ctx):
     if has("reference", "bibliograph"):
         if has("check", "status", "audit", "issue", "problem", "missing", "error"):
             return ctx["checks"], "checks"
-        return ctx["references_cited"], "references"
+        return ctx.get("references_list", ctx["references_cited"]), "references"
     if has("citation"):
         return ctx["citations_map"], "citations"
-    if has("evidence", "provenance", "source_map", "fact", "claim", "trace", "mapping"):
+    if has("evidence", "provenance", "source_map", "fact", "claim", "trace", "mapping", "locator"):
         return ctx["evidence_map"], "evidence_map"
     if has("gap", "open_question", "not_supported", "caveat", "unsupported", "missing"):
         return ctx["gaps"], "gaps"
@@ -324,7 +352,8 @@ def auto_map(name, ctx):
         return ctx["needs_human_review"], "needs_human_review"
     if has("uncertain", "confidence"):
         return ctx["uncertainty"], "uncertainty"
-    if has("change", "revision", "diff", "log", "edit"):
+    if has("changelog", "change_log", "edit_log", "editlog", "change", "revis", "diff",
+           "history") or has_word("log", "logs", "edit", "edits", "changed"):
         return ctx["changes"], "changes"
     if has("check", "valid", "audit", "qc", "consisten", "verification", "report"):
         return ctx["checks"], "checks"
@@ -346,8 +375,11 @@ def token_for_field(name):
     if cj:
         return CJK_TOKENS.get(cj, "")
     n = _norm_field(name)
+    toks = set(n.split("_"))
     has = lambda *words: any(w in n for w in words)
-    if ("case" in n and "id" in n) or n in ("caseid", "id"):
+    has_word = lambda *words: bool(toks & set(words))
+    if ("case" in n and "id" in n) or n in ("caseid", "id", "input_id", "sample_id",
+                                            "instance_id", "example_id", "record_id"):
         return "@case_id"
     if n in ("title", "paper_title", "manuscript_title") or n.endswith("_title"):
         return "@title"
@@ -355,8 +387,23 @@ def token_for_field(name):
         return "@abstract"
     if n in ("summary", "synopsis", "executive_summary", "overview", "short_summary"):
         return "@abstract"
+    if n in ("cite_style", "citation_style", "reference_style", "referencing_style") \
+            or n.endswith("_cite_style"):
+        return "@cite_style"
+    if has("boundar") or has("anomal", "exception", "warning") \
+            or n in ("version_and_boundaries", "versions_and_boundaries",
+                     "version_boundaries", "versions_boundaries",
+                     "version_info", "version_note", "version_notes"):
+        return "@boundaries"
     if n in ("text", "content", "output_text", "result_text", "deliverable", "deliverable_md",
-             "result_md", "output_md", "final_manuscript", "manuscript_text", "full_text"):
+             "result_md", "output_md", "final_manuscript", "manuscript_text", "full_text",
+             "target_artifact", "target_output", "target_deliverable", "target_manuscript",
+             "main_result", "primary_result", "primary_output", "main_output", "main_deliverable",
+             "final_output", "final_deliverable", "final_draft", "final_paper", "final_article",
+             "manuscript_final", "manuscript_md", "draft_md", "paper_md", "paper_text",
+             "article_text", "draft_text", "revised_manuscript", "revised_draft",
+             "deliverable_text", "deliverable_markdown", "output_manuscript", "output_artifact",
+             "main_manuscript", "full_manuscript", "artifact_text", "primary_artifact"):
         return "@manuscript"
     if has("keyword"):
         return "@keywords"
@@ -368,7 +415,12 @@ def token_for_field(name):
         return "@constraints"
     if has("diff"):
         return "@revision"
+    if has("review_comment", "review_note", "critique", "reviewer"):
+        return "@review_notes"
     if has("manuscript", "draft", "paper", "article", "document", "revised", "final_text"):
+        if has("type", "genre", "style", "format", "language", "audience", "venue",
+               "journal", "template", "rubric", "guideline", "requirement", "length"):
+            return ""
         return "@manuscript" if not has("section") else "@sections"
     if has("section", "coverage", "outline"):
         return "@sections"
@@ -376,7 +428,7 @@ def token_for_field(name):
         return "@checks" if has("check", "status", "audit", "missing", "issue") else "@references"
     if has("citation"):
         return "@citations"
-    if has("evidence", "provenance", "source_map", "fact", "claim", "trace", "mapping"):
+    if has("evidence", "provenance", "source_map", "fact", "claim", "trace", "mapping", "locator"):
         return "@evidence_map"
     if has("gap", "missing", "limitation", "open_question", "caveat"):
         return "@gaps"
@@ -384,7 +436,8 @@ def token_for_field(name):
         return "@needs_human_review"
     if has("uncertain", "confidence"):
         return "@uncertainty"
-    if has("change", "revision", "diff", "log", "edit"):
+    if has("changelog", "change_log", "edit_log", "editlog", "change", "revis", "diff",
+           "history") or has_word("log", "logs", "edit", "edits", "changed"):
         return "@changes"
     if has("check", "valid", "audit", "qc", "consisten", "verification", "report"):
         return "@checks"
@@ -574,8 +627,49 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
             "fields": card.get("fields") or {},
             "missing_fields": card.get("missing_fields") or [],
         })
+    listed_refs = []
+    if refs_listed_only and not cited_keys:
+        for i, key in enumerate(refs_listed_only):
+            card = idx["refs"][key]
+            number = (i + 1) if cite_style == "numeric" else None
+            listed_refs.append({
+                "number": number, "key": key,
+                "label": author_label(card.get("fields") or {}),
+                "text": format_reference(card, number),
+                "fields": card.get("fields") or {},
+                "missing_fields": card.get("missing_fields") or [],
+                "listed_only": True,
+            })
+    result_references = refs_cited + listed_refs
     citations_map = [{"key": k, "number": cit_state["numbers"].get(k) if cite_style == "numeric" else None,
                       "label": author_label(idx["refs"][k].get("fields") or {})} for k in cited_keys]
+
+    def _evidence_detail(eid):
+        card = idx["by_id"].get(eid)
+        if not card:
+            return {"id": eid, "missing": True}
+        detail = {"id": card.get("id"), "kind": card.get("kind"),
+                  "source": card.get("source"), "locator": card.get("locator"),
+                  "quote": pd_io.norm_space(card.get("context") or card.get("raw") or "")[:200]}
+        if card.get("value") is not None:
+            detail["value"] = card["value"]
+            if card.get("unit"):
+                detail["unit"] = card["unit"]
+        return detail
+
+    def _citation_detail(key):
+        card = idx["refs"].get(key)
+        if not card:
+            return {"key": key, "unresolved": True}
+        fields = card.get("fields") or {}
+        detail = {"key": key, "label": author_label(fields), "source": card.get("source")}
+        for fld in ("year", "title", "journal", "doi"):
+            if fields.get(fld):
+                detail[fld] = fields[fld]
+        if card.get("missing_fields"):
+            detail["missing_fields"] = card["missing_fields"]
+        return detail
+
     compact_map = []
     for cl in all_claims:
         if not (cl["evidence"] or cl["citations"]):
@@ -600,6 +694,10 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
             entry["numbers"] = nums
         if cl.get("gaps"):
             entry["gaps"] = cl["gaps"]
+        if cl["evidence"]:
+            entry["evidence_detail"] = [_evidence_detail(eid) for eid in cl["evidence"]]
+        if cl["citations"]:
+            entry["citation_detail"] = [_citation_detail(key) for key in cl["citations"]]
         compact_map.append(entry)
 
     by_sev = report["summary"]["counts_by_severity"]
@@ -657,6 +755,10 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
     if required_source == "none_detected":
         uncertainty.append("required sections were not detected from task wording; none enforced "
                            "(set sections_required in notes.json to enforce a template)")
+    for g in gaps:
+        gtext = str(g.get("text") or "").strip()
+        if gtext:
+            uncertainty.append("material gap: " + gtext)
     for item in notes.get("uncertainty") or []:
         uncertainty.append(str(item))
     needs_review = []
@@ -682,15 +784,36 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "warnings": (cards_obj.get("summary") or {}).get("warnings", []),
     }
     word_count = pd_io.count_words(manuscript_text)
+    boundaries = {
+        "status": status,
+        "changes": changes,
+        "gaps": gaps,
+        "uncertainty": uncertainty,
+        "needs_human_review": needs_review,
+        "material_conflicts": (cards_obj.get("summary") or {}).get("material_conflicts") or [],
+        "warnings": sources_obj["warnings"],
+        "check_summary": {
+            "severity": by_sev,
+            "findings_by_code": report["summary"].get("counts_by_code") or {},
+            "missing_sections": report["missing_sections"],
+            "traceability_ratio": (report["summary"].get("traceability") or {}).get("ratio"),
+        },
+    }
+    if status_note:
+        boundaries["status_note"] = status_note
+    if revision:
+        boundaries["revision"] = {"base_draft": revision.get("base_draft"),
+                                  "summary": revision.get("summary")}
     ctx = {
         "manuscript_text": manuscript_text, "abstract_text": abstract_text,
         "sections_list": [s["heading"] for s in sections_clean],
-        "references_cited": refs_cited, "citations_map": citations_map,
+        "references_cited": refs_cited, "references_list": result_references,
+        "citations_map": citations_map,
         "evidence_map": compact_map, "checks": checks_obj, "gaps": gaps,
         "gaps_text": [g["text"] for g in gaps],
         "status": status, "sources": sources_obj, "uncertainty": uncertainty,
-        "needs_human_review": needs_review,
-        "changes": changes,
+        "needs_human_review": needs_review, "changes": changes,
+        "boundaries": boundaries, "cite_style": cite_style,
         "title": title, "case_id": pd_io.find_case_id(case),
         "keywords": notes.get("keywords"),
         "translation": notes.get("translation"),
@@ -712,6 +835,8 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
                          "check_report": "check_report.json"},
         "sections": [{"heading": s["heading"], "canonical": s["canonical"],
                       "characters": len(s["text"])} for s in sections_clean],
+        "manuscript": manuscript_text,
+        "references": result_references,
         "evidence_map": compact_map,
         "sources": sources_obj,
         "checks": checks_obj,
@@ -719,6 +844,7 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "uncertainty": uncertainty,
         "needs_human_review": needs_review,
         "changes": changes,
+        "boundaries": boundaries,
         "constraints": constraints,
         "captions": captions,
         "contract_fill": {},
@@ -731,7 +857,7 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
             tokens["@section:" + sk] = sv
     aliases = {
         "@manuscript": "manuscript_text", "@abstract": "abstract_text",
-        "@sections": "sections_list", "@references": "references_cited",
+        "@sections": "sections_list", "@references": "references_list",
         "@cited_references": "references_cited", "@fact_source_map": "evidence_map",
         "@open_questions": "gaps", "@gaps_text": "gaps_text",
         "@human_review": "needs_human_review", "@all_references": "all_references",
@@ -742,6 +868,10 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
     for alias, key in aliases.items():
         if ctx.get(key) is not None:
             tokens[alias] = ctx[key]
+    if "@revision" not in tokens:
+        tokens["@revision"] = {"base_draft": None,
+                               "note": "no base draft was supplied; see changes for the compiled-draft log",
+                               "changes": changes}
     values = notes.get("contract_values") or {}
     fields, _contract_source = pd_io.resolve_contract(case, task_text)
     fields = list(fields)
@@ -1089,7 +1219,17 @@ _AUTO_METHOD_STRONG = (
     "each treatment", "per treatment", "per plot", "samples were", "sample was",
     "pots were", "plots were", "was performed", "were performed", "assays were",
     "assay was", "we surveyed", "we measured", "we collected", "we prepared",
+    "each plot", "each pot", "each replicate", "each sample", "each batch",
+    "received", "was applied", "were applied", "was added", "were added",
+    "amended with", "was conducted", "were conducted", "was carried out",
+    "were carried out", "was synthesized", "were synthesized", "was synthesised",
+    "were synthesised", "synthesized at", "synthesised at", "was grown", "were grown",
+    "was planted", "were planted", "was sampled", "were sampled", "collected from",
+    "sampled at", "sieved", "randomized block", "block design", "replicates were",
+    "were extracted", "was extracted", "measured using", "determined using",
+    "analyzed by", "analysed by", "cultured at", "fermented at",
     "采用", "培养", "测定", "制备", "设置", "每组", "样品", "实验方法",
+    "合成", "施加", "施用", "接种", "采样", "过筛", "提取", "每个小区", "每个样",
 )
 _AUTO_METHOD_WEAK = (
     "replicate", "replicates", "protocol", "procedure", "randomized", "重复", "方法", "步骤",
@@ -1104,7 +1244,9 @@ _AUTO_DISCUSS_CUES = (
     "might ", "likely", "mechanism", "attributable", "explain", "表明", "提示",
     "一致", "机制", "可能",
 )
-_AUTO_LABEL_ONLY_RE = re.compile(r"(?i)^\s*(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\s*$")
+_AUTO_LABEL_ONLY_RE = re.compile(
+    r"(?i)^\s*(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\s*[.。:：]?\s*$")
+_AUTO_HEADING_RE = re.compile(r"#{1,6}\s+[^\n]+")
 
 
 def _auto_terminal(text, zh):
@@ -1133,9 +1275,20 @@ def _auto_plain(text, zh):
     return body + tail
 
 
+def _auto_clean(text):
+    t = str(text or "").strip()
+    t = re.sub(r"^\s*(?:#{1,6}\s+|>\s+|[-*+•]\s+|\d+[.)]\s+)", "", t)
+    return t.strip()
+
+
 def _auto_clauses(text):
     parts = re.split(r";\s*|；\s*", str(text or ""))
-    return [p.strip(" ,，;；") for p in parts if p and p.strip(" ,，;；")]
+    out = []
+    for p in parts:
+        p = _auto_clean(p).strip(" ,，;；")
+        if p:
+            out.append(p)
+    return out
 
 
 def _auto_sentence_section(sentence):
@@ -1291,6 +1444,8 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
         raw = str(card.get("raw") or "").strip()
         if not raw or raw in seen or _AUTO_LABEL_ONLY_RE.match(raw):
             continue
+        if _AUTO_HEADING_RE.fullmatch(raw):
+            continue
         seen.add(raw)
         used_sources.add(card.get("source"))
         for a, b in pd_extract.split_sentences(raw):
@@ -1326,7 +1481,7 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
     for card, raw_in, label_in in caption_sources:
         used_sources.add(card.get("source"))
         raw = _auto_safe(raw_in)
-        if not raw:
+        if not raw or _AUTO_LABEL_ONLY_RE.match(raw):
             continue
         label = None
         if label_in and re.match(r"(?i)^(?:Figure|Fig\.?|Table|图|表)\s*S?\d+$", label_in):

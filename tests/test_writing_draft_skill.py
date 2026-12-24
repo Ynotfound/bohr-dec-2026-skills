@@ -1728,5 +1728,308 @@ class TestV5TokensAndTolerance(Base):
             self.assertTrue(res["text"].startswith("# T"))
 
 
+class TestV6ContractBoundariesAndResultBlocks(Base):
+    def test_contract_aliases_for_boundaries_target_artifact_and_cite_style(self):
+        for name, tok in {"目标产物": "@manuscript", "主结果": "@manuscript",
+                          "版本与边界": "@boundaries", "异常说明": "@boundaries",
+                          "来源定位": "@evidence_map", "引用格式": "@cite_style",
+                          "target_artifact": "@manuscript", "target_output": "@manuscript",
+                          "version_and_boundaries": "@boundaries",
+                          "anomalies": "@boundaries", "citation_style": "@cite_style",
+                          "input_id": "@case_id"}.items():
+            self.assertEqual(pd_build.token_for_field(name), tok, name)
+        self.assertEqual(pd_build.token_for_field("paper_type"), "")
+        self.assertEqual(pd_build.token_for_field("methodology"), "")
+        case = {"case_id": "alias-1", "task": "Write a short paper with Abstract and Results.",
+                "output_contract": {"properties": {
+                    "input_id": {"type": "string"},
+                    "target_artifact": {"type": "string"},
+                    "version_and_boundaries": {"type": "object"},
+                    "source_locators": {"type": "array"},
+                    "citation_style": {"type": "string"},
+                    "paper_type": {"type": "string"},
+                    "目标产物": {"type": "string"},
+                    "版本与边界": {"type": "object"},
+                    "来源定位": {"type": "array"},
+                    "引用格式": {"type": "string"}},
+                    "required": ["target_artifact", "version_and_boundaries",
+                                 "目标产物", "版本与边界"]},
+                "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        draft = ("# T\n\n## Abstract\nYield was 71.5% after 48 h [E001].\n\n"
+                 "## Results\nYield was 71.5% after 48 h [E001].\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, inp, cards_path, _ = self.build(tmp, draft, None, case=case)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["input_id"], "alias-1")
+            self.assertEqual(res["contract_fill"]["target_artifact"]["source"], "auto:manuscript")
+            self.assertEqual(res["contract_fill"]["目标产物"]["source"], "auto:manuscript")
+            self.assertEqual(res["target_artifact"], res["manuscript"])
+            self.assertEqual(res["目标产物"], res["manuscript"])
+            for name in ("version_and_boundaries", "版本与边界"):
+                self.assertEqual(res["contract_fill"][name]["source"], "auto:boundaries")
+                self.assertEqual(res[name], res["boundaries"])
+                self.assertEqual(res[name]["status"], res["status"])
+                self.assertTrue(res[name]["changes"])
+                self.assertIn("check_summary", res[name])
+            self.assertEqual(res["citation_style"], "numeric")
+            self.assertEqual(res["引用格式"], "numeric")
+            self.assertEqual(len(res["source_locators"]), len(res["evidence_map"]))
+            self.assertEqual(res["来源定位"], res["source_locators"])
+            self.assertEqual(res["contract_fill"]["paper_type"]["source"], "missing")
+            self.assertIsNone(res["paper_type"])
+            cp2 = run_cli("check", "--case", inp / "case.json", "--cards", cards_path,
+                          "--result", Path(tmp) / "out" / "result.json")
+            self.assertEqual(cp2.returncode, 0, cp2.stdout[-1200:])
+            data = json.loads(cp2.stdout)
+            self.assertEqual(data["severity"].get("high", 0), 0)
+
+    def test_result_json_self_contained_and_listed_reference_fallback(self):
+        case = {"case_id": "self-1",
+                "task": "Write a short paper with Abstract, Results and References. "
+                        "Use numeric citations.",
+                "output_contract": {"properties": {
+                    "manuscript": {"type": "string"}, "references": {"type": "array"},
+                    "fact_source_map": {"type": "array"}, "boundaries": {"type": "object"}},
+                    "required": ["manuscript", "references", "fact_source_map", "boundaries"]},
+                "materials": {
+                    "notes": ["Retention was 41.8% under 2% biochar."],
+                    "references": [
+                        {"key": "R1", "authors": "Garcia, P.", "year": "2023",
+                         "title": "Biochar retention study", "journal": "Fictional Journal",
+                         "doi": "10.0000/fj.2023.1"},
+                        {"key": "R2", "authors": "Ito, R.", "year": "2021",
+                         "title": "Nitrate sorption notes", "journal": "Fictional Letters"}]}}
+        cards = pd_extract.build_cards(case, None)
+        nid = next(c["id"] for c in cards["cards"]
+                   if c["kind"] == "note" and "41.8" in (c.get("raw") or ""))
+        draft = ("# T\n\n## Abstract\nRetention was 41.8% under 2% biochar [{}] [@R1].\n\n"
+                 "## Results\nRetention was 41.8% under 2% biochar [{}] [@R1].\n\n"
+                 "## References\n").format(nid, nid)
+        notes = {"cite_style": "numeric",
+                 "sections_required": ["abstract", "results", "references"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, inp, cards_path, _ = self.build(tmp, draft, notes, case=case,
+                                                     cards_obj=cards)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            ms = (Path(tmp) / "out" / "manuscript.md").read_text("utf8")
+            self.assertEqual(res["manuscript"], ms)
+            self.assertEqual(len(res["references"]), 1)
+            ref = res["references"][0]
+            self.assertEqual(ref["key"], "R1")
+            self.assertIn("Garcia", ref["label"])
+            self.assertEqual(ref["fields"].get("doi"), "10.0000/fj.2023.1")
+            mapped = next(e for e in res["evidence_map"] if "41.8" in e["claim"])
+            self.assertTrue(mapped["evidence_detail"])
+            self.assertEqual(mapped["evidence_detail"][0]["source"], "$.materials.notes[0]")
+            self.assertIn("41.8", mapped["evidence_detail"][0]["quote"])
+            self.assertEqual(mapped["citation_detail"][0]["key"], "R1")
+            self.assertEqual(mapped["citation_detail"][0]["doi"], "10.0000/fj.2023.1")
+            b = res["boundaries"]
+            for key in ("status", "changes", "gaps", "uncertainty", "needs_human_review",
+                        "material_conflicts", "warnings", "check_summary"):
+                self.assertIn(key, b)
+            self.assertEqual(b["status"], res["status"])
+            self.assertEqual(res["contract_fill"]["manuscript"]["source"], "auto:manuscript")
+            self.assertEqual(res["contract_fill"]["references"]["source"], "auto:references")
+            self.assertEqual(res["contract_fill"]["fact_source_map"]["source"], "auto:evidence_map")
+            self.assertEqual(res["contract_fill"]["boundaries"]["source"], "auto:boundaries")
+            cp2 = run_cli("check", "--case", inp / "case.json", "--cards", cards_path,
+                          "--result", Path(tmp) / "out" / "result.json")
+            self.assertEqual(cp2.returncode, 0, cp2.stdout[-1200:])
+            draft_b = ("# T\n\n## Results\nRetention was 41.8% under 2% biochar [{}].\n\n"
+                       "## References\n").format(nid)
+            notes_b = {"cite_style": "numeric", "sections_required": ["results", "references"]}
+            tmp_b = Path(tmp) / "b"
+            cp3, tmp_b, _, cards_b, _ = self.build(tmp_b, draft_b, notes_b, case=case,
+                                                   cards_obj=cards)
+            self.assertEqual(cp3.returncode, 0, cp3.stderr)
+            res_b = self.read_result(tmp_b)
+            self.assertEqual(len(res_b["references"]), 2)
+            self.assertTrue(all(r.get("listed_only") for r in res_b["references"]))
+            self.assertEqual([r["number"] for r in res_b["references"]], [1, 2])
+            self.assertEqual(res_b["contract_fill"]["references"]["source"], "auto:references")
+            cp4 = run_cli("check", "--case", tmp_b / "input" / "case.json", "--cards", cards_b,
+                          "--result", tmp_b / "out" / "result.json")
+            self.assertEqual(cp4.returncode, 0, cp4.stdout[-1200:])
+
+    def test_revision_token_and_diff_fallback_without_base_draft(self):
+        case = {"case_id": "rev-1", "task": "Write Results.",
+                "output_contract": {"properties": {
+                    "revision_diff": {"type": "object"},
+                    "revision_log": {"type": "array"}}},
+                "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        draft = "# T\n\n## Results\nYield was 71.5% after 48 h [E001].\n"
+        self.assertEqual(pd_build.token_for_field("revision_diff"), "@revision")
+        self.assertEqual(pd_build.token_for_field("revision_log"), "@changes")
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, _, _, _ = self.build(tmp, draft, None, case=case)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["contract_fill"]["revision_diff"]["source"], "auto:revision")
+            self.assertIsNone(res["revision_diff"]["base_draft"])
+            self.assertTrue(res["revision_diff"]["changes"])
+            self.assertEqual(res["contract_fill"]["revision_log"]["source"], "auto:changes")
+        notes = {"contract_values": {"revision_diff": "@revision"},
+                 "sections_required": ["results"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, _, _, _ = self.build(tmp, draft, notes, case=case)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertIsNotNone(res["revision_diff"])
+            self.assertEqual(res["contract_fill"]["revision_diff"]["source"], "notes")
+
+class TestV6MaterialsScaffoldAndRecovery(Base):
+    def test_bibtex_markdown_materials_and_boundaries_end_to_end(self):
+        bib = ("@article{wang22,\n  author = {Wang, Ming and Li, Hua},\n"
+               "  title = {Porous microspheres for adsorption},\n"
+               "  journal = {Journal of Synthetic Materials},\n"
+               "  year = {2022}, volume = {12}, number = {3}, pages = {101-110},\n"
+               "  doi = {10.0000/jsm.2022.101}\n}\n"
+               "@article{chen20,\n  author = \"Chen, Q.\",\n"
+               "  title = \"Microsphere synthesis routes\",\n"
+               "  journal = {Materials Today Synthetic},\n"
+               "  year = {2020}, pages = {1-9}, doi = {10.0000/mts.2020.4}\n}\n")
+        notes_md = ("# Experiment notes\n\n"
+                    "- Microspheres were synthesized at 60 °C for 6 h.\n"
+                    "- Yield reached 82.5% under the optimized protocol (n = 3 batches).\n"
+                    "- Surface area was 145.2 m2/g.\n\n"
+                    "Figure 2. Cumulative rainfall during the trial.\n")
+        task_md = ("Write a short English research article with sections Abstract, Methods, "
+                   "Results, Discussion and References. Use author-year citations. Abstract "
+                   "must be 100 words or fewer.\n\nOutput fields:\n\n| Field | Description |\n"
+                   "| --- | --- |\n| target_artifact | full Markdown draft |\n"
+                   "| fact_source_map | claim to source mapping |\n"
+                   "| version_and_boundaries | changes, human review items, material gaps "
+                   "and anomalies |\n| status | run status |\n| uncertainty | uncertainties |\n")
+        case = {"case_id": "bib-01", "output_contract": {
+            "properties": {"target_artifact": {"type": "string"},
+                           "fact_source_map": {"type": "array"},
+                           "version_and_boundaries": {"type": "object"},
+                           "status": {"type": "string"}, "uncertainty": {"type": "array"}},
+            "required": ["target_artifact", "fact_source_map", "version_and_boundaries",
+                         "status", "uncertainty"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = tmp / "input"
+            (inp / "materials").mkdir(parents=True)
+            (inp / "case.json").write_text(json.dumps(case), encoding="utf8")
+            (inp / "task.md").write_text(task_md, encoding="utf8")
+            (inp / "materials" / "notes.md").write_text(notes_md, encoding="utf8")
+            (inp / "materials" / "refs.bib").write_text(bib, encoding="utf8")
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                         "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["severity"].get("high", 0), 0)
+            self.assertEqual(info["traceability"]["ratio"], 1.0)
+            cards = json.loads((tmp / "work" / "cards.json").read_text("utf8"))
+            self.assertEqual(cards["summary"]["references"], 2)
+            self.assertEqual(cards["summary"]["warnings"], [])
+            notes = json.loads((tmp / "work" / "notes.json").read_text("utf8"))
+            self.assertEqual(notes["contract_values"]["target_artifact"], "@manuscript")
+            self.assertEqual(notes["contract_values"]["version_and_boundaries"], "@boundaries")
+            self.assertEqual(notes["contract_values"]["fact_source_map"], "@evidence_map")
+            ms = (tmp / "out" / "manuscript.md").read_text("utf8")
+            self.assertNotIn("# Experiment notes", ms)
+            self.assertNotIn("- Microspheres", ms)
+            abstract = ms.split("## Abstract", 1)[1].split("## ", 1)[0]
+            self.assertIn("82.5%", abstract)
+            self.assertNotIn("synthesized", abstract)
+            methods = ms.split("## Materials and Methods", 1)[1].split("## ", 1)[0]
+            self.assertIn("synthesized at 60 °C for 6 h", methods)
+            self.assertIn("(Wang & Li, 2022)", ms)
+            self.assertIn("(Chen, 2020)", ms)
+            res = json.loads((tmp / "out" / "result.json").read_text("utf8"))
+            self.assertEqual(res["target_artifact"], ms)
+            self.assertEqual(len(res["references"]), 2)
+            self.assertEqual([r["key"] for r in res["references"]], ["wang22", "chen20"])
+            vb = res["version_and_boundaries"]
+            self.assertEqual(vb, res["boundaries"])
+            self.assertEqual(vb["status"], res["status"])
+            self.assertTrue(vb["gaps"])
+            self.assertTrue(vb["uncertainty"])
+            cp2 = run_cli("check", "--case", inp / "case.json",
+                          "--cards", tmp / "work" / "cards.json",
+                          "--result", tmp / "out" / "result.json")
+            self.assertEqual(cp2.returncode, 0, cp2.stdout[-1500:])
+            data = json.loads(cp2.stdout)
+            self.assertEqual(data["contract_fields"]["non_empty"], 5)
+            self.assertEqual(data["severity"].get("high", 0), 0)
+
+    def test_markdown_extraction_headings_captions_and_file_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "notes.md").write_text(
+                "# Field notes\n\n"
+                "- Soil pH was 6.4 before treatment.\n"
+                "- Yield reached 72.5% at 10 t/ha.\n\n"
+                "Figure 2. Cumulative rainfall during the trial.\n\n"
+                "Table 1. Plot-level yields.\n", encoding="utf8")
+            cards = pd_extract.build_cards({"case_id": "md-1"}, input_dir=tmp)
+            raws = [c.get("raw") or "" for c in cards["cards"]]
+            self.assertFalse(any("# Field notes" in r for r in raws))
+            self.assertTrue(any("Soil pH was 6.4" in r for r in raws))
+            caps = [c for c in cards["cards"] if c["kind"] == "caption"]
+            self.assertEqual(sorted(c["raw"].split(".")[0] for c in caps),
+                             ["Figure 2", "Table 1"])
+            vals = {c["value"] for c in cards["cards"] if c.get("value")}
+            for want in ("6.4", "72.5"):
+                self.assertIn(want, vals)
+            self.assertTrue(any("10 t/ha" in r for r in raws))
+            self.assertFalse(any("unsupported" in w for w in cards["summary"]["warnings"]))
+            orig = pd_extract._add_text_file
+
+            def boom(*args, **kwargs):
+                raise OSError("simulated read failure")
+
+            try:
+                pd_extract._add_text_file = boom
+                units, refs, warnings = pd_extract.collect_materials(
+                    {"case_id": "md-1"}, input_dir=tmp)
+            finally:
+                pd_extract._add_text_file = orig
+            self.assertEqual(units, [])
+            self.assertTrue(any("could not be read" in w for w in warnings))
+
+    def test_run_recovers_from_broken_case_json_when_materials_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = tmp / "input"
+            (inp / "materials").mkdir(parents=True)
+            (inp / "case.json").write_text(
+                '{"case_id": "recover-88", "output_contract": {"properties": {',
+                encoding="utf8")
+            (inp / "task.md").write_text(
+                "Write a short English research note with sections Abstract and Results. "
+                "Use numeric citations.\n\nOutput fields:\n\n| Field | Description |\n"
+                "| --- | --- |\n| manuscript | full draft |\n"
+                "| fact_source_map | claim to source mapping |\n"
+                "| version_and_boundaries | changes and boundaries |\n"
+                "| status | run status |\n| uncertainty | uncertainties |\n",
+                encoding="utf8")
+            (inp / "materials" / "notes.md").write_text(
+                "The reactor yield reached 71.5% after 48 h at 60 °C.\n", encoding="utf8")
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work",
+                         "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            self.assertEqual(cp.stderr.strip(), "")
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["case_id"], "recover-88")
+            self.assertIn(info["status"], ("partial", "complete"))
+            res = self.read_result(tmp)
+            self.assertEqual(res["case_id"], "recover-88")
+            self.assertEqual(res["status"], info["status"])
+            self.assertNotEqual(res["status"], "failed")
+            self.assertIn("71.5%", res["manuscript"])
+            self.assertTrue(any("could not be parsed" in w
+                                for w in res["boundaries"]["warnings"]))
+            self.assertTrue(any("could not be parsed" in u for u in res["uncertainty"]))
+            self.assertTrue(res["version_and_boundaries"])
+            self.assertTrue(res["fact_source_map"])
+            self.assertEqual(res["contract_fill"]["manuscript"]["source"], "notes")
+            self.assertEqual(res["contract_fill"]["version_and_boundaries"]["source"], "notes")
+
 if __name__ == "__main__":
     unittest.main()

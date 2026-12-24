@@ -18,11 +18,12 @@
   - `min_words` / `max_words`：如 `2500 words or fewer`、`10-20 words` 区间（非摘要子句）、`至少 1500 词`、`no longer than 4000 words`；摘要子句的数值不会错记为正文上限；
   - `cite_style`：`author-year`（`author-year`/`Harvard`/`APA`/`作者-年份`）或 `numeric`（`numeric`/`Vancouver`/`numbered citations`/`顺序编码`/`数字引用`）；
   - `language`：`zh`（`用中文撰写`/`Chinese manuscript`）或 `en`（`write ... English`/`English paper`）。`notes.constraints` 中显式值优先，`cite_style="auto"` 时从约束解析。
-- 同目录材料自动扫描：顶层文件优先，再递归子目录（最多 3 层，跳过隐藏目录与 `common`/`environment`）；排除 `case.json`、`task.md`/`task.txt`/`instructions.md`/`output-requirements.md`、`result.json`、`resources.yaml`、隐藏文件；嵌套文件以相对路径（如 `supplement/table.csv`）作来源标签，`locator` 的 `file:` 名称同步使用该标签。`resources.yaml`（顶层或 `environment/` 下）是资源索引，不作证据并记 warning；文本文件依次按 UTF-8（含 BOM）、GB18030、Latin-1 解码，坏文件不中断抽卡。
-  - 文本：`.md/.markdown/.txt/.log/.rst/.csv/.tsv/.json`；
+- 同目录材料自动扫描：顶层文件优先，再递归子目录（最多 3 层，跳过隐藏目录与 `common`/`environment`）；排除 `case.json`、`task.md`/`task.txt`/`instructions.md`/`output-requirements.md`、`result.json`、`resources.yaml`、隐藏文件；嵌套文件以相对路径（如 `supplement/table.csv`）作来源标签，`locator` 的 `file:` 名称同步使用该标签。`resources.yaml`（顶层或 `environment/` 下）是资源索引，不作证据并记 warning；文本文件依次按 UTF-8（含 BOM）、GB18030、Latin-1 解码，坏文件不中断抽卡（单个文件读取失败记为 warning `... could not be read (...)` 并继续其余材料）。
+  - 文本：`.md/.markdown/.txt/.log/.rst/.csv/.tsv/.json`；Markdown/TXT 段落抽取跳过标题行（`#`）、代码围栏与分隔线（`---`/`***`/`___`），保留列表项文本，行首 `Figure/Fig./Table/图/表 + 编号 + 分隔符` 的段落归为 `caption` 卡；
+  - 文献：`.bib/.bibtex` 按 BibTeX 条目（`@type{key, field = value}`，支持花括号/引号/裸值与嵌套花括号，作者 `and` 分隔）解析为文献卡，字段映射 author/authors/editor→authors、year/date→year、journal/booktitle/journaltitle→journal、title、doi、volume、number/issue→issue、pages、url/howpublished/link→url；不处理 LaTeX 宏与字符串拼接；
   - 文档（标准库解析）：`.pdf`（Flate/ASCIIHex/ASCII85 流、ObjStm、字面量/十六进制字符串、ToUnicode CMap 与 Identity-H、TJ 数组）、`.docx`（段落 + 表格行，表格文字不重复计入段落）、`.xlsx`（共享字符串、工作表名、表头映射）、`.pptx`（幻灯片段落）、`.html/.htm/.xhtml`（去 script/style）；
   - 其他类型（图片、旧版 `.doc/.xls/.ppt`、压缩包、损坏文件）不解析，但列入 `summary.warnings`（嵌套文件用相对路径标签），提示转换后用 `--extra FILE` 纳入。
-- 证据卡 ID `E001` 起按遍历顺序分配；数值按出现位置排序。`locator` 记录 JSON 路径与字符区间，或文件内定位：`file:名称:para[i]`、`file:名称:page[i]:para[j]`（PDF）、`file:名称:row[i]`（CSV/DOCX）、`file:名称:sheet[表名]:row[i]`（XLSX，行卡含 `col=value` 文本）、`file:名称:slide[i]:para[j]`（PPTX）、`file:名称:para[i]`（HTML）；路径可含空格。
+- 证据卡 ID `E001` 起按遍历顺序分配；数值按出现位置排序。`locator` 记录 JSON 路径与字符区间，或文件内定位：`file:名称:para[i]`、`file:名称:page[i]:para[j]`（PDF）、`file:名称:row[i]`（CSV/DOCX）、`file:名称:sheet[表名]:row[i]`（XLSX，行卡含 `col=value` 文本）、`file:名称:slide[i]:para[j]`（PPTX）、`file:名称:para[i]`（HTML）；路径可含空格；`.bib` 条目定位为 `file:名称:entry[i]`。
 
 ## 2. notes.json 字段
 
@@ -41,14 +42,14 @@
 | `translation` / `review_notes` | 译文或审稿意见，经 `@translation`/`@review_notes` 或同名字段写出 |
 | `status` | 覆盖自动状态；`complete` 在仍有 gaps、`needs_human_review` 或 medium/high 问题时降级为 `partial`，有稿件时 `failed` 校正为 `partial`，均写入 `changes` |
 
-令牌：`@manuscript`（完整 Markdown 稿）、`@abstract`、`@sections`（章节标题列表）、`@references` 与 `@cited_references`（被引条目：number/key/label/text/fields/missing_fields）、`@all_references`、`@evidence_map` 与 `@fact_source_map`（逐句主张-证据映射）、`@checks`、`@gaps`/`@open_questions`、`@gaps_text`、`@sources`、`@uncertainty`、`@needs_human_review`、`@changes`、`@title`、`@case_id`、`@keywords`、`@translation`、`@review_notes`、`@word_count`、`@citations`、`@captions`（定义的图表标签）、`@constraints`、`@revision`（有基线时的 diff 报告）、`@section:<canonical>`（章节编译后正文，如 `@section:results`、`@section:data_availability`）。`notes-init` 只为能映射到已知令牌的契约字段生成 `contract_values` 条目，映射不了的字段列在 `notes-init` 输出的 `unmapped_fields` 里（需手工补值），不再写入 `"@字段名"` 占位；未知 `@令牌` 的处理见上表。
+令牌：`@manuscript`（完整 Markdown 稿）、`@abstract`、`@sections`（章节标题列表）、`@references`（被引条目；全稿无引用而题面要求文献时包含 `listed_only: true` 的列出条目）与 `@cited_references`（仅被引条目；条目字段 number/key/label/text/fields/missing_fields）、`@all_references`、`@evidence_map` 与 `@fact_source_map`（逐句主张-证据映射）、`@boundaries`（版本与边界对象：status/changes/gaps/uncertainty/needs_human_review/material_conflicts/warnings/check_summary 及可选 status_note/revision）、`@cite_style`、`@checks`、`@gaps`/`@open_questions`、`@gaps_text`、`@sources`、`@uncertainty`、`@needs_human_review`、`@changes`、`@title`、`@case_id`、`@keywords`、`@translation`、`@review_notes`、`@word_count`、`@citations`、`@captions`（定义的图表标签）、`@constraints`、`@revision`（有基线时的 diff 报告；无基线时自动映射返回 `{base_draft: null, note, changes}` 兜底而非空值）、`@section:<canonical>`（章节编译后正文，如 `@section:results`、`@section:data_availability`）。`notes-init` 只为能映射到已知令牌的契约字段生成 `contract_values` 条目，映射不了的字段列在 `notes-init` 输出的 `unmapped_fields` 里（需手工补值），不再写入 `"@字段名"` 占位；未知 `@令牌` 的处理见上表。
 
 ## 3. 草稿标记与编译规则
 
 - `[E###]` 或 `[E###,E###]`（3–4 位，简写 `[E9]`→`E009`）：本句证据卡。**必须位于句末标点之前**；句内数字都必须被所标卡之一覆盖。
 - `[@key]` 或 `[@key1; @key2]`：文献卡键。数字制按首次出现编号 `[n]`；作者-年份制渲染 `(Zhang & Patel, 2021)`（`;`/`and`/`&` 分隔作者；>2 位 `et al.`；缺年份 `n.d.`；中文作者同样支持）。未知键渲染 `[?key]` 并报 high 级 `CITATION_UNRESOLVED`。
 - `[[GAP: 文本]]`、`[[GAP 文本]]`、`[[GAP]]`：编译为可见 `[GAP: 文本]`（空为 `[GAP: to be confirmed]`），写入 `gaps`（origin=draft）与 `needs_human_review`。
-- 标记按位置附着到所在句子，形成 `evidence_map.json` 的 `claims`；`result.json.evidence_map` 只保留带 evidence 或 citations 的句子，每条附 `locators`（`来源#卡号=数值`）与 `numbers`（句中数字→匹配卡 ID）。
+- 标记按位置附着到所在句子，形成 `evidence_map.json` 的 `claims`；`result.json.evidence_map` 只保留带 evidence 或 citations 的句子，每条附 `locators`（`来源#卡号=数值`）与 `numbers`（句中数字→匹配卡 ID）；另附 `evidence_detail`（`id/kind/source/locator/quote`，有值时含 `value/unit`，缺卡为 `missing: true`）与 `citation_detail`（`key/label/source/year/title/journal/doi`，缺字段时含 `missing_fields`，未解析为 `unresolved: true`），让 `result.json` 自身可离线核查。
 - 参考文献：草稿无 References/参考文献章节且存在被引键时，按引用顺序自动生成章节；已有**空** References 章节时按被引键回填（记入 `changes` 与 `refs_filled_count`）；若全稿无任何 `[@key]` 引用但题面要求 references 且提供了文献卡，则列出全部提供文献（`changes` 记录 `listed_references`），`uncertainty` 说明「no citations were placed ...」，每个未引条目报 `REFERENCE_UNCITED`；草稿已有非空 References 章节则保持原样（可被 `REFERENCE_FIELD_MISSING`/`REFERENCE_UNCITED`/`DUPLICATE_REFERENCE`/`CITATION_TEXT_UNMATCHED` 检查）。缺失字段不补造：缺年份 `(n.d.)`，缺 DOI 不写，不出现双句点。
 - 重建时自动合并 `summary.material_conflicts` 为 `gaps`（origin=material_conflict，含卡片编号）；`status` 与证据状态矛盾时自动降级并在 `changes` 留痕。
 - 修订留痕（`compile_draft(base_text=..., base_name=...)`）：先把基线草稿同样编译成干净稿，再与当前编译稿按块/句子做 `SequenceMatcher` diff，`result.json.revision` 含 `base_draft`、`summary`（added/removed/changed/unchanged 句数与相似度）、`edits_total`、`edits`（最多 400 条，含操作/基线段/当前段），同时向 `changes` 追加一条摘要。单机 `diff` 子命令对任意两文本使用同一算法。
@@ -58,23 +59,25 @@
 
 字段名规范化（小写下划线；中文按 `CJK_RULES` 关键词表映射到同一 canonical 关键词）后按序匹配：
 
-1. 含 `case`+`id` → `case_id`
+1. 含 `case`+`id`，或字段名整体为 `input_id/sample_id/instance_id/example_id/record_id` → `case_id`
 2. `title`/`*_title` → 标题
 3. 含 `abstract`（不含 graphical）→ 摘要正文（中文 `摘要` 同）；字段名整体为 `summary/synopsis/executive_summary/overview/short_summary` → 摘要正文
 4. 含 `keyword` → `notes.keywords`（无则 missing）
 5. 含 `translat`/`bilingual` → `notes.translation`
 6. `word_count`/含 `word`+`count`/`字数`/`词数` → 稿件词数（整数）
 7. 含 `review_comment/review_note/critique/reviewer` → `notes.review_notes`
-8. 含 `manuscript/draft/paper/article/document/revised/final_text`（不含 status/state/count/check/review/issue/gap）或 `稿件全文/全文/正文/初稿`，或字段名整体为 `text/content/output_text/result_text/deliverable/deliverable_md/result_md/output_md/final_manuscript/manuscript_text/full_text`: 含 `path/file` → `"manuscript.md"`；含 `section` → 章节列表；否则 → 完整稿件文本
+7a. 字段名为 `cite_style/citation_style/reference_style/referencing_style/*_cite_style` 或中文 `引用格式/引用体例/引用风格` → 引用风格（先于 manuscript 规则）
+7b. 含 `boundar/anomal/exception/warning`，或字段名为 `version_and_boundaries/versions_and_boundaries/version_boundaries/versions_boundaries/version_info/version_note/version_notes`，或中文 `版本与边界/版本说明/版本信息/边界/异常/警告` → 版本与边界对象 `boundaries`（先于 manuscript 规则）
+8. 含 `manuscript/draft/paper/article/document/revised/final_text`（不含 status/state/count/check/review/issue/gap 及 type/genre/style/format/language/audience/venue/journal/template/rubric/guideline/requirement/length 等体裁/格式词）或 `稿件全文/全文/正文/初稿/目标产物/主结果/主要结果/交付物/交付文本/输出文本/产物/稿件/成稿/文稿/论文全文/论文`，或字段名整体为 `text/content/output_text/result_text/deliverable/deliverable_md/result_md/output_md/final_manuscript/manuscript_text/full_text/target_artifact/target_output/target_deliverable/target_manuscript/main_result/primary_result/primary_output/main_output/main_deliverable/final_output/final_deliverable/final_draft/final_paper/final_article/manuscript_final/manuscript_md/draft_md/paper_md/paper_text/article_text/draft_text/revised_manuscript/revised_draft/deliverable_text/deliverable_markdown/output_manuscript/output_artifact/main_manuscript/full_manuscript/artifact_text/primary_artifact`: 含 `path/file` → `"manuscript.md"`；含 `section` → 章节列表；否则 → 完整稿件文本
 9. 含 `section/coverage/outline`（`覆盖章节/章节列表/章节`）→ 章节标题列表（若同时存在内部章节对象，内部明细存入 `checks.sections_detail`，契约字段写入标题列表）
-10. 含 `reference/bibliograph`（`引用文献/参考文献/文献列表`，不含 check/status/audit/missing）→ 被引文献条目列表；含检查类词 → checks
+10. 含 `reference/bibliograph`（`引用文献/参考文献/文献列表`，不含 check/status/audit/missing）→ `references` 条目列表（有被引条目时等于被引条目；全稿无引用但提供了文献时含 `listed_only: true` 条目）；含检查类词 → checks
 11. 含 `citation` → 引用对照（key/number/label）
-12. 含 `evidence/provenance/source_map/fact/claim/trace/mapping`（`证据映射/数据来源映射/证据对应`）→ 证据映射
+12. 含 `evidence/provenance/source_map/fact/claim/trace/mapping/locator`（`证据映射/数据来源映射/证据对应/来源定位/溯源/出处/定位`）→ 证据映射
 13. 含 `gap/open_question/not_supported/caveat/unsupported/missing`（`缺口/待确认`）→ gaps
 14. 含 `limitation`（`局限`）→ limitations 章节正文（无则 gaps）
 15. 含 `human/review/todo/pending/confirm/question`（`待人工确认`）→ needs_human_review
 16. 含 `uncertain/confidence`（`不确定`）→ uncertainty
-17. 含 `change/revision/diff/log/edit`（`修改记录/修订记录`）→ changes
+17. 含 `changelog/change_log/edit_log/editlog/change/revis/diff/history` 或词元 `log/logs/edit/edits/changed`（`修改记录/修订记录`）→ changes（methodology 等含 log 子串的字段名不再误判）
 18. 含 `check/valid/audit/qc/consisten/verification/report`（`检查/校验/自检`）→ checks（结构含 findings 计数、章节覆盖、约束、词数、追溯率）
 19. 词元含 `status/state`（`完成状态/状态`）→ status；含 `source`（`来源`）→ sources
 20. 字段名整体对应章节（下划线视作空格）且该章节存在正文：`data_availability/funding/author_contributions/conflict_of_interest/ethics/acknowledgements/limitations/keywords/supplementary/abstract/introduction/methods/results/discussion/conclusion/references` → 对应章节正文（`auto:section:<key>`）
@@ -83,13 +86,13 @@
 
 ## 5. 命令与产物
 
-- `run`：一键流水线（默认 `/input/case.json`、`/app/work`、`/app/output`）；任务说明取 case 指令 + 同目录 `task.md`/`task.txt`/`instructions.md`/`output-requirements.md` 与 `common/output-requirements.md`；已有 notes/draft 复用（畸形/非 dict notes 回退为空 notes），不存在 auto 生成；有 `autodraft.md` 且与 `draft.md` 不同则作为基线 diff；编译、写四个产物并打印 JSON 摘要，退出码 0。顶层捕获异常：输入损坏或脚本出错时不崩溃，`write_failure_output` 写诚实 `failed` 的 `result.json`（尽量从坏文件恢复 `case_id`；全部契约字段按字段名分类填占位——稿件为 `# Manuscript unavailable` + `[GAP]`、摘要类字段为 `[GAP]` 占位、其余 `null`；附 `error`/`error_type`/`uncertainty`/`needs_human_review`/`contract_fill`）并写占位 `manuscript.md`；若 `out/result.json` 已是含 `case_id` 的有效结果则原样保留，只返回 `error`/`error_type`/`preserved_existing_result`。其他子命令异常由 `main` 捕获为 JSON 错误并退出码 1。
+- `run`：一键流水线（默认 `/input/case.json`、`/app/work`、`/app/output`）；任务说明取 case 指令 + 同目录 `task.md`/`task.txt`/`instructions.md`/`output-requirements.md` 与 `common/output-requirements.md`；已有 notes/draft 复用（畸形/非 dict notes 回退为空 notes），不存在 auto 生成；有 `autodraft.md` 且与 `draft.md` 不同则作为基线 diff；编译、写四个产物并打印 JSON 摘要，退出码 0。`case.json` 解析失败但输入目录有可读材料时不立即失败：尽量从原文正则恢复 `case_id`，用材料与 `task.md` 契约继续生成 `partial`/`complete` 结果，并在 `warnings`/`uncertainty` 记录 `case.json could not be parsed (...)`；只有无材料可抽时才抛错进入下面的 `failed` 占位。顶层捕获异常：输入损坏或脚本出错时不崩溃，`write_failure_output` 写诚实 `failed` 的 `result.json`（尽量从坏文件恢复 `case_id`；全部契约字段按字段名分类填占位——稿件为 `# Manuscript unavailable` + `[GAP]`、摘要类字段为 `[GAP]` 占位、其余 `null`；附 `error`/`error_type`/`uncertainty`/`needs_human_review`/`contract_fill`）并写占位 `manuscript.md`；若 `out/result.json` 已是含 `case_id` 的有效结果则原样保留，只返回 `error`/`error_type`/`preserved_existing_result`。其他子命令异常由 `main` 捕获为 JSON 错误并退出码 1。
 - `inspect` / `cards` / `brief` / `notes-init` / `autodraft` / `build` / `check` / `verify` / `diff` / `demo`：分步命令，详见 `SKILL.md` 与 `python3 -B scripts/paperdraft.py --help`。`build`/`verify` 支持 `--task`（额外指令文本）与 `--base-draft`；`check` 支持 `--task` 与 `--manuscript`（缺省从 `result.json` 取稿件，兼容常见键名与契约中映射为 manuscript 的字段，如 `稿件全文`）。
 
 | 文件 | 内容 |
 | --- | --- |
 | `manuscript.md` | 干净可编辑稿：标题、章节、自动/回填参考文献、可见 `[GAP: ...]` |
-| `result.json` | `case_id`、`status`、`title`、`word_count`、`deliverables`、`sections`、`evidence_map`、`sources`、`checks`、`gaps`、`uncertainty`、`needs_human_review`、`changes`、`constraints`、`captions`、`contract_fill`、可选 `revision`、全部契约字段 |
+| `result.json` | `case_id`、`status`、`title`、`word_count`、`deliverables`、`sections`、`manuscript`（与 manuscript.md 同文，`check` 可直接读取）、`references`（被引条目 + 全稿无引用时的 `listed_only` 条目）、`evidence_map`（每条含 `evidence_detail`/`citation_detail`）、`sources`、`checks`、`gaps`、`uncertainty`（含材料 gaps 文本）、`needs_human_review`、`changes`、`boundaries`（与 `@boundaries` 对象一致）、`constraints`、`captions`、`contract_fill`、可选 `revision`、全部契约字段 |
 | `evidence_map.json` | 全量 claims（每句 evidence/citations/gaps）、用到的卡片原文与 locator、引用对照 |
 | `check_report.json` | 本次检查的 findings、章节覆盖、数值令牌匹配表、图表清单、约束、追溯率 |
 

@@ -82,7 +82,7 @@ REF_ALIASES = {
     "url": "url", "link": "url",
 }
 JSON_SUFFIXES = {".md", ".markdown", ".txt", ".log", ".rst", ".csv", ".tsv", ".json"}
-TEXT_SUFFIXES = JSON_SUFFIXES | {".pdf", ".docx", ".xlsx", ".pptx", ".html", ".htm", ".xhtml"}
+TEXT_SUFFIXES = JSON_SUFFIXES | {".pdf", ".docx", ".xlsx", ".pptx", ".html", ".htm", ".xhtml", ".bib", ".bibtex"}
 
 
 def canon_decimal(value):
@@ -551,6 +551,89 @@ def _walk_tree(node, units, refs, used_keys, prefix="$", hint="", root=False):
             units.append({"path": prefix, "hint": hint, "kind": _classify(hint), "text": text})
 
 
+def parse_bibtex(text):
+    """Parse BibTeX entries into reference field dicts (stdlib only, best effort)."""
+    entries = []
+    n = len(text)
+    for m in re.finditer(r"@(\w+)\s*\{", text):
+        open_idx = m.end() - 1
+        depth, j = 0, open_idx
+        while j < n:
+            ch = text[j]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if depth != 0:
+            continue
+        body = text[open_idx + 1:j]
+        if "," not in body:
+            continue
+        key, rest = body.split(",", 1)
+        key = key.strip()
+        if not key or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", key):
+            continue
+        fields = {}
+        rest_len = len(rest)
+        for fm in re.finditer(r"([A-Za-z][A-Za-z0-9_-]*)\s*=\s*", rest):
+            name = fm.group(1).lower()
+            vpos = fm.end()
+            if vpos >= rest_len:
+                continue
+            if rest[vpos] == "{":
+                d, k = 0, vpos
+                while k < rest_len:
+                    if rest[k] == "{":
+                        d += 1
+                    elif rest[k] == "}":
+                        d -= 1
+                        if d == 0:
+                            break
+                    k += 1
+                val = rest[vpos + 1:k]
+            elif rest[vpos] == '"':
+                k = rest.find('"', vpos + 1)
+                if k == -1:
+                    k = rest_len
+                val = rest[vpos + 1:k]
+            else:
+                am = re.match(r"[^,\n]+", rest[vpos:])
+                val = am.group(0) if am else ""
+            val = pd_io.norm_space(val.replace("{", "").replace("}", ""))
+            if val and name not in fields:
+                fields[name] = val
+        if not fields:
+            continue
+        out_fields = {"key": key}
+        for k, v in fields.items():
+            if k in ("author", "authors", "editor"):
+                v = re.sub(r"\s+and\s+", "; ", v)
+                out_fields["authors"] = out_fields.get("authors") or v
+            elif k in ("year", "date"):
+                ym = re.search(r"(?:19|20)\d{2}", v)
+                out_fields.setdefault("year", ym.group(0) if ym else v)
+            elif k in ("journal", "booktitle", "journaltitle"):
+                out_fields.setdefault("journal", v)
+            elif k == "title":
+                out_fields.setdefault("title", v)
+            elif k == "doi":
+                out_fields["doi"] = v
+            elif k == "volume":
+                out_fields["volume"] = v
+            elif k in ("number", "issue"):
+                out_fields.setdefault("issue", v)
+            elif k == "pages":
+                out_fields["pages"] = v
+            elif k in ("url", "howpublished", "link"):
+                out_fields.setdefault("url", v)
+        raw = pd_io.norm_space(text[m.start():j + 1])
+        entries.append({"fields": out_fields, "raw": raw[:400]})
+    return entries
+
+
 def _add_text_file(path, units, refs, used_keys, warnings, label=None):
     suffix = path.suffix.lower()
     name = label or path.name
@@ -592,14 +675,30 @@ def _add_text_file(path, units, refs, used_keys, warnings, label=None):
                 units.append({"path": "file:%s:row[%d]" % (name, i), "hint": "row",
                               "kind": "row", "text": row_text, "row": dict(p.split("=", 1) for p in pairs)})
         return
+    if suffix in (".bib", ".bibtex"):
+        for i, item in enumerate(parse_bibtex(text)):
+            refs.append(_ref_from_scalar_fields(item["fields"], item["raw"],
+                                                "file:%s:entry[%d]" % (name, i), used_keys))
+        return
     pidx = 0
     for m in re.finditer(r"[^\n]+(?:\n(?!\s*\n)[^\n]+)*", text):
         para = m.group(0).strip()
-        if len(para) >= 8:
-            units.append({"path": "file:%s:para[%d]" % (name, pidx), "hint": "note",
-                          "kind": _classify("note"), "text": para,
-                          "file_char": [m.start(), m.end()]})
-            pidx += 1
+        lines = para.split("\n")
+        kept = [ln for ln in lines
+                if not re.match(r"^\s*(?:#{1,6}\s+|```|[-*_]{3,}\s*$)", ln)]
+        if not kept:
+            continue
+        if len(kept) != len(lines):
+            para = "\n".join(kept).strip()
+        if len(para) < 8:
+            continue
+        kind = _classify("note")
+        if re.match(r"(?i)^\s*(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\s*[.:：]", para):
+            kind = "caption"
+        units.append({"path": "file:%s:para[%d]" % (name, pidx), "hint": "note",
+                      "kind": kind, "text": para,
+                      "file_char": [m.start(), m.end()]})
+        pidx += 1
 
 
 SKIP_INPUT_FILES = ("case.json", "task.md", "task.txt", "instructions.md", "result.json",
@@ -665,8 +764,11 @@ def collect_materials(case, input_dir=None, extras=()):
                 if key in seen:
                     continue
                 seen.add(key)
-                _add_text_file(path, units, refs, used_keys, warnings,
-                               label=None if label == path.name else label)
+                try:
+                    _add_text_file(path, units, refs, used_keys, warnings,
+                                   label=None if label == path.name else label)
+                except Exception as exc:
+                    warnings.append("%s: could not be read (%s)" % (label, type(exc).__name__))
         else:
             warnings.append("input directory not found: %s" % d.name)
     for extra in extras or []:
@@ -678,7 +780,10 @@ def collect_materials(case, input_dir=None, extras=()):
         if key in seen:
             continue
         seen.add(key)
-        _add_text_file(path, units, refs, used_keys, warnings)
+        try:
+            _add_text_file(path, units, refs, used_keys, warnings)
+        except Exception as exc:
+            warnings.append("extra %s: could not be read (%s)" % (path.name, type(exc).__name__))
     return units, refs, warnings
 
 

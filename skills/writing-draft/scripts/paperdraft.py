@@ -394,10 +394,24 @@ def _run_pipeline(args):
     out_dir = Path(args.out)
     work_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-    case = pd_io.load_json(case_path)
+    case_error = None
+    try:
+        case = pd_io.load_json(case_path)
+        if not isinstance(case, dict):
+            raise ValueError("case.json does not contain a JSON object")
+    except Exception as exc:
+        case_error = exc
+        cid = _salvage_case_id(case_path)
+        case = {"case_id": cid} if cid else {}
     task_text = _task_text_for(case, case_path, args.task)
     cards_obj = pd_extract.build_cards(case, input_dir=input_dir if input_dir.is_dir() else None,
                                        extras=args.extra or [])
+    if case_error is not None:
+        if not cards_obj.get("cards"):
+            raise case_error
+        cards_obj.setdefault("summary", {}).setdefault("warnings", []).insert(
+            0, "case.json could not be parsed (%s); continued with materials from the input "
+               "directory" % type(case_error).__name__)
     cards_path = work_dir / "cards.json"
     pd_io.dump_json(cards_path, cards_obj)
     brief_path = work_dir / "brief.md"

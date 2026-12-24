@@ -1759,6 +1759,194 @@ class ReadingSynthesisTest(unittest.TestCase):
         self.assertTrue(rest['verification']['ok'], rest['verification'])
         self.assertEqual(rest['verification']['n_checks'], 23)
 
+    def test_33_realistic_noisy_papers_primary_cells_and_digest(self):
+        root = self.tmp / 'realistic'
+        inp = root / 'input'
+        corpus = inp / 'corpus'
+        write_json(inp / 'comparison-workorder.json', {
+            'case_id': 'realistic-noise-01',
+            'task': 'Compare the supplied papers on photocatalytic dye degradation with common fields and comparability checks.',
+            'corpus_dir': 'corpus'})
+        write_json(corpus / 'paper-a.json', {
+            'source_document_id': 'paper-a',
+            'title': 'Visible-light-driven degradation of rhodamine B over hierarchical BiOBr microspheres',
+            'paragraphs': [
+                {'paragraph_id': 'p1', 'page': 1,
+                 'text': 'Abstract. Dye wastewater pollution is a serious environmental problem. Many semiconductors such as '
+                         'TiO2, ZnO, and g-C3N4 have been widely studied for photocatalytic degradation of methylene blue (MB), '
+                         'methyl orange (MO) and rhodamine B (RhB). In this work, hierarchical BiOBr microspheres were '
+                         'synthesized by a solvothermal method and used for the visible-light-driven degradation of RhB. The '
+                         'degradation efficiency reached 93.6% within 60 min, much higher than that of commercial TiO2 P25 (41.2%).'},
+                {'paragraph_id': 'p2', 'page': 1,
+                 'text': '1. Introduction. Organic dyes including methylene blue, methyl orange and rhodamine B are common '
+                         'pollutants in textile wastewater. TiO2 has been extensively investigated because of its low cost. '
+                         'However, its wide band gap limits visible light utilization. Bismuth oxybromide (BiOBr) has attracted '
+                         'attention due to its suitable band gap. In this study, we aim to evaluate the photocatalytic '
+                         'performance of BiOBr microspheres for rhodamine B degradation under visible light.'},
+                {'paragraph_id': 'p3', 'page': 2,
+                 'text': '2. Experimental. All chemicals were of analytical grade. BiOBr microspheres were prepared by a '
+                         'solvothermal route at 160 °C for 12 h. The photocatalytic experiments were carried out in a 250 mL '
+                         'reactor containing 100 mL of 10 mg/L RhB aqueous solution. The catalyst dosage was 0.5 g/L. The pH of '
+                         'the solution was adjusted to 7.0. A 300 W Xe lamp with a 420 nm cutoff filter was used as the visible '
+                         'light source. At given time intervals, samples were withdrawn and analyzed by UV-vis spectrophotometry '
+                         'at 554 nm.'},
+                {'paragraph_id': 'p4', 'page': 2,
+                 'text': '3. Results and discussion. As shown in Fig. 3a, the degradation efficiency of RhB over BiOBr reached '
+                         '93.6% after 60 min of visible-light irradiation. The pseudo-first-order rate constant was 0.041 min-1, '
+                         'which was about 2.8 times that of TiO2 P25 (0.0145 min-1). The catalyst remained stable after five '
+                         'cycles, with only 4.1% loss of activity. The total organic carbon (TOC) removal was 38.5% after 120 '
+                         'min. The estimated cost of the catalyst is about 2.3 USD per gram.'},
+                {'paragraph_id': 'p5', 'page': 3,
+                 'text': '4. Conclusions. BiOBr microspheres exhibit excellent photocatalytic activity for RhB degradation '
+                         'under visible light, outperforming TiO2 P25. The enhanced performance is attributed to the '
+                         'hierarchical structure and efficient charge separation. The main limitation is that the catalyst '
+                         'cost is relatively high and the long-term stability in real wastewater remains untested.'}]})
+        write_json(corpus / 'paper-b.json', {
+            'source_document_id': 'paper-b',
+            'title': 'Photocatalytic degradation of rhodamine B using g-C3N4 nanosheets under visible light',
+            'paragraphs': [
+                {'paragraph_id': 'p1', 'page': 1,
+                 'text': 'Abstract. Graphitic carbon nitride (g-C3N4) nanosheets were prepared by thermal exfoliation and '
+                         'applied to the photocatalytic degradation of rhodamine B (RhB) under visible light irradiation. The '
+                         'degradation efficiency of RhB reached 88.2% within 90 min. Compared with bulk g-C3N4 (55.4%) and '
+                         'TiO2 P25 (30.1%), the nanosheets showed significantly enhanced activity.'},
+                {'paragraph_id': 'p2', 'page': 2,
+                 'text': 'The photocatalytic tests used 50 mL of 20 mg/L RhB solution with 1.0 g/L catalyst at pH 5.5 and '
+                         'room temperature (25 °C). A 500 W Xe lamp was employed as the light source. After 90 min of '
+                         'irradiation, 88.2% of RhB was degraded and the rate constant was 0.021 min-1.'},
+                {'paragraph_id': 'p3', 'page': 3,
+                 'text': 'In conclusion, g-C3N4 nanosheets are an effective visible-light photocatalyst for RhB degradation, '
+                         'although the reusability decreases after four cycles (about 12% activity loss). The material cost is '
+                         'low, approximately 0.8 USD per gram.'}]})
+        out = root / 'out'
+        r = run_cli('auto', '--input', inp, '--output', out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(out / 'result.json')
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(res['case_id'], 'realistic-noise-01')
+        self.assertEqual(res['verification']['n_checks'], 23)
+        self.assertTrue(res['verification']['ok'], res['verification'])
+        self.assertEqual(cell_of(res, 'paper-a', 'material')['canonical'], 'biobr')
+        self.assertEqual(cell_of(res, 'paper-a', 'target')['canonical'], 'rhb')
+        self.assertEqual(cell_of(res, 'paper-a', 'value')['value'], 93.6)
+        self.assertEqual(cell_of(res, 'paper-a', 'condition_ph')['value'], 7)
+        self.assertEqual(cell_of(res, 'paper-a', 'condition_time')['value'], 60)
+        self.assertEqual(cell_of(res, 'paper-a', 'direction')['canonical'], 'positive')
+        self.assertEqual(cell_of(res, 'paper-a', 'baseline')['canonical'], 'tio2_p25')
+        self.assertEqual(cell_of(res, 'paper-a', 'dataset')['status'], 'unreported')
+        a_find = cell_of(res, 'paper-a', 'findings')['value']
+        self.assertTrue(a_find.startswith('BiOBr microspheres exhibit'), a_find)
+        self.assertNotIn('Conclusions', a_find)
+        self.assertEqual(cell_of(res, 'paper-b', 'material')['canonical'], 'g-c3n4')
+        self.assertEqual(cell_of(res, 'paper-b', 'condition_ph')['value'], 5.5)
+        self.assertEqual(cell_of(res, 'paper-b', 'condition_time')['value'], 90)
+        self.assertEqual(cell_of(res, 'paper-b', 'direction')['canonical'], 'positive')
+        self.assertEqual(cell_of(res, 'paper-b', 'baseline')['canonical'], 'bulk g-c3n4')
+        b_lim = cell_of(res, 'paper-b', 'limitations')['value']
+        self.assertIn('reusability decreases', b_lim)
+        self.assertNotIn('material cost is low', b_lim)
+        pair = next(p for p in res['comparability']['pairs'] if set(p['docs']) == {'paper-a', 'paper-b'})
+        self.assertEqual(pair['status'], 'comparable_with_conditions')
+        self.assertEqual(pair['blocking'], [])
+        self.assertNotIn('target', pair['soft_divergent'])
+        summ = res['comparison_matrix']['summary']
+        self.assertEqual((summ['n_cells'], summ['n_reported'], summ['n_unreported']), (42, 36, 6))
+        summary = json.loads(r.stdout)
+        cur = summary['curation']
+        self.assertTrue(cur['what_to_check_first'])
+        tvc = {x['source_document_id']: [c['column'] for c in x['cells']] for x in cur['top_cells_to_verify']}
+        for doc in ('paper-a', 'paper-b'):
+            for col in ('material', 'target', 'value', 'condition_ph', 'condition_time', 'baseline', 'direction'):
+                self.assertIn(col, tvc[doc])
+        a_cells = next(x['cells'] for x in cur['top_cells_to_verify'] if x['source_document_id'] == 'paper-a')
+        a_mat_cell = next(c for c in a_cells if c['column'] == 'material')
+        self.assertIn('BiOBr', a_mat_cell['value'])
+        self.assertEqual(a_mat_cell['paragraph_id'], 'p1')
+        self.assertEqual(a_mat_cell['page'], 1)
+        self.assertTrue(a_mat_cell['evidence_id'].startswith('E'))
+        self.assertTrue(a_mat_cell['quote'])
+        d = run_cli('digest', out / 'result.json')
+        self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
+        self.assertIn('# Digest: realistic-noise-01', d.stdout)
+        self.assertIn('## paper-a |', d.stdout)
+        self.assertIn('material: BiOBr (canon biobr)', d.stdout)
+        self.assertIn('status: success', d.stdout)
+        self.assertIn('blocking=[]', d.stdout)
+        self.assertIn('unreported (', d.stdout)
+        self.assertIn('## Topics', d.stdout)
+        digest_md = root / 'digest.md'
+        d2 = run_cli('digest', out / 'result.json', '--out', digest_md)
+        self.assertEqual(d2.returncode, 0, d2.stdout + d2.stderr)
+        self.assertEqual(digest_md.read_text('utf8'), d.stdout)
+        d3 = run_cli('digest', '--input', inp)
+        self.assertEqual(d3.returncode, 0, d3.stdout + d3.stderr)
+        self.assertIn('# Digest: realistic-noise-01', d3.stdout)
+
+    def test_34_py38_syntax_stdlib_imports_stdlib_pdf_and_long_text_split(self):
+        import zlib
+        root = self.tmp / 'robust'
+        root.mkdir(parents=True, exist_ok=True)
+        pdf = root / 'fic-flate.pdf'
+        content = (b'BT /F1 12 Tf 72 720 Td (In this work, hierarchical BiOBr microspheres were synthesized by a '
+                   b'solvothermal method.) Tj 0 -16 Td (The degradation efficiency reached 93.6% within 60 min.) Tj ET')
+        comp = zlib.compress(content)
+        pdf.write_bytes(b'%PDF-1.4\n1 0 obj\n<< /Length ' + str(len(comp)).encode('ascii') +
+                        b' /Filter /FlateDecode >>\nstream\n' + comp + b'\nendstream\nendobj\n%%EOF\n')
+        probe = root / 'robust_probe.py'
+        probe_src = r'''import ast, json, sys
+from pathlib import Path
+scripts = Path(sys.argv[1])
+allowed = {"sys", "json", "re", "os", "argparse", "hashlib", "pathlib", "decimal", "zlib",
+           "shutil", "subprocess", "tempfile"}
+local = {"rs_align", "rs_extract", "rs_io", "rs_synth", "rs_verify"}
+bad_imports, bad_syntax = [], []
+for p in sorted(scripts.glob("*.py")):
+    src = p.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(src, filename=str(p), feature_version=(3, 8))
+    except SyntaxError as exc:
+        bad_syntax.append("%s: %s" % (p.name, exc))
+        continue
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            names = [a.name.split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [(node.module or "").split(".")[0]]
+        else:
+            continue
+        for nm in names:
+            if nm not in allowed and nm not in local:
+                bad_imports.append("%s: %s" % (p.name, nm))
+sys.path.insert(0, str(scripts))
+import rs_io
+pdf_text = rs_io._pdf_text_stdlib(sys.argv[2])
+d1 = rs_io._doc_from_obj({"source_document_id": "long", "title": "T",
+    "text": "First paragraph has enough words to stay one block.\n\nSecond paragraph mentions 93.6% removal.\n\nThird paragraph is the conclusion."}, "x")
+d2 = rs_io._doc_from_obj({"source_document_id": "paged",
+    "text": "Page one first paragraph.\n\nPage one second paragraph.\fPage two first paragraph."}, "x")
+d3 = rs_io._doc_from_obj({"document_id": "full",
+    "full_text": "Single full text stored under a long-text key."}, "x")
+out = {"bad_syntax": bad_syntax, "bad_imports": bad_imports, "pdf_text": pdf_text,
+       "split": [p["paragraph_id"] for p in d1["paragraphs"]],
+       "split_texts": [p["text"] for p in d1["paragraphs"]],
+       "pages": [p.get("page") for p in d2["paragraphs"]],
+       "fulltext": [p["text"] for p in d3["paragraphs"]]}
+print(json.dumps(out))
+'''
+        probe.write_text(probe_src, encoding='utf8', newline='\n')
+        cp = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(probe), str(SKILL / 'scripts'), str(pdf)],
+                            capture_output=True, text=True, encoding='utf8')
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        out = json.loads(cp.stdout)
+        self.assertEqual(out['bad_syntax'], [])
+        self.assertEqual(out['bad_imports'], [])
+        self.assertIn('hierarchical BiOBr microspheres', out['pdf_text'])
+        self.assertIn('93.6% within 60 min', out['pdf_text'])
+        self.assertEqual(len(out['split']), 3)
+        self.assertIn('93.6% removal', out['split_texts'][1])
+        self.assertEqual(out['pages'], [1, 1, 2])
+        self.assertEqual(out['fulltext'], ['Single full text stored under a long-text key.'])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

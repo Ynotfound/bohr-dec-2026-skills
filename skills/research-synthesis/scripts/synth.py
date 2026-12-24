@@ -65,7 +65,8 @@ def cmd_run(args):
     case = core.load_json(pos[0])
     ingest_meta = case.get('_ingest') if isinstance(case.get('_ingest'), dict) else None
     try:
-        result = core.run_case(case, allow_empty_question=allow_empty, case_id_override=cid, ingest_meta=ingest_meta)
+        result = core.run_case(case, allow_empty_question=allow_empty, case_id_override=cid, ingest_meta=ingest_meta,
+                               base_dir=str(Path(pos[0]).resolve().parent))
     except core.SynthError:
         raise
     except Exception as e:
@@ -78,9 +79,14 @@ def cmd_run(args):
         return 1
     core.dump_json(pos[1], result)
     v = result['verification']
+    syn_obj = result.get('synthesis') if isinstance(result.get('synthesis'), dict) else {}
+    da = syn_obj.get('direct_answer') if isinstance(syn_obj.get('direct_answer'), dict) else {}
+    brief = ' '.join(str(da.get('short_answer') or '').split())
+    if len(brief) > 400:
+        brief = brief[:400].rstrip() + '...'
     print(f"case_id={result['case_id']} status={result['status']} sub_questions={len(result['decomposition']['sub_questions'])} "
           f"evidence={len(result['evidence_matrix']['evidence'])} conflicts={len(result['conflicts'])} gaps={len(result['gaps'])} "
-          f"claims={len(result['synthesis']['claims'])} verify_ok={v.get('ok')} checks={v.get('checks')}")
+          f"claims={len(result['synthesis']['claims'])} verify_ok={v.get('ok')} checks={v.get('checks')} brief={brief}")
     return 0 if v.get('ok') else 1
 
 
@@ -131,7 +137,7 @@ def cmd_compare(args):
 def cmd_inspect(args):
     if len(args) != 1:
         return _fail('inspect needs <case.json>', 2)
-    print(core.inspect_case(core.load_json(args[0])))
+    print(core.inspect_case(core.load_json(args[0]), base_dir=str(Path(args[0]).resolve().parent)))
     return 0
 
 

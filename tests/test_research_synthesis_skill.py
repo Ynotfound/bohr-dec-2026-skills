@@ -1315,3 +1315,172 @@ class TestV6Guards(Base):
         err = buf.getvalue()
         self.assertLess(len(err), 700)
         self.assertIn('[truncated]', err)
+
+
+
+class TestDeliverableQuality(Base):
+    def _core(self):
+        spec = importlib.util.spec_from_file_location('rs_core_for_test_quality', SCRIPTS / 'synth_core.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_direct_answer_order_and_review_binding(self):
+        r, out = self.run_case_file(SYNTHETIC)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        keys = list(res.keys())
+        self.assertEqual(keys[0], 'case_id')
+        self.assertLess(keys.index('synthesis'), keys.index('evidence_matrix'))
+        self.assertLess(keys.index('synthesis'), keys.index('decomposition'))
+        self.assertLess(keys.index('review'), keys.index('evidence_matrix'))
+        self.assertLess(keys.index('conflicts'), keys.index('evidence_matrix'))
+        da = res['synthesis']['direct_answer']
+        self.assertIn('HbA1c', da['short_answer'])
+        self.assertIn('CF-001', da['short_answer'])
+        self.assertEqual(len(da['key_findings']), len(res['synthesis']['claims']))
+        for kf, cl in zip(da['key_findings'], res['synthesis']['claims']):
+            self.assertEqual(kf['claim_id'], cl['claim_id'])
+            self.assertEqual(kf['evidence_ids'], cl['evidence_ids'])
+            self.assertTrue(kf['finding'])
+        cs = da['conflict_summary'][0]
+        self.assertTrue(cs['supporting_sources'])
+        self.assertTrue(cs['contradicting_sources'])
+        self.assertEqual(cs['handling'], 'both_presented_unresolved')
+        self.assertEqual(len(da['gap_summary']), len(res['gaps']))
+        self.assertEqual(res['review']['executive_summary'], da['short_answer'])
+        self.assertEqual(res['review']['abstract'], res['review']['narrative'])
+        self.assertTrue(res['review']['narrative'].startswith(da['short_answer']))
+        lines = r.stdout.strip().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn('brief=', lines[0])
+        self.assertIn('HbA1c', lines[0])
+
+    def test_question_focus_and_entities(self):
+        core = self._core()
+        nc = core.normalize_case(load(PROTOCOL))
+        feats = core.parse_features(nc)
+        self.assertEqual(feats['outcomes'][:1], ['capacity'])
+        self.assertEqual(feats['entities']['intervention'].lower(), 'manganese doping')
+        self.assertEqual(feats['entities']['comparator'].lower(), 'undoped lifepo4')
+        dec = core.decompose(nc, feats)
+        self.assertEqual(dec['slots']['primary_outcome'], 'capacity')
+        self.assertIn('manganese doping', dec['sub_questions'][0]['question'].lower())
+        plan = core.plan_searches(nc, dec)
+        joined = ' '.join(q['query'] for q in plan['queries']).lower()
+        self.assertIn('manganese doping', joined)
+        self.assertIn('undoped lifepo4', joined)
+        sf = core.parse_features(core.normalize_case(load(SYNTHETIC)))
+        self.assertEqual(sf['entities']['intervention'], '间歇性禁食')
+        self.assertEqual(sf['entities']['comparator'], '持续热量限制')
+        self.assertEqual(sf['entities']['population'], '成人2型糖尿病')
+        sdec = core.decompose(core.normalize_case(load(SYNTHETIC)), sf)
+        self.assertIn('间歇性禁食与持续热量限制', sdec['sub_questions'][0]['question'])
+        var = core.run_case(load(VARIANT))
+        self.assertIn('drug Q', var['search_plan']['queries'][0]['query'])
+
+    def test_conflicting_claims_dimension_specific(self):
+        core = self._core()
+        res = core.run_case(load(SYNTHETIC))
+        claims = {cl['claim_id']: cl for cl in res['synthesis']['claims']}
+        c1, c3, c4 = claims['CL-001'], claims['CL-003'], claims['CL-004']
+        self.assertEqual((c1['dimension'], c3['dimension'], c4['dimension']), ('scope', 'effect', 'conflict'))
+        stmts = [c1['statement'], c3['statement'], c4['statement']]
+        self.assertEqual(len(set(stmts)), 3)
+        for text in stmts:
+            self.assertIn('支持', text)
+            self.assertIn('反对方', text)
+        self.assertIn('CF-001', c4['statement'])
+        self.assertIn('S1', c4['statement'])
+        self.assertIn('S2', c4['statement'])
+        var = core.run_case(load(VARIANT))
+        v4 = [cl for cl in var['synthesis']['claims'] if cl['dimension'] == 'conflict'][0]['statement']
+        self.assertIn('Supporting side', v4)
+        self.assertNotIn('Supporting side: none', v4)
+        self.assertIn('EV-001', v4)
+        self.assertIn('CF-001', v4)
+
+    def test_noeffect_patterns_and_budget_keeps_direct_answer(self):
+        core = self._core()
+        for phrase in ['no statistically significant', 'did not differ', '无明显差异', 'unchanged']:
+            self.assertIn('noeffect', core.concepts_in(core.norm_text('Groups showed ' + phrase + ' in HbA1c.')))
+        case = load(SYNTHETIC)
+        case['config'] = {'output_budget': 45000}
+        res = core.run_case(case)
+        self.assertEqual(res['case_id'], 'SYN-RS-001')
+        da = res['synthesis']['direct_answer']
+        self.assertIn('HbA1c', da['short_answer'])
+        self.assertEqual(len(da['key_findings']), 5)
+        self.assertTrue(da['conflict_summary'][0]['supporting_sources'])
+        self.assertTrue(da['conflict_summary'][0]['contradicting_sources'])
+        self.assertEqual(res['executive_summary'], res['output_contract']['executive_summary'])
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
+        self.assertTrue(res['output_budget']['truncated'])
+
+    def test_source_file_references_cli(self):
+        tmp = self.tmp
+        (tmp / 'a.txt').write_text('Intermittent fasting reduced HbA1c by -0.42% (95% CI -0.71 to -0.13) in adults with type 2 diabetes.\n\nAdherence declined over 6 months and limited long-term effect.', encoding='utf8')
+        (tmp / 'b.html').write_text('<html><body><p>Continuous energy restriction showed mean difference 0.05 (95% CI -0.20 to 0.30) in HbA1c.</p><script>var x=1;</script></body></html>', encoding='utf8')
+        (tmp / 'rows.jsonl').write_text('\n'.join([
+            json.dumps({'id': 'l1', 'text': 'Intermittent fasting achieved HbA1c mean difference -0.40% (95% CI -0.60 to -0.20).'}),
+            json.dumps({'id': 'l2', 'sentence': 'Adherence declined over 6 months in the fasting arm.'})]), encoding='utf8')
+        (tmp / 'c.pdf').write_bytes(b'%PDF-1.4 minimal')
+        abs_ref = chr(67) + ':' + chr(92) + 'secret' + chr(92) + 'x.txt'
+        case = {'case_id': 'REF-1',
+                'question': 'Does intermittent fasting reduce HbA1c compared with continuous energy restriction in adults with type 2 diabetes?',
+                'sources': [{'id': 'A', 'title': 'Txt file', 'year': 2021, 'file': 'a.txt'},
+                            {'id': 'B', 'title': 'Html file', 'year': 2022, 'path': 'b.html'},
+                            {'id': 'J', 'title': 'Jsonl file', 'year': 2022, 'file': 'rows.jsonl'},
+                            {'id': 'C', 'title': 'Pdf file', 'year': 2023, 'file': 'c.pdf'},
+                            {'id': 'D', 'title': 'Missing', 'year': 2020, 'file': 'missing.txt'},
+                            {'id': 'E', 'title': 'Abs', 'year': 2020, 'file': abs_ref},
+                            {'id': 'F', 'title': 'Escape', 'year': 2020, 'file': '../' + 'outside.txt'}]}
+        cp = self.write_json('ref_case.json', case)
+        out = tmp / 'ref_out.json'
+        r = run_cli('run', cp, out)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(len(r.stdout.strip().splitlines()), 1)
+        res = load(out)
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
+        ev = res['evidence_matrix']['evidence']
+        self.assertGreaterEqual(len(ev), 4)
+        files = {(e.get('locator') or {}).get('file') for e in ev}
+        self.assertIn('a.txt', files)
+        self.assertIn('b.html', files)
+        self.assertIn('rows.jsonl', files)
+        self.assertNotIn('<script>', json.dumps(ev, ensure_ascii=False))
+        failed = {f['source_id']: f['reason'] for f in res['evidence_matrix']['failed']}
+        self.assertEqual(failed.get('S4'), 'pdf_text_not_extracted')
+        self.assertEqual(failed.get('S5'), 'referenced_file_not_found')
+        self.assertEqual(failed.get('S6'), 'unsupported_file_reference')
+        self.assertEqual(failed.get('S7'), 'unsupported_file_reference')
+        text = out.read_text('utf8')
+        self.assertNotIn(str(tmp), text)
+        self.assertNotIn(str(tmp).replace('\\', '/'), text)
+        self.assertNotIn('secret' + chr(92), text)
+        rv = run_cli('verify', out, '--case', cp)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        core = self._core()
+        res2 = core.run_case(case)
+        self.assertEqual(res2['evidence_matrix']['failed'][0]['reason'], 'referenced_file_unresolved')
+
+    def test_python38_syntax_and_docs_updated(self):
+        import ast
+        for name in ('synth.py', 'synth_core.py'):
+            src = (SCRIPTS / name).read_text('utf8')
+            ast.parse(src, feature_version=(3, 8))
+        self.assertIn('from __future__ import annotations', (SCRIPTS / 'synth_core.py').read_text('utf8'))
+        skill = (SKILL / 'SKILL.md').read_text('utf8')
+        sub = (SKILL / 'SUBMISSION.md').read_text('utf8')
+        self.assertIn('Python 3.8+', skill)
+        self.assertIn('Python 3.8+', sub)
+        self.assertNotIn('Python 3.10+', skill)
+        self.assertNotIn('Python 3.10+', sub)
+        self.assertIn('direct_answer', skill)
+        self.assertIn('short_answer', skill)
+        self.assertIn('direct_answer', sub)
+        self.assertIn('自造样例，不代表官方评分', sub)
+        contract = (SKILL / 'references' / 'contract.md').read_text('utf8')
+        self.assertIn('direct_answer', contract)
+        rules = (SKILL / 'references' / 'rules.md').read_text('utf8')
+        self.assertIn('file', rules.lower())

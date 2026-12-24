@@ -19,8 +19,8 @@
 | `evidence_matrix` | `evidence[]`（`EV-001..`，逐字引文与定位）与 `excluded[]`（排除/失败/重复来源及理由） |
 | `protocol` | 前瞻筛选协议：PICOT、检索策略、纳排标准、抽取表、质量评价、筛选日志、PRISMA 计数、偏差、8 个必需章节 |
 | `conflicts` | 冲突组（`CF-001..`）：指标族、类型、双方证据 ID、范围因素、定量比较与固定处置 |
-| `synthesis` | `claims[]`（`CL-001..`）、`summary`、`epistemic_breakdown`、状态/强度分布、`bounded_statement` |
-| `review` | 结构化综述：主题、结局主题、方法对比、共识与分歧、研究议程、章节、叙述与摘要 |
+| `synthesis` | `direct_answer`（`short_answer`、`key_findings[]`、`conflict_summary[]`、`gap_summary[]`、`recommended_id`、`bounded_statement`、`usage_note`、`evidence_rows`、`sources_included`）、`claims[]`（`CL-001..`）、`summary`、`epistemic_breakdown`、状态/强度分布、`bounded_statement` |
+| `review` | 结构化综述：主题、结局主题、方法对比、共识与分歧、研究议程、章节、叙述与摘要；`executive_summary` 等同 `synthesis.direct_answer.short_answer`，`narrative`/`abstract` 以其开头 |
 | `trend` | 年度序列、观察/缺失年份、指标族趋势、方向与基准；不插值 |
 | `bounded_proposal` | 约束、候选、逐项检查、可行性判定、唯一推荐（若有）与有界声明 |
 | `gaps` | `GAP-001..`：类型、子问题、依据、计数与相关检索式 |
@@ -48,17 +48,26 @@
 3. 若 `output_contract` 是字符串或数组，原样保存在 `output_contract`，数组中的字段名同样补 `null`。
 4. 输入 `case.json` 的 `case_id`（或 `id/caseId/challenge_id`）写入顶层 `case_id`；`--case-id` 可显式覆盖并在 `changes` 记录。
 
+## 来源文件引用
+
+来源对象未含内嵌文本/分段、但含相对文件引用键 `file`/`path`/`filename`/`source_file`/`local_path`/`file_path`/`text_file` 时，`run`/`verify`/`inspect` 以案例文件所在目录为基准（API 可用 `base_dir` 传入）加载：
+
+- 支持 `.txt/.md/.markdown/.csv/.tsv/.htm/.html/.json/.jsonl`，最多读取 4,000,000 字节；HTML 去除 `script/style` 与标签并反转义实体；JSON 优先取内嵌文本/分段并补充 `title/year/doi/venue/population/design` 等缺失元数据；JSONL 每行一个文本分段。
+- 成功时定位写入 `locator.file`（仅文件 basename），元数据仅记录 `_referenced_file`（basename），结果不回写完整路径。
+- 失败原因：`pdf_text_not_extracted`（PDF 离线不抽取正文）、`referenced_file_not_found`、`unsupported_file_reference`（绝对路径、盘符或 `..` 越界）、`unsupported_file_extension`、`empty_referenced_file`、`referenced_file_unreadable`、`referenced_file_unresolved`（未提供案例目录）；这些来源进入 `failed`/`source_unavailable_gap`，不参与证据抽取。
+
 ## ID 与排序
 
 - 来源 `S1..Sn`（`orig_id` 保留原 ID）；段落 `S1P2` 或原 `segment_id`，`locator` 保留 page/section/para/record。
 - 子问题 `SQ1..`；检索式 `Q1..`；工具步骤 `ST-001..`；证据 `EV-001..`；冲突 `CF-001..`；结论 `CL-001..`；空白 `GAP-001..`；主题 `TH-001..`；议程 `AG-001..`。
 - 排序：证据按来源顺序、段内字符偏移升序；结论按子问题编号；冲突按最小证据序号；主题按子问题顺序。
+- 顶层键顺序：`case_id` 首位；`output_contract` 后紧跟契约键值；决策字段 `summary`/`synthesis`/`review`/`conflicts`/`gaps`/`bounded_proposal` 位于 `evidence_matrix`/`decomposition`/`search_plan` 之前；`verification`/`output_budget` 位于末尾。
 
 ## 输出预算与兜底
 
 - 序列化：缩进 2 空格的确定性 JSON（UTF-8 无 BOM，LF 换行），无时间戳，同输入两次运行字节一致。
 - `output_budget`：默认 `limit_bytes=700000`（按写出文本字节计；输入 `config.output_budget` 可覆盖，非法或小于 20000 回退默认），记录 `truncated`、`steps[]`、`final_bytes` 与 `limit_met`。四个内置样例与常见多来源案例不触发裁剪。
-- 仅当结果超过 `limit_bytes - 800` 时按固定顺序压缩可选细节并记录 `steps`：缩短过长自由文本（综述叙述、结论/空白/冲突摘要、协议与台账摘要等，主题摘要随结论 `statement` 同步）→ 精简辅助小节与可选副本字段 → 趋势定量行改存证据 ID → 去掉引用副本中可还原的冗余键 → 去掉可选证据扩展字段。**证据行与 `citations` 的完整逐字 `quote` 及 `char_start/char_end` 永不截断、永不省略**，`verify` 始终按原文逐字校验。
+- 仅当结果超过 `limit_bytes - 800` 时按固定顺序压缩可选细节并记录 `steps`：缩短过长自由文本（综述叙述、结论/空白/冲突摘要、协议与台账摘要等，主题摘要随结论 `statement` 同步；含 `direct_answer.short_answer` 1200 字符、`key_findings[].finding` 220、`conflict_summary[].summary` 220、`gap_summary[].statement` 200 与 `suggested_next_step` 140、`review.executive_summary` 1200，字段本身始终保留）→ 精简辅助小节与可选副本字段 → 趋势定量行改存证据 ID → 去掉引用副本中可还原的冗余键 → 去掉可选证据扩展字段。**证据行与 `citations` 的完整逐字 `quote` 及 `char_start/char_end` 永不截断、永不省略**，`verify` 始终按原文逐字校验。
 - 始终保留：`research_question`、`output_contract` 原键值、`tool_ledger.ingested_log`、失败来源及 `reason`、会计/PRISMA 计数与全部校验必需结构。`limit_met=false` 表示压到最简可校验形态仍超限（如实标注并保留最简形态）。
 - 意外异常兜底：`run` 捕获非 `SynthError` 异常时写出 `status=insufficient`、`verification.ok=false`、`error{stage,type,message,note}` 的诚实兜底结果，顶层复制 `output_contract` 原字段，错误文本中的本机路径替换为 `<path>`，退出码 1。
 

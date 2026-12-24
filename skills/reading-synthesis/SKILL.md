@@ -5,7 +5,7 @@ description: "多篇研究论文的可追溯比较与综合：读取 /input 下�
 
 # reading-synthesis · 多篇论文比较与综合
 
-离线、确定性、仅 Python 3.10+ 标准库的工具型 Skill：把同一研究问题下的多篇论文落到同一套字段上，逐格保留原文定位，先判定可比性再做定量综合，明确区分“原文说了什么”与“综合推断出什么”，并给出跨文档共识/分歧/缺口/开放问题。
+离线、确定性、仅 Python 3.8+ 标准库的工具型 Skill：把同一研究问题下的多篇论文落到同一套字段上，逐格保留原文定位，先判定可比性再做定量综合，明确区分“原文说了什么”与“综合推断出什么”，并给出跨文档共识/分歧/缺口/开放问题。
 
 ## 0. 主流程（先读这一节）
 
@@ -23,7 +23,7 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py auto
    `python -B -X utf8 -c "import os; [print(os.path.join(r, f)) for r, _, fs in os.walk('/input') for f in sorted(fs)]"`
    以及 `ls -la /input /app/work 2>/dev/null`。常见组合：`/input/comparison-workorder.json` 或 `/input/case.json`（二者必有其一，或由 `task.md` 派生）+ `/input/task.md` + 语料目录（`corpus/`、`papers/`、`documents/` 或直接散在 `/input`；文件可能是 `.json` 多文档包、`.jsonl`、`.txt`、`.md`、`.tex` 或 `.pdf`）。完整阅读 `task.md`。
 2. **立即运行 `auto`**：此时已写出 `/app/output/result.json`（含 `case_id` 与 `output_contract` 全部字段）、`report.md`、`verification.json`、`spotcheck.json`。若规则没抽到某些格、PDF 取不到文本、或状态是 `partial`/`failed`，这也是**诚实结果**，已可交付；不要让它变成空文件或编造值。
-3. **人工阅读语料做一次校对补强（最关键的一步）**：看 `auto` 摘要里的 `curation`（列出 `documents_missing_core_cells`）与 `/app/output/report.md`，逐篇对照语料原文，把规则漏掉或读错的关键格（材料、目标污染物、指标、数值与单位、pH/温度/浓度/时间/光照、方法、数据集、结论方向、局限、预算）写成显式标注，保存到 `/app/work/annotations.json`（`auto` 会自动发现它），再运行同一条 `auto` 命令。`quote` 必须是该段落原文的连续子串，否则会被拒绝并记入 `annotations_rejected`。示例：
+3. **人工阅读语料做一次校对补强（最关键的一步）**：看 `auto` 摘要里的 `curation`（`top_cells_to_verify` 按文档列出高风险关键格的值、段落号、页码、证据 ID 与截断引文；`what_to_check_first` 是核对要点；`documents_missing_core_cells` 列出缺核心格的文档）与 `/app/output/report.md`，逐篇对照语料原文。规则层是第一步，既可能**漏抽**（改写表述、表格、非英文），也可能**读错**（把引言里的背景材料/背景污染物、对照样品值或小节标题当成主格），所以关键格都要核对：材料、目标污染物、指标、数值与单位、pH/温度/浓度/时间/光照、方法、数据集、结论方向、局限、预算。把规则漏掉或读错的关键格写成显式标注，覆盖同名规则格，保存到 `/app/work/annotations.json`（`auto` 会自动发现它），再运行同一条 `auto` 命令。`quote` 必须是该段落原文的连续子串，否则会被拒绝并记入 `annotations_rejected`。示例：
 
 ```json
 [{"source_document_id": "doc-a", "paragraph_id": "p003", "field": "value", "value": 92.5,
@@ -46,7 +46,7 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py auto
 1. 列出 `/input` 全部文件（含子目录），完整阅读 `/input/task.md`；若存在 `/input/comparison-workorder.json` 一并读；否则读 `/input/case.json`。**不要假设文件名固定**：以实际探查到的为准（`*workorder*.json`、`*case*.json` 等；`task.md` 也可能叫 `TASK.md`/`task.txt`）。
 2. 区分“工作单”和“语料文档”：`task.md`、`case.json`、`comparison-workorder.json`、`gold.json`、`README` 等不是语料（扫描语料时会自动跳过）。
 3. 从 `task.md` / 工作单识别：`case_id`（含 `"case_id": "..."` 这类 JSON 写法）、目标字段组、`output_contract` 字段名（工具会自动从 `task.md` 的 `output_contract` 代码块、标题小节（含 `## 输出要求` / `## Output format` 等）下的项目符号列表与 Markdown 表格、以及 `case_id:` 行提取并合并；工作单显式 `case_id` 优先）、汇率/容差/预算约束。
-4. 语料形态容错：多文档 JSON 包、单文档对象（`paragraphs` 数组或 `pages` 页数组，`pages` 支持 `{"page","text"}` 或纯字符串）、JSONL、纯文本/Markdown/TeX（无空行时按行聚合成段落块）、PDF（尽力提取文本）。不符合已知结构的 JSON 文档会被“按路径展平字符串叶子”为段落并记 `json_flattened_fallback` 注记，而不是静默丢弃。工作单里的文档引用可写相对路径、文件名或省略扩展名的主干（在 `/input`、`corpus_dir` 与子目录内不区分大小写解析）。
+4. 语料形态容错：多文档 JSON 包、单文档对象（`paragraphs` 数组或 `pages` 页数组，`pages` 支持 `{"page","text"}` 或纯字符串）、JSONL、纯文本/Markdown/TeX（无空行时按行聚合成段落块）、PDF（尽力提取文本）。单文档只有整段长文本（`text`/`content`/`full_text`/`raw_text`/`fulltext`/正文 等键）时，若含空行或 `\f` 分页会自动切成多段（分页时保留 `page`），便于逐段定位引文。不符合已知结构的 JSON 文档会被“按路径展平字符串叶子”为段落并记 `json_flattened_fallback` 注记，而不是静默丢弃。工作单里的文档引用可写相对路径、文件名或省略扩展名的主干（在 `/input`、`corpus_dir` 与子目录内不区分大小写解析）。
 
 ## 3. 默认流程：auto（零参数即可运行）
 
@@ -64,7 +64,7 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py auto --input /input --ou
 2. 自动加载同目录 `task.md` 并合并契约字段与 `case_id`；递归扫描语料（跳过输出目录、`task.md`、`gold.json`、`__pycache__` 等）；工作单引用解析失败或没有引用时回退扫描工作单所在目录。PDF 依次尝试 `pdftotext`/`pypdf`/`PyPDF2`/`PyMuPDF (fitz)`/`pdfplumber`/`pdfminer`（若环境中可用，并检查提取文本质量），失败则记为 `needs_text`。
 3. 运行流水线并**立即写出**：`result.json`、`comparison_matrix.md`、`evidence_cards.md`、`report.md`（五节结构化报告：范围与状态 / 文档清单 / 跨文档共识 / 分歧与冲突归因 / 缺口、不确定性与人工复核）。
 4. 在同一次调用内做独立复核与抽检，写出 `verification.json`、`spotcheck.json`，并把摘要附到 `result.json["verification"]`。任何输入错误都会写出结构完整、状态诚实的 `failed` 结果并退出 0（便于平台取回结果）。
-5. 自动发现标注：`/app/work/annotations.json` → `<input>/annotations.json` → `<output>/annotations.json`（也可 `--annotations FILE`）。打印的摘要含 `curation`（哪些文档还缺核心格、标注文件路径与字段格式示例、重跑命令）以及 `annotations_applied`/`annotations_rejected` 计数。
+5. 自动发现标注：`/app/work/annotations.json` → `<input>/annotations.json` → `<output>/annotations.json`（也可 `--annotations FILE`）。打印的摘要含 `curation`（`top_cells_to_verify` 逐文档列出需要核对的关键格及其段落/页码/引文/证据 ID、`what_to_check_first` 核对要点、哪些文档还缺核心格、标注文件路径与字段格式示例、重跑命令）以及 `annotations_applied`/`annotations_rejected` 计数。
 
 ## 4. 运行步骤（分步调试/复核）
 
@@ -79,7 +79,9 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py verify [<workorder>] [<r
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py update <previous_result.json> <workorder> <outdir>
 # 5) 确定性抽检：按种子抽取已报告格，现场核对引文偏移与证据记录
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py spotcheck [<workorder>] [<result.json>] [-n 5] [--seed 0]
-# 6) 自造样例与朴素基线对照
+# 6) 紧凑摘要：逐文档列出已报告格（值 + 段落/页码/证据 ID + 引文）、未报告列、可比性、主题、分歧、缺口与复核项，可直接作为最终答复依据（带 result 路径读现成结果；不带则按 /input 现跑；加 --out 另存 .md）
+python -B -X utf8 /skills/weekly-skill/scripts/synth.py digest [<result.json>] [--out FILE]
+# 7) 自造样例与朴素基线对照
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py demo <outdir>
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py compare --out /tmp/rs-compare.json
 ```
@@ -119,7 +121,7 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py compare --out /tmp/rs-co
 
 ## 7. 限制与异常处置
 
-- **PDF**：优先尝试环境可用工具（`pdftotext` / `pypdf` / `PyPDF2` / `PyMuPDF (fitz)` / `pdfplumber` / `pdfminer`，或环境变量 `RS_PDFTOTEXT`），并校验提取文本非空、非乱码；成功则逐页（`\f` 分页）保留页码并记 `pdf_text_extracted` 注记，失败记为 `needs_text`、状态 `partial`、高优先级复核与 `pdf_not_extracted` 缺口/开放问题。需要时可把 PDF 真实文本写成 `/app/work/corpus/<主干>.json`（`{"source_document_id","title","paragraphs":[{"paragraph_id","text"}]}`）并在派生工作单里指向它后重跑；只写 PDF 里实际有的文字，不猜测。
+- **PDF**：优先尝试环境可用工具（`pdftotext` / `pypdf` / `PyPDF2` / `PyMuPDF (fitz)` / `pdfplumber` / `pdfminer`，或环境变量 `RS_PDFTOTEXT`），都不可用时回退到纯标准库解析（未压缩或 FlateDecode 压缩的内容流，支持 `Tj`/`TJ`/`'`/`"` 与转义/十六进制字符串，工具名 `stdlib`），并校验提取文本非空、非乱码；成功则逐页（`\f` 分页）保留页码并记 `pdf_text_extracted` 注记，失败记为 `needs_text`、状态 `partial`、高优先级复核与 `pdf_not_extracted` 缺口/开放问题。需要时可把 PDF 真实文本写成 `/app/work/corpus/<主干>.json`（`{"source_document_id","title","paragraphs":[{"paragraph_id","text"}]}`）并在派生工作单里指向它后重跑；只写 PDF 里实际有的文字，不猜测。
 - **偏题/无核心字段文档**：文档有段落但 task/material/target/value/direction 一个也抽不到，且除标题 `question` 外至多只有 1 类其它字段（近乎偏题/空白）时，记为 `possibly_off_topic` 不确定性/缺口与 medium 复核，状态降为 `partial`。若已抽出多类其它字段（如方法、条件、数据集、结论）只是核心格没被规则命中，则记 `sparse_extraction` 不确定性/缺口与 medium 复核，**不**强制降级；核心空格保持未报告并建议用标注补全。
 - **未知 JSON 结构**：文档 JSON 不符合已知模式（无 `paragraphs`/`pages`/`text` 等）时，按 JSON 路径把字符串叶子展平为段落（`paragraph_id` 取路径名）并记 `json_flattened_fallback` 注记；若展平后仍无文本则按 `empty_document` 处理。
 - **纯文本无空行**：`.txt`/`.md` 的每个分页只有一段（无空行）且 ≥3 行、行长中位数 ≥30 时，按句末标点聚合为段落块，避免整页粘成一段影响引文与偏移定位。
@@ -127,7 +129,7 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py compare --out /tmp/rs-co
 - **图表/图片**：无法离线读取；字段记未报告并在 `uncertainty` 说明，不估算。
 - **同一论文多版本/重复**：同 `study_key` 或正文完全相同即视为同一研究；规范版本进入综合，其余列入 `comparability.excluded` 并生成复核（数值/方向不一致为 high）；两版都保留在矩阵。
 - **空文件/空文档/乱码**：零字节或空段落记为 `empty_document`；坏 JSON/JSONL 行记警告并继续；`\ufffd`/控制字符占比 >5% 标 `garbled: true` 并降级 `partial`。
-- **超长文本与带空格/非 ASCII 路径**：长段落按句界定位保留完整偏移；路径含空格或中文可正常运行。
+- **超长文本与带空格/非 ASCII 路径**：长段落按句界定位保留完整偏移；单字段长文本按空行/分页切段；路径含空格或中文可正常运行。`auto` 摘要单次输出约数 KB（含 `curation.top_cells_to_verify` 截断引文），不会倾倒完整 `result.json`；`result.json` 内容本身不做截断，全部格与引文都在文件中。
 - **矛盾无法归因/单位无法换算**：保留 `attributed: false` 与冲突记录并请人工判断；无法换算时保留原单位、说明原因并生成复核（可在 workorder 提供 `exchange_rates` 后重跑）。
 - **单篇或空语料**：不足两篇独立文档 → `insufficient_corpus`；无文档/无段落 → `failed`；不把单篇包装成多文档比较。
 - **坏输入**：坏 workorder 时写出结构完整 `failed` 结果并退出 0；`verify` 给出可读诊断或退出码 1；`auto` 遇空输入目录也写出诚实 `failed` 结果与 `verification.json`；`update` 读不到上一版时输出 `failed` JSON 并退出 1。

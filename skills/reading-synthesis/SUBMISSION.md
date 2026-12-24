@@ -1,6 +1,6 @@
 # reading-synthesis · 多篇论文比较与综合
 
-作品目录见 `GITHUB_URL.txt`。离线、确定性、仅依赖 Python 3.10+ 标准库；用法见 `SKILL.md`，规则见 `references/fields.md` 与 `references/comparability.md`。
+作品目录见 `GITHUB_URL.txt`。离线、确定性、仅依赖 Python 3.8+ 标准库；用法见 `SKILL.md`，规则见 `references/fields.md` 与 `references/comparability.md`。
 
 ## 好任务
 
@@ -10,13 +10,14 @@
 
 ## 好作品
 
-核心入口是 `scripts/synth.py`（`auto` / `inspect` / `run` / `verify` / `update` / `spotcheck` / `demo` / `compare`）。默认直接运行 `auto`，零参数读取 `/input` 并写 `/app/output`：
+核心入口是 `scripts/synth.py`（`auto` / `inspect` / `run` / `verify` / `update` / `spotcheck` / `digest` / `demo` / `compare`）。默认直接运行 `auto`，零参数读取 `/input` 并写 `/app/output`：
 
 ```sh
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py auto
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py inspect --input /input
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py verify
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py spotcheck -n 5 --seed 0
+python -B -X utf8 /skills/weekly-skill/scripts/synth.py digest /app/output/result.json
 python -B -X utf8 /skills/weekly-skill/scripts/synth.py update <上一版 result.json> <workorder> /app/output
 ```
 
@@ -34,8 +35,10 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py update <上一版 result
 - **覆盖度与缺失**：`coverage` 给出 `overall`（文档/列/格/已报告/未报告/覆盖率/主题/字段组覆盖）、`field_groups`（7 组）、`documents`（可用/活跃/重复版本/有页码定位/缺方向或目标物的文档）、`per_document`（已报告与未报告字段、覆盖率、缺失组、角色）与 `missing`；与 `unreported` 一致，绝不插值。
 - **增量与抽检**：`update` 写出 `update_lineage`（按 `source_document_id` 与 `content_sha1` 划分新增/删除/修改/未变文档、证据 ID 复用/重排、覆盖度前后对比与摘要，`change_records` 首条为 `update_from_previous`）；`spotcheck` 按 `sha256(seed|文档|列)` 确定性抽样并现场核对引文偏移、证据记录与页码，可发现被篡改的结果。
 - **诚实状态与异常输入**：`honest_status_consistent` 禁止在文档缺文本/乱码/空段落、契约缺口、标注被拒或有效文档 <2 时返回 `success`，`failed` 时不得声称已做多文档比较；有段落但抽不到任何核心字段的文档记为 `possibly_off_topic`（不确定性、缺口、medium 复核、状态降为 `partial`）；空 TXT 记为 `empty_document`；空/坏 JSON 或坏 JSONL 行只记 `failed to load ...` 警告；`\ufffd`/控制字符占比超过 5% 记为 `garbled_text` 并生成高优先级复核；重复 `source_document_id` 自动改名；路径含空格或非 ASCII 字符、超长段落、中英文混排均可处理。
-- **PDF 尽力提取**：若环境有 `pdftotext`（或 `RS_PDFTOTEXT` 指定的可执行文件）、`pypdf`/`PyPDF2` 或 `pdfminer`，自动提取文本并按 `\f` 分页保留页码、记录 `pdf_text_extracted` 注记；都不可用时才降级为 `needs_text`、`pdf_not_extracted` 不确定性/缺口/开放问题、高优先级复核与 `partial` 状态。
-- **可复用**：换主题只需改 workorder 的 `fields`、`corpus_dir`、`output_contract` 或语料文件；`--annotations` 可注入经原文逐字校验的人工标注覆盖规则抽取。
+- **PDF 尽力提取**：若环境有 `pdftotext`（或 `RS_PDFTOTEXT` 指定的可执行文件）、`pypdf`/`PyPDF2`/`pdfminer` 等，自动提取文本并按 `\f` 分页保留页码、记录 `pdf_text_extracted` 注记；都不可用时回退到纯标准库解析（未压缩或 FlateDecode 内容流的 `Tj`/`TJ`/`'`/`"` 文本操作符、字面量与十六进制字符串，工具名 `stdlib`），仍失败才降级为 `needs_text`、`pdf_not_extracted` 不确定性/缺口/开放问题、高优先级复核与 `partial` 状态。
+- **长文本与字段容错**：单文档 JSON 若没有段落数组、只有一个长文本字段（`text`/`content`/`full_text`/`raw_text`/`fulltext` 等），含空行或 `\f` 分页时自动切成多段（分页保留 `page`），便于逐段引文定位；单字段长文本不再整篇挤成一段。
+- **主格抽取先做消歧再落格**：材料/目标物按“标题 + 本工作 + 正文计数 + 首末段 − 引言背景/对照语境”打分，结论区按小节标题定位并排除标题句本身；时间按句子语境（效率句优先、TOC/矿化与循环次数降权）取主时间而非最大时间；pH 仅在 `pH` 线索词后就近取值并排除取样间隔/范围；数据集提及若处于否定/未来工作语境（如 “remains untested”）不落格；数值格过滤 “…loss/decrease” 等损失表述并标记比较语境（`than/compared with`）让主值优先；对照材料同时支持 “compared with X” 与句内并列列表；局限句优先显式线索（although … decreases、reusability）而非“成本低”。
+- **可复用**：换主题只需改 workorder 的 `fields`、`corpus_dir`、`output_contract` 或语料文件；`--annotations` 可注入经原文逐字校验的人工标注覆盖规则抽取；`curation.top_cells_to_verify` 按文档列出高风险关键格的值、段落号、页码、证据 ID 与截断引文供逐条核对，`digest` 命令把结果压成一份可直接引用（含定位与逐字引文）的紧凑摘要。
 
 ## 好效果
 
@@ -69,6 +72,7 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py update <上一版 result
 
 第三组是测试内构造的“虚构”对照输入，用来证明输出随输入变化（均写入临时目录，不随 Skill 打包）：
 
+- `realistic-noise-01`（真实论文口吻的噪声样例，自造）：Demo/压力样例句式较规整，这一组按真实论文常见写法故意加入易误读结构——摘要与引言铺陈 TiO2/ZnO/g-C3N4 与 MB/MO/RhB 背景、正文含 `4. Conclusions.` 小节标题、“pH of the solution was adjusted to 7.0”、TOC 120 min 与效率 60 min 并列、“only 4.1% loss of activity”、“remains untested in real wastewater”、“material cost is low”等。抽取修正前：paper-a 材料误取 `TiO2`、目标物误取 `methylene blue`、pH 缺失、时间误取 120 min、方向 `unstated`、数据集误取 `real wastewater`、findings 误取标题 `Conclusions.`；paper-b 对照未抽出、局限误取“material cost is low”；文档对被判 `noncomparable`（阻断 `target`），无法做同主题对照。修正后：paper-a 取到 `BiOBr`(biobr)/`rhodamine B`(rhb)/pH 7/60 min/93.6%/baseline `TiO2 P25`/`positive:strong`，否定语境不再落 `dataset`，findings 为真实结论句；paper-b 取到 `g-C3N4`(g-c3n4)/pH 5.5/90 min/88.2%/baseline `bulk g-C3N4`、局限含 “reusability decreases”；文档对升为 `comparable_with_conditions`（blocking 空，软差异 material/conditions/baseline/budget），矩阵 36/42 格已报告（修正前 35/42），`verify` 23 项仍全过。`curation.top_cells_to_verify` 为每篇列出 material/target/value/pH/time/baseline/direction 的段落号、页码、证据 ID 与引文；`digest` 输出约 8.8KB 紧凑摘要（含两篇逐格定位、可比性、主题与缺口）。
 - `fictional-auto-01`：demo 语料放入子目录 + 无 `case_id` 的 `case.json` + `task.md` 声明 `output_contract`（含 1 个未知字段）。`auto` 合并 `task.md` 契约与 `case_id`，别名映射 `five_section_report` → `cross_document_summary`，未知字段写 `null` 并列入 `contract_gaps`/medium 复核，状态 `partial`，写出 `report.md`、`verification.json`、`spotcheck.json`；连续两次运行 `result.json` 与 `report.md` 逐字节相同。
 - `fictional-consensus-02`：仅 `task.md` + 2 篇全新虚构 ZnO/MB 论文（带 `page` 页码、同向 positive 结论），无工作单。`auto` 自动派生 `workorder.derived.json`，结果 `success`，`consensus` 1 条（主题 `mb`、`relation: consistent`、2 条 p.3 并排引文、`is_inference: true`），`report.md` 含 `p.3` 页码定位，独立 `verify` 23 项通过；与 demo 的“0 共识、2 分歧”明显不同。
 - 契约变体：`{"required": [...], "format": "json"}`、字段名列表、`{"output_contract": [...]}` 三种写法分别完成映射；别名 `run_log` → `change_records`、`status_notes` → `status_reason` 在最终结果刷新后与规范段一致。
@@ -76,8 +80,8 @@ python -B -X utf8 /skills/weekly-skill/scripts/synth.py update <上一版 result
 
 边界与鲁棒性（均在自造材料上实测）：
 
-- **32 项单元测试全部通过**（`repo/tests/test_reading_synthesis_skill.py`）：两组样例与 gold 一致、引文逐字与偏移、页码定位（JSON 数字/字符串/段落 ID 前缀、TXT `\f`）、单位换算、双语抽取与中文负向结论、版本重复与同文副本、冲突归因、覆盖度与分歧清单重算、`update` 增量血缘与契约别名、`spotcheck` 确定性、契约别名/模糊映射/缺口、标注接受与拒绝、单篇与同研究多版本返回 `insufficient_corpus`、空语料返回 `failed`、坏 JSON 返回 `failed` 且退出码 0、`--corpus`/`--extra-dir`/`/input` 平铺目录（跳过 `task.md` 与 `gold.json`）、重复运行 `result.json` 逐字节一致；新增测试覆盖 `auto` 零参数默认路径与 `report.md`、`task.md` 契约合并、跨文档共识/分歧/开放问题、契约三种嵌套/列表写法、偏题文档、PDF 有工具/无工具两条分支、空输入与仅任务书输入的诚实失败。
+- **34 项单元测试全部通过**（`repo/tests/test_reading_synthesis_skill.py`）：两组样例与 gold 一致、引文逐字与偏移、页码定位（JSON 数字/字符串/段落 ID 前缀、TXT `\f`）、单位换算、双语抽取与中文负向结论、版本重复与同文副本、冲突归因、覆盖度与分歧清单重算、`update` 增量血缘与契约别名、`spotcheck` 确定性、契约别名/模糊映射/缺口、标注接受与拒绝、单篇与同研究多版本返回 `insufficient_corpus`、空语料返回 `failed`、坏 JSON 返回 `failed` 且退出码 0、`--corpus`/`--extra-dir`/`/input` 平铺目录（跳过 `task.md` 与 `gold.json`）、重复运行 `result.json` 逐字节一致；新增测试覆盖 `auto` 零参数默认路径与 `report.md`、`task.md` 契约合并、跨文档共识/分歧/开放问题、契约三种嵌套/列表写法、偏题文档、PDF 有工具/无工具两条分支、空输入与仅任务书输入的诚实失败；最新两项覆盖噪声论文主格消歧（前两段所述 `realistic-noise-01`）、`curation.top_cells_to_verify` 与 `digest` 命令（读现成结果/自动现跑/`--out`），以及全部脚本 Python 3.8 语法可解析、顶层仅导入标准库与本地模块、纯标准库 PDF 内容流提取（FlateDecode）与长文本按空行/`\f` 自动切段。
 - **异常输入**：空 TXT → `empty_document` 与高优先级复核；零字节/坏 JSON 与坏 JSONL 行只记警告不中断；`\ufffd` 乱码 → `garbled_text`、`partial` 与高优先级复核；偏题文档 → `possibly_off_topic`、medium 复核、`partial`；重复 `source_document_id` 自动改名；路径含空格/中文、超长段落、JSONL、中英文混排均可运行并通过 `verify`。
 - **篡改可被发现**：改动引文、证据或单元格页码、归一值、池化均值、把不可比文档塞进池化组、删除契约字段、把原文主张标成推断、把未报告格写成数值、改动 `coverage` 统计、删改 `divergences` 条目或 `update_lineage` 文档划分，`verify` 均以退出码 1 报告对应失败检查；`cross_document_summary` 与诚实状态也会被独立重算比对（`cross_document_summary_consistent`、`honest_status_consistent`）；`spotcheck` 对篡改证据引文返回退出码 1。
 - **标注校验**：与原文逐字不符的标注被拒绝，记入 `annotations_rejected` 与人工复核并使状态降为 `partial`。
-- **已知限制**：规则抽取面向常见英文/中文句式，复杂写法可能漏抽或误读，需要 `--annotations` 或人工复核；同一段落多个数值时矩阵主列只展示优先级最高的主指标，其余数值进入证据编目与分组池化；PDF 仅在环境提供 `pdftotext`/`pypdf`/`pdfminer` 之一时尽力提取文本（不联网、不做 OCR），工具缺失或解析失败时诚实降级为 `needs_text`/`partial` 并提示人工提供真实文本；`confidence` 是基于覆盖度、可比性与归因完整度的启发式等级，不是统计置信区间；表格与图片无法读取，一律按未报告处理，不估算、不插值。以上结果只反映自造合成材料，没有使用任何官方案例、白板或预写答案，也不代表任何官方得分。
+- **已知限制**：规则抽取面向常见英文/中文句式，复杂写法可能漏抽或误读（例如把比较句中的对照值当主值、非常规语序的条件句），需要 `curation.top_cells_to_verify` 逐条核对并用 `--annotations` 覆盖；同一段落多个数值时矩阵主列只展示优先级最高的主指标，其余数值进入证据编目与分组池化；PDF 仅在环境提供 `pdftotext`/`pypdf`/`pdfminer` 等工具或内容流为未压缩/FlateDecode 纯文本时尽力提取（不联网、不做 OCR、不识破自定义字体编码/扫描件），失败时诚实降级为 `needs_text`/`partial` 并提示人工提供真实文本；`confidence` 是基于覆盖度、可比性与归因完整度的启发式等级，不是统计置信区间；表格与图片无法读取，一律按未报告处理，不估算、不插值。以上结果只反映自造合成材料，没有使用任何官方案例、白板或预写答案，也不代表任何官方得分。

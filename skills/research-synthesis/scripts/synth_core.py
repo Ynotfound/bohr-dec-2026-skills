@@ -42,7 +42,7 @@ CONCEPTS = {
     'mechanism': ['mechanism', 'mechanisms', 'mediate', 'mediates', 'mediated', 'attributed to', 'pathway', 'pathways', 'via', 'through', 'due to', 'driven by', '机制', '介导', '通路', '通过', '源于'],
     'gap': ['remain unknown', 'remains unknown', 'not known', 'unclear', 'future research', 'further studies', 'further research', 'further work', 'open question', 'open questions', 'limitations', 'limitation', 'research gap', 'remain limited', 'remains limited', 'remain unclear', 'remains unclear', 'remain uncertain', 'unknown', 'limit', '空白', '尚不明确', '未知', '未来研究', '局限', '尚未明确', '仍需'],
     'comparison': ['compared with', 'compared to', 'compared', 'versus', 'vs', 'than', '相比', '比较'],
-    'noeffect': ['no significant difference', 'no significant', 'not significant', 'no difference', 'no benefit', 'no effect', 'no improvement', 'failed to improve', 'failed to show', 'did not improve', 'not improved', 'ineffective', 'not superior', 'comparable', 'equivalent', 'similar', 'declined', 'decline', '无显著差异', '无差异', '无效', '无改善', '相当'],
+    'noeffect': ['no significant difference', 'no significant', 'not significant', 'no statistically significant', 'not statistically significant', 'no difference', 'no benefit', 'no change', 'no detectable', 'no effect', 'no improvement', 'unchanged', 'did not differ', 'did not change', 'failed to improve', 'failed to show', 'did not improve', 'not improved', 'ineffective', 'not superior', 'comparable', 'equivalent', 'similar', 'declined', 'decline', '无显著差异', '无统计学差异', '无明显差异', '无差异', '未见差异', '无效', '无改善', '相当'],
     'effect': ['greater reduction', 'effects', 'effect', 'reduced', 'reduction', 'improved', 'improves', 'improve', 'improvement', 'improving', 'enhanced', 'enhances', 'enhance', 'increased', 'increases', 'increase', 'boosted', 'outperformed', 'outperforms', 'optimized', 'promising', 'effective', 'efficacy', 'non-inferior', 'superior', 'modest', 'benefit', 'lower', 'better', 'larger', 'greater', 'higher', '改善', '降低', '有效', '提升', '增强', '提高'],
     'quantity': ['weighted mean difference', 'mean difference', 'standardized mean difference', 'risk ratio', 'odds ratio', 'hazard ratio', '95% ci', 'confidence interval', 'p <', 'p =', 'n =', '%', 'i2'],
     'boundary': ['older adults', 'shorter than', 'longer than', 'subgroups', 'subgroup', 'boundary', 'adherence', 'duration', 'limited by', 'scale-up', 'above', 'below', 'up to', 'at high', 'at low', '边界', '亚组', '老年人', '依从性', '规模放大', '上限', '下限'],
@@ -210,7 +210,21 @@ def zh_bigrams(text):
 
 
 def concepts_in(text_norm):
-    return [name for name, phrases in CONCEPTS.items() if any(phrase_in(text_norm, p) for p in phrases)]
+    text_norm = norm_text(text_norm).lower()
+    hits = []
+    for order, (name, phrases) in enumerate(CONCEPTS.items()):
+        best = None
+        for p in phrases:
+            if phrase_in(text_norm, p):
+                idx = text_norm.find(norm_text(p).lower())
+                if idx < 0:
+                    idx = 10 ** 9
+                if best is None or idx < best:
+                    best = idx
+        if best is not None:
+            hits.append((best, order, name))
+    hits.sort()
+    return [name for _, _, name in hits]
 
 
 def leftover_tokens(text, concepts):
@@ -597,7 +611,184 @@ def apply_criterion(crit, src, time_range=None):
     return {'passed': bool(passed), 'unknown': bool(unknown), 'observed': actual}
 
 
-def normalize_case(case, allow_empty_question=False, case_id_override=None):
+FILE_REF_KEYS = ['file', 'path', 'filename', 'source_file', 'local_path', 'file_path', 'text_file']
+FILE_TEXT_EXTS = ('.txt', '.md', '.markdown', '.csv', '.tsv', '.htm', '.html', '.json', '.jsonl')
+FILE_MAX_BYTES = 4000000
+
+
+def _safe_basename(ref):
+    base = str(ref).replace('\\', '/').rsplit('/', 1)[-1].strip()
+    return base[:160] if base else 'referenced_file'
+
+
+def _html_to_text(text):
+    import html as _html
+    text = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', text)
+    text = re.sub(r'(?s)<[^>]+>', '\n', text)
+    try:
+        text = _html.unescape(text)
+    except Exception:
+        pass
+    return '\n'.join(ln.strip() for ln in text.splitlines() if ln.strip())
+
+
+def _json_segments(segs):
+    out = []
+    if not isinstance(segs, list):
+        return out
+    for i, seg in enumerate(segs, start=1):
+        if isinstance(seg, str) and seg.strip():
+            out.append({'id': f'p{i}', 'text': seg.strip()})
+        elif isinstance(seg, dict):
+            txt = _text_from_value(first_key(seg, TEXT_KEYS + ['text', 'value'], ''))
+            if txt.strip():
+                keep = {k: seg[k] for k in ('id', 'page', 'paragraph', 'section', 'line', 'row') if k in seg}
+                keep.setdefault('id', f'p{i}')
+                keep['text'] = txt.strip()
+                out.append(keep)
+    return out
+
+
+def _file_ref_error(raw, ref, reason):
+    out = copy.deepcopy(raw)
+    for key in FILE_REF_KEYS:
+        out.pop(key, None)
+    out['_referenced_file'] = _safe_basename(ref)
+    out['file'] = _safe_basename(ref)
+    out['status'] = 'error'
+    out['error'] = reason
+    return out
+
+
+def _load_one_referenced(raw, ref, base_dir):
+    if not isinstance(ref, str) or not ref.strip():
+        return None, 'empty_file_reference'
+    ref_s = ref.strip().replace('\\', '/')
+    if '\x00' in ref_s or ref_s.startswith('/') or re.match(r'^[A-Za-z]:', ref_s) or '..' in [p for p in ref_s.split('/') if p]:
+        return None, 'unsupported_file_reference'
+    if base_dir is None:
+        return None, 'referenced_file_unresolved'
+    base_abs = Path(base_dir).resolve()
+    full = (base_abs / ref_s).resolve()
+    try:
+        full.relative_to(base_abs)
+    except ValueError:
+        return None, 'unsupported_file_reference'
+    if not full.is_file():
+        return None, 'referenced_file_not_found'
+    ext = full.suffix.lower()
+    base = _safe_basename(ref_s)
+    if ext == '.pdf':
+        return None, 'pdf_text_not_extracted'
+    if ext not in FILE_TEXT_EXTS:
+        return None, 'unsupported_file_extension'
+    try:
+        with open(str(full), 'rb') as fh:
+            data = fh.read(FILE_MAX_BYTES + 1)
+    except OSError:
+        return None, 'referenced_file_unreadable'
+    over = len(data) > FILE_MAX_BYTES
+    data = data[:FILE_MAX_BYTES]
+    try:
+        content = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        content = data.decode('utf-8', errors='replace')
+    fields = {'_referenced_file': base, 'file': base}
+    if over:
+        fields['_referenced_file_truncated'] = True
+    if ext in ('.htm', '.html'):
+        content = _html_to_text(content)
+        if not content:
+            return None, 'empty_referenced_file'
+        fields['text'] = content
+    elif ext == '.json':
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError:
+            return None, 'referenced_file_unreadable'
+        if isinstance(parsed, dict):
+            for mk in ('title', 'year', 'authors', 'doi', 'venue', 'journal', 'population', 'design', 'study_design', 'url'):
+                if mk in parsed and not raw.get(mk):
+                    raw[mk] = copy.deepcopy(parsed[mk])
+            txt = _extract_source_text(parsed)
+            segs = _json_segments(parsed.get('segments'))
+            if txt:
+                fields['text'] = txt
+            if segs:
+                fields['segments'] = segs
+            if not txt and not segs:
+                fields['text'] = json.dumps(parsed, ensure_ascii=False)
+        else:
+            fields['text'] = json.dumps(parsed, ensure_ascii=False)
+    elif ext == '.jsonl':
+        segs = []
+        for i, line in enumerate([ln.strip() for ln in content.splitlines() if ln.strip()], start=1):
+            txt_line = ''
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                obj = None
+                txt_line = line
+            if isinstance(obj, dict):
+                txt_line = (_extract_source_text(obj) or _text_from_value(first_key(obj, ['value', 'line', 'sentence'], ''))
+                            or json.dumps(obj, ensure_ascii=False))
+            elif isinstance(obj, str):
+                txt_line = obj
+            elif obj is not None:
+                txt_line = json.dumps(obj, ensure_ascii=False)
+            if txt_line.strip():
+                segs.append({'id': f'L{i}', 'text': txt_line.strip()})
+        if not segs:
+            return None, 'empty_referenced_file'
+        fields['segments'] = segs
+    else:
+        if not content.strip():
+            return None, 'empty_referenced_file'
+        fields['text'] = content
+    if not (str(fields.get('text', '')).strip() or fields.get('segments')):
+        return None, 'empty_referenced_file'
+    return fields, None
+
+
+def _load_referenced_files(raw_sources, base_dir):
+    # Resolve relative file references (text/markdown/csv/html/json/jsonl) inside the case directory.
+    loaded = []
+    for item in raw_sources:
+        if not isinstance(item, dict):
+            loaded.append(item)
+            continue
+        ref_key = None
+        for k in FILE_REF_KEYS:
+            if k in item and item.get(k) not in (None, ''):
+                ref_key = k
+                break
+        if ref_key is None:
+            loaded.append(item)
+            continue
+        raw = copy.deepcopy(item)
+        ref_val = raw.pop(ref_key)
+        for k in FILE_REF_KEYS:
+            raw.pop(k, None)
+        if isinstance(ref_val, dict):
+            ref_val = first_key(ref_val, ['name', 'file', 'path', 'filename'], '')
+        has_inline = bool(_extract_source_text(raw).strip()) or bool(isinstance(raw.get('segments'), list) and raw.get('segments'))
+        if has_inline:
+            base = _safe_basename(ref_val) if isinstance(ref_val, str) and ref_val.strip() else ''
+            if base:
+                raw['_referenced_file'] = base
+                raw['file'] = base
+            loaded.append(raw)
+            continue
+        fields, err = _load_one_referenced(raw, ref_val, base_dir)
+        if err:
+            loaded.append(_file_ref_error(raw, ref_val if isinstance(ref_val, str) else '', err))
+        else:
+            raw.update(fields)
+            loaded.append(raw)
+    return loaded
+
+
+def normalize_case(case, allow_empty_question=False, case_id_override=None, base_dir=None):
     if not isinstance(case, dict):
         raise SynthError('case must be a JSON object')
     c = copy.deepcopy(case)
@@ -632,6 +823,7 @@ def normalize_case(case, allow_empty_question=False, case_id_override=None):
             if isinstance(c.get(alt), list):
                 raw_sources = c[alt]
                 break
+    raw_sources = _load_referenced_files(raw_sources, base_dir)
     sources = [normalize_source(r, i) for i, r in enumerate(raw_sources, start=1)]
     duplicates = mark_duplicates(sources)
     includes = normalize_criteria_list(first_key(c, ['inclusion_criteria', 'include_criteria', 'criteria_include', 'inclusion'], []), 'INC', 'include')
@@ -743,19 +935,102 @@ def format_time_range(time_range):
     return 'unspecified'
 
 
+_VERB_EN = (r'(?:improve[sd]?|reduc(?:e[sd]?|tion)|lower(?:s|ed)?|increase[sd]?|enhance[sd]?|affect[s]?|'
+            r'influence[sd]?|impact[s]?|change[sd]?|boost[sd]?|decrease[sd]?|prevent[sd]?|promote[sd]?|'
+            r'lead to|result in|cause[sd]?|predict[sd]?|mitigate[sd]?|modulate[sd]?)')
+_ENTITY_SPLIT_RE = re.compile(r'\b(?:compared\s+(?:with|to)|versus|vs\.?|relative\s+to|and what|and which)\b|相比|对比|以及|\?|？|。', re.I)
+_POP_SPLIT_RE = re.compile(r'\s+(?:in|among)\s+(?:adults|patients|children|women|men|participants|subjects|people|mice|rats|older)\b', re.I)
+
+
+def _clean_entity(text, max_words=8):
+    t = norm_text(text)
+    t = _ENTITY_SPLIT_RE.split(t)[0]
+    t = _POP_SPLIT_RE.split(t)[0]
+    t = t.split(',')[0]
+    words = t.split()
+    if len(words) > max_words:
+        t = ' '.join(words[:max_words])
+    return t.strip(' ,.;:?!()[]"').strip(chr(39))
+
+
+def extract_question_entities(question):
+    # Heuristic extraction of question focus entities (intervention, comparator, outcome, population).
+    raw = norm_text(question)
+    out = {'intervention': '', 'comparator': '', 'outcome': '', 'population': ''}
+    if not raw:
+        return out
+    q = raw.rstrip('?？.。 ')
+    if not is_zh(raw):
+        m = re.search(r'\b(?:does|do|can|could|is|are|will|would|should|did)\s+(.{2,70}?)\s+' + _VERB_EN + r'\s+(.{2,60})', q, re.I)
+        if m:
+            out['intervention'] = _clean_entity(m.group(1))
+            out['outcome'] = _clean_entity(m.group(2))
+        else:
+            m2 = re.search(r'\b(?:effect|effects|impact|influence|role|efficacy|effectiveness)\s+of\s+(.{2,60}?)\s+(?:on|in|for)\s+(.{2,60})', q, re.I)
+            if m2:
+                out['intervention'] = _clean_entity(m2.group(1))
+                out['outcome'] = _clean_entity(m2.group(2))
+            else:
+                m3 = re.search(r'(' + _VERB_EN + r')\s+(?:\w+\s+){0,2}?(.{2,50}?)\s+(?:in|among|for)\s', q, re.I)
+                if m3:
+                    out['outcome'] = _clean_entity(m3.group(2))
+        m = re.search(r'\b(?:compared\s+(?:with|to)|versus|vs\.?|relative\s+to|against)\s+(.{2,60}?)(?:\s*[,;?]|\s+(?:in|among|for)\b|$)', q, re.I)
+        if m:
+            out['comparator'] = _clean_entity(m.group(1))
+        m = re.search(r'\b(?:in|among)\s+([^,;?]{3,70})', q, re.I)
+        if m:
+            out['population'] = _clean_entity(m.group(1), 10)
+    else:
+        m = re.search(r'(?:^|[,;:!?、\s])([^,;:!?]{2,30}?)(?:相比|对比|较|与)([^,;:!?]{2,30}?)(?:能否|是否|能|可以|可|会|显著|更有效|更)?(?:地)?(?:更有效|有效)?(?:地)?(?:降低|提高|改善|减少|增加|增强|提升|影响|调节|缓解)([^,;:!?]{1,30})', q)
+        if m:
+            out['intervention'] = _clean_entity(m.group(1))
+            out['comparator'] = _clean_entity(m.group(2))
+            out['outcome'] = _clean_entity(m.group(3))
+        else:
+            m = re.search(r'(?:能否|是否|能|可以|会|显著|更有效|有效|地)*(?:降低|提高|改善|减少|增加|增强|提升|影响|调节|缓解)([^,;:!?]{1,30})', q)
+            if m:
+                out['outcome'] = _clean_entity(m.group(1))
+            if not out['intervention']:
+                m = re.search(r'(?:^|[,;:!?\s])([^,;:!?]{2,30}?)(?:相比|对比)', q)
+                if m:
+                    out['intervention'] = _clean_entity(m.group(1))
+        m = re.search(r'在([^,;:!?]{2,30}?)(?:中|患者|人群|成人)', raw)
+        if m:
+            out['population'] = _clean_entity(m.group(1))
+        if not out['intervention']:
+            m = re.search(r'([^,;:!?]{2,30}?)(?:相比|对比)', q)
+            if m:
+                out['intervention'] = _clean_entity(m.group(1))
+    return out
+
+
 def parse_features(nc):
     q = nc['question']
     low = norm_text(q).lower()
     concepts = concepts_in(low)
-    focus = [c for c in concepts if c in ENTITY_CONCEPTS]
-    if not focus:
-        focus = [c for c in concepts if c not in META_CONCEPTS]
+    entities = extract_question_entities(q)
+    fam_concepts = [c for c in concepts if c in OUTCOME_FAMILIES]
+    outcome_like = fam_concepts or [c for c in concepts if c == 'safety']
+    ent_concepts = [c for c in concepts if c in ENTITY_CONCEPTS and c not in ('placebo', 'diabetes')]
+    non_meta = [c for c in concepts if c not in META_CONCEPTS]
+    focus = []
+    for c in outcome_like + ent_concepts + non_meta:
+        if c not in focus:
+            focus.append(c)
     if not focus:
         toks = [w for w in tokenize(low) if len(w) >= 3 and w not in STOP_EN][:4]
         focus = toks or ['evidence']
     outcomes = [fam for fam, phrases in OUTCOME_FAMILIES.items() if any(phrase_in(low, p) for p in phrases)]
     if not outcomes:
         outcomes = [c for c in focus if c in OUTCOME_FAMILIES]
+    if not outcomes:
+        qfam = detect_family(low)
+        if qfam == 'general' and entities.get('outcome'):
+            toks = [w for w in re.findall(r'[a-z][a-z\-]+', entities['outcome'].lower()) if w not in STOP_PHRASE and w not in STOP_EN and len(w) > 2]
+            if toks:
+                qfam = '_'.join(toks[:3])
+        if qfam != 'general':
+            outcomes = [qfam]
     zh = is_zh(q)
     q_low = low
     deliverables = []
@@ -790,6 +1065,12 @@ def parse_features(nc):
         'asks_conflict': asks_conflict,
         'deliverables': deliverables,
         'language': 'zh' if zh else 'en',
+        'primary_outcome': focus[0] if focus else '',
+        'entities': entities,
+        'intervention': entities.get('intervention', ''),
+        'comparator': entities.get('comparator', ''),
+        'outcome_phrase': entities.get('outcome', ''),
+        'population': entities.get('population', ''),
     }
     task_profile = {
         'question_language': 'zh' if zh else 'en',
@@ -803,10 +1084,11 @@ def parse_features(nc):
         'constraints_provided': bool(nc.get('constraints_raw')),
         'candidates_provided': bool(nc.get('candidates_raw')),
         'source_count_raw': len(nc.get('sources', [])),
+        'question_entities': entities,
     }
     task_profile['task_types'] = [d for d in deliverables if d in ('screening_protocol', 'bounded_proposal', 'trend_analysis')]
     return {'low': low, 'concepts': concepts, 'focus': focus, 'outcomes': outcomes, 'zh': zh,
-            'slots': slots, 'task_profile': task_profile,
+            'slots': slots, 'task_profile': task_profile, 'entities': entities,
             'asks_mechanism': asks_mechanism, 'asks_safety': asks_safety, 'asks_gap': asks_gap,
             'asks_conflict': asks_conflict}
 
@@ -831,15 +1113,24 @@ def build_focus(nc, feats=None):
 
 def build_terms(nc, feats=None):
     feats = feats or parse_features(nc)
-    zh = feats['zh']
     focus = feats['focus'][:4]
-    terms = [_term('concept', c) for c in focus]
+    terms = [_term('concept', c) if c in CONCEPTS else _term('phrase', str(c)) for c in focus]
+    ents = feats.get('entities') or {}
+    for key in ('intervention', 'comparator', 'outcome'):
+        raw = norm_text(ents.get(key, ''))
+        val = raw.lower()
+        if not val or len(val) < 3:
+            continue
+        labels = [norm_text(render_term(t, feats['zh'])).lower() for t in terms]
+        if any(val == lb or (lb and len(lb) >= 2 and lb in val) for lb in labels):
+            continue
+        terms.append(_term('phrase', raw))
     for extra in ['comparison', 'effect', 'noeffect', 'boundary']:
         if extra in feats['concepts'] and extra not in focus:
             terms.append(_term('concept', extra))
     if not terms:
-        for w in focus:
-            terms.append(_term('phrase', w))
+        for w in (focus or feats['focus']):
+            terms.append(_term('phrase', str(w)))
     return terms
 
 
@@ -880,26 +1171,58 @@ def decompose(nc, feats=None):
     elif pop_m:
         pop = pop_m.group(1).strip()
     base = f"{label} ({tr_txt})" if tr else label
+    ent = feats.get('entities') or {}
+    inter = norm_text(ent.get('intervention'))
+    comp = norm_text(ent.get('comparator'))
+    outc = norm_text(ent.get('outcome')) or label
+    if zh:
+        qtxt = {
+            'scope': (f"范围与定义：现有材料覆盖哪些人群、干预/对照与结局？针对{inter}与{comp or '对照'}在{outc}上的比较（{tr_txt}）。"
+                      if inter else f"范围与定义：现有材料覆盖哪些人群、比较与结局？聚焦{label}（{tr_txt}）。"),
+            'mechanism': (f"机制：来源如何解释{inter}影响{outc}的机制或中介路径？"
+                          if inter else f"机制：来源对{label}给出了哪些机制或中介路径的解释？"),
+            'effect': (f"效应：{inter}相比{comp or '对照'}对{outc}的方向、幅度与确定性如何（{tr_txt}）？"
+                       if inter else f"效应：证据对{label}的方向、幅度与确定性是什么（{tr_txt}）？"),
+            'conflict': (f"冲突与一致性：来源在{outc}上（{inter}对比{comp or '对照'}）哪里不一致，哪些研究层面因素可解释分歧？"
+                         if inter else f"冲突与一致性：来源在{label}上哪里不一致，哪些研究层面因素可解释分歧？"),
+            'gap': (f"证据空白与边界：{inter}与{outc}方面还有什么未知或研究不足？"
+                    if inter else f"证据空白与边界：{label}方面还有什么未知或研究不足？"),
+        }
+    else:
+        qtxt = {
+            'scope': (f"Scope and definitions: which populations, comparators and outcomes does the supplied evidence cover for {inter} versus {comp or 'comparator'} on {outc} ({tr_txt})?"
+                      if inter else f"Scope and definitions: which populations, comparisons and outcomes are covered by the evidence on {base}?"),
+            'mechanism': (f"Mechanism: what mechanisms or mediators explain the reported effect of {inter} on {outc}?"
+                          if inter else f"Mechanism: what mechanisms or mediators explain effects on {base}?"),
+            'effect': (f"Effect: what are the direction, magnitude and certainty of the quantitative effect of {inter} versus {comp or 'comparator'} on {outc} ({tr_txt})?"
+                       if inter else f"Effect: what is the direction, magnitude and certainty of the quantitative effect on {base}?"),
+            'conflict': (f"Conflict and consistency: where do sources disagree on {outc} for {inter} versus {comp or 'comparator'}, and which study-level factors explain the disagreement?"
+                         if inter else f"Conflict and consistency: where do sources disagree on {base}, and which study-level factors explain the disagreement?"),
+            'gap': (f"Evidence gaps and boundaries: what remains unknown or under-studied about {inter} and {outc}?"
+                    if inter else f"Evidence gaps and boundaries: what remains unknown or under-studied about {base}?"),
+        }
 
     def mk(sid, dim, role, text, deps, terms):
         return {'sub_question_id': sid, 'dimension': dim, 'role': role, 'question': text,
                 'depends_on': deps, 'terms': terms, 'answer_status': 'pending'}
 
-    f_terms = [_term('concept', c) for c in focus] or [_term('phrase', 'evidence')]
-    sq1 = mk('SQ1', 'scope', 'scoping',
-             f"Scope and definitions: which populations, comparisons and outcomes are covered by the evidence on {base}?",
+    f_terms = [_term('concept', c) if c in CONCEPTS else _term('phrase', str(c)) for c in focus] or [_term('phrase', 'evidence')]
+    _labels = [norm_text(render_term(t, zh)).lower() for t in f_terms]
+    for _key in ('intervention', 'comparator', 'outcome'):
+        _raw = norm_text(ent.get(_key))
+        _val = _raw.lower()
+        if _val and len(_val) >= 3 and not any(_val == lb or (lb and len(lb) >= 2 and lb in _val) for lb in _labels):
+            f_terms.append(_term('phrase', _raw))
+            _labels.append(_val)
+    sq1 = mk('SQ1', 'scope', 'scoping', qtxt['scope'],
              [], f_terms + [_term('concept', 'comparison')] if 'comparison' not in focus else f_terms)
-    sq2 = mk('SQ2', 'mechanism', 'mechanism',
-             f"Mechanism: what mechanisms or mediators explain effects on {base}?",
+    sq2 = mk('SQ2', 'mechanism', 'mechanism', qtxt['mechanism'],
              ['SQ1'], f_terms + [_term('concept', 'mechanism')])
-    sq3 = mk('SQ3', 'effect', 'effect',
-             f"Effect: what is the direction, magnitude and certainty of the quantitative effect on {base}?",
+    sq3 = mk('SQ3', 'effect', 'effect', qtxt['effect'],
              ['SQ1'], f_terms + [_term('concept', 'effect'), _term('concept', 'quantity')])
-    sq4 = mk('SQ4', 'conflict', 'conflict',
-             f"Conflict and consistency: where do sources disagree on {base}, and which study-level factors explain the disagreement?",
+    sq4 = mk('SQ4', 'conflict', 'conflict', qtxt['conflict'],
              ['SQ2', 'SQ3'], f_terms + [_term('concept', 'noeffect'), _term('concept', 'boundary')])
-    sq5 = mk('SQ5', 'gap', 'gap',
-             f"Evidence gaps and boundaries: what remains unknown or under-studied about {base}?",
+    sq5 = mk('SQ5', 'gap', 'gap', qtxt['gap'],
              ['SQ2', 'SQ3', 'SQ4'], f_terms + [_term('concept', 'gap')])
     sqs = [sq1, sq2, sq3, sq4, sq5]
     operational = []
@@ -925,7 +1248,7 @@ def decompose(nc, feats=None):
             oq_i += 1
     slots = copy.deepcopy(feats['slots'])
     slots['question_type'] = 'prospective_protocol_and_synthesis' if feats['slots']['deliverables'] != ['evidence_synthesis'] else 'evidence_synthesis'
-    slots['population'] = pop
+    slots['population'] = pop or (feats.get('entities') or {}).get('population', '')
     return {'sub_questions': sqs, 'slots': slots, 'question_types': feats['slots']['deliverables'],
             'operational_questions': operational, 'task_profile': feats['task_profile']}
 
@@ -1022,10 +1345,12 @@ def plan_searches(nc, decomposition):
 # ---------------------------------------------------------------------------
 LOWER_IS_BETTER = {'hba1c', 'weight', 'inflammation', 'mortality', 'cost', 'latency'}
 HIGHER_IS_BETTER = {'remission', 'response', 'capacity', 'efficiency', 'yield', 'stability', 'accuracy', 'strength'}
-NOEFFECT_PATTERNS = ['no significant difference', 'no significant', 'not significant', 'no difference', 'no benefit',
-                     'no effect', 'no improvement', 'failed to improve', 'failed to show', 'did not improve',
-                     'not improved', 'ineffective', 'not superior', 'comparable', 'equivalent', 'similar',
-                     'declined', 'decline', '无显著差异', '无差异', '无效', '无改善', '相当']
+NOEFFECT_PATTERNS = ['no significant difference', 'no significant', 'not significant', 'no statistically significant',
+                     'not statistically significant', 'no difference', 'no benefit', 'no change', 'no detectable',
+                     'no effect', 'no improvement', 'unchanged', 'did not differ', 'did not change', 'failed to improve',
+                     'failed to show', 'did not improve', 'not improved', 'ineffective', 'not superior', 'comparable',
+                     'equivalent', 'similar', 'declined', 'decline', '无显著差异', '无统计学差异', '无明显差异',
+                     '无差异', '未见差异', '无效', '无改善', '相当']
 NUM_RE = r'[-+]?\d+(?:\.\d+)?'
 
 
@@ -1046,11 +1371,13 @@ def detect_family(low):
     return 'general'
 
 
-def extract_metrics(text):
+def extract_metrics(text, family_hint=None):
     raw = norm_text(text)
     low = raw.lower()
     low = low.replace('≤', '<=').replace('≥', '>=').replace('–', '-').replace('—', '-')
     family = detect_family(low)
+    if family_hint and family_hint not in OUTCOME_FAMILIES and family != 'safety' and family not in OUTCOME_FAMILIES:
+        family = family_hint
     out = {'metric': 'qualitative', 'value': None, 'unit': '', 'ci_low': None, 'ci_high': None,
            'sample_size': None, 'study_count': None, 'p_value': None, 'effect_phrase': '',
            'metric_family': family, 'direction': 'supports', 'significant': 'not_reported',
@@ -1231,6 +1558,7 @@ def analyze_corpus(nc, feats):
     evidence = []
     ev_counter = 0
     subq_ids = ['SQ1', 'SQ2', 'SQ3', 'SQ4', 'SQ5']
+    hint = feats['outcomes'][0] if feats.get('outcomes') else None
     for src in nc['sources']:
         if src['id'] not in included_by_id:
             continue
@@ -1242,7 +1570,7 @@ def analyze_corpus(nc, feats):
             units.append({'text': src['text'], 'segment_id': None, 'locator': src['locator'], 'ref': 'source'})
         for unit in units:
             for (st, en, sent) in split_sentences(unit['text']):
-                m = extract_metrics(sent)
+                m = extract_metrics(sent, family_hint=hint)
                 rel = extract_relations(sent)
                 low = norm_text(sent).lower()
                 gap_sentence = any(phrase_in(low, p) for p in GAP_SENTENCE_RE)
@@ -1999,7 +2327,7 @@ def build_gaps(nc, feats, decomp, plan, analysis, conflicts=None, proposal=None,
             'statement': f"Record {f['source_id']} could not be retrieved ({f['reason']}); its evidence is missing and was not fabricated.",
             'basis': f"1 failed retrieval ({f['source_id']}: {f['reason']}) among {analysis['accounting']['total_records']} identified records",
             'basis_type': 'source_failure',
-            'counts': {'failed_sources': 1, 'total_records': analysis['accounting']['total_records'],
+            'counts': {'failed_sources': len(failed), 'total_records': analysis['accounting']['total_records'],
                        'failed_source_ids': [f['source_id']]},
             'related_query_ids': [], 'evidence_ids': [], 'data_based': True,
             'suggested_next_step': f"Obtain an accessible full text for {f['source_id']} (reason: {f['reason']}) before drawing conclusions that depend on it.",
@@ -2091,9 +2419,32 @@ def _grade_rows(rows, status):
     return 'low', f"single source ({next(iter(designs), 'design unreported')}) without independent replication", consistency
 
 
+def _ev_value_text(e):
+    if e.get('effect_phrase'):
+        return _shorten(e['effect_phrase'], 110)
+    if e.get('has_quantitative') and e.get('value') is not None:
+        unit = e.get('unit') or ''
+        ci = ''
+        if e.get('ci_low') is not None and e.get('ci_high') is not None:
+            ci = f" 95%CI [{_fmt_num(e['ci_low'])}, {_fmt_num(e['ci_high'])}]"
+        return f"{e['metric']} {_fmt_num(e['value'])}{unit}{ci}"
+    return _shorten(e['quote'], 90)
+
+
+def _side_brief(rows, limit=4):
+    parts = []
+    for e in rows[:limit]:
+        yr = e.get('year') if e.get('year') else 'n.d.'
+        parts.append(f"{_ev_value_text(e)} [{e['evidence_id']}, {e['source_id']}, {yr}]")
+    if len(rows) > limit:
+        parts.append(f"(+{len(rows) - limit} more)")
+    return '; '.join(parts) if parts else 'none'
+
+
 def build_claims(nc, feats, decomp, analysis, conflicts):
     zh = feats['zh']
     evidence = analysis['evidence']
+    ev_by_id = {e['evidence_id']: e for e in evidence}
     label_map = {'hba1c': 'HbA1c', 'fasting': '间歇性禁食' if zh else 'intermittent fasting'}
     claims = []
     for i, sq in enumerate(decomp['sub_questions'], start=1):
@@ -2116,13 +2467,54 @@ def build_claims(nc, feats, decomp, analysis, conflicts):
         n_sources = len({e['source_id'] for e in rows})
         quant_rows = [e for e in rows if e.get('has_quantitative')]
         if status == 'conflicting':
-            cf_txt = '; '.join(f"{c['conflict_id']} on {c['metric_family']} ({c['kind']})" for c in relevant_conflicts)
-            if zh:
-                statement = (f"关于{label_map.get(fam_label, fam_label)}的证据存在不一致：{cf_txt}；"
-                             f"支持与矛盾证据并列保留，未强行合并为单边结论。")
+            cf_txt = '; '.join(f"{c['conflict_id']} on {fam_label} ({c['kind']})" for c in relevant_conflicts)
+            disp = label_map.get(fam_label) or (_concept_label(fam_label, zh) if fam_label in CONCEPTS else str(fam_label).replace('_', ' '))
+            first_cf = relevant_conflicts[0]
+            cf_sup_rows = [ev_by_id[i] for i in first_cf.get('supporting_evidence_ids', []) if i in ev_by_id]
+            cf_con_rows = [ev_by_id[i] for i in first_cf.get('contradicting_evidence_ids', []) if i in ev_by_id]
+            sup_txt = _side_brief(cf_sup_rows, 4)
+            con_txt = _side_brief(cf_con_rows, 4)
+            cf_sup_src = ', '.join(first_cf.get('supporting_sources', []))
+            cf_con_src = ', '.join(first_cf.get('contradicting_sources', []))
+            cf_factors = ', '.join(first_cf.get('scope_factors', [])) or ('无元数据可解释因素' if zh else 'no metadata-level factor identified')
+            cf_ci = (first_cf.get('quantitative_comparison') or {}).get('assessment', '')
+            dim = sq['dimension']
+            if dim == 'scope':
+                inc_years = safe_span(sorted({s['year'] for s in analysis['included_sources'] if s.get('year')}))
+                if zh:
+                    statement = (f"范围与定义：纳入{len(analysis['included_sources'])}篇来源、抽取{len(evidence)}条带精确原文跨度的证据（年份{inc_years}）；"
+                                 f"但在{disp}上来源结论不一致（{cf_txt}）。支持方：{sup_txt}；反对方：{con_txt}。该分歧不强行合并为单边结论。")
+                else:
+                    statement = (f"Scope and definitions: {len(analysis['included_sources'])} source(s) were included and {len(evidence)} exact-span evidence row(s) extracted "
+                                 f"(years {inc_years}); however, the sources disagree on {disp} ({cf_txt}). Supporting side: {sup_txt}. "
+                                 f"Contradicting side: {con_txt}. The disagreement is not collapsed into a single scope statement.")
+            elif dim == 'mechanism':
+                mechs = [e['mechanism_phrase'] or _shorten(e['quote'], 90) for e in rows if e.get('mechanism')]
+                m_txt = '; '.join(_shorten(m, 100) for m in mechs[:2]) or ('来源未给出明确机制陈述' if zh else 'no explicit mechanism statement in these rows')
+                if zh:
+                    statement = (f"机制：来源提出的机制线索为{m_txt}；但{disp}上的证据本身存在冲突（{cf_txt}），因此机制解释仅为来源陈述、仍属暂定。"
+                                 f"支持方：{sup_txt}；反对方：{con_txt}。")
+                else:
+                    statement = (f"Mechanism: sources propose {m_txt}; however, the evidence on {disp} is itself conflicting ({cf_txt}), so this explanation stays "
+                                 f"tentative and is not a verified causal pathway. Supporting side: {sup_txt}. Contradicting side: {con_txt}.")
+            elif dim == 'conflict':
+                if zh:
+                    statement = (f"冲突与一致性：{first_cf['conflict_id']}（{disp}，{first_cf['kind']}）显示{len(first_cf.get('supporting_sources', []))}篇支持来源（{cf_sup_src}）"
+                                 f"与{len(first_cf.get('contradicting_sources', []))}篇矛盾来源（{cf_con_src}）结论不一致。支持方：{sup_txt}；反对方：{con_txt}。"
+                                 f"可解释差异的研究层面因素：{cf_factors}；置信区间比较：{cf_ci or 'unavailable'}。处理：双方并列保留、不强行合并。")
+                else:
+                    statement = (f"Conflict and consistency: {first_cf['conflict_id']} ({disp}, {first_cf['kind']}) pits {len(first_cf.get('supporting_sources', []))} supporting source(s) "
+                                 f"({cf_sup_src}) against {len(first_cf.get('contradicting_sources', []))} contradicting source(s) ({cf_con_src}). Supporting side: {sup_txt}. "
+                                 f"Contradicting side: {con_txt}. Candidate study-level factors: {cf_factors}; confidence-interval comparison: {cf_ci or 'unavailable'}. "
+                                 f"Handling: both sides presented unresolved.")
             else:
-                statement = (f"Evidence on {fam_label} is inconsistent: {cf_txt}; supporting and contradicting evidence are "
-                             f"presented side by side and not resolved to one side.")
+                if zh:
+                    statement = (f"效应：关于{disp}的证据存在冲突（{cf_txt}），不能归并为单一方向或合并估计。支持方：{sup_txt}；反对方：{con_txt}。"
+                                 f"共{len(rows)}条证据（支持{len(cf_sup_rows)}条、矛盾{len(cf_con_rows)}条、定量{len(quant_rows)}条，来自{n_sources}篇来源），均带原文引用并列保留。")
+                else:
+                    statement = (f"Effect: evidence on {disp} is conflicting ({cf_txt}); the effect cannot be reduced to a single direction or pooled estimate. "
+                                 f"Supporting rows: {sup_txt}. Contradicting rows: {con_txt}. All {len(rows)} row(s) "
+                                 f"({len(cf_sup_rows)} supporting vs {len(cf_con_rows)} contradicting, {len(quant_rows)} quantitative, {n_sources} source(s)) are kept with verbatim quotes.")
         elif status == 'insufficient_evidence':
             if zh:
                 statement = f"当前证据集不足以回答“{sq['question']}”：无可用证据行，无法作答，需要补充检索或新证据。"
@@ -2156,13 +2548,20 @@ def build_claims(nc, feats, decomp, analysis, conflicts):
             else:
                 signs = []
                 if quant_rows:
-                    vals = '; '.join(_shorten(e['effect_phrase'] or f"{e['metric']} {_fmt_num(e['value'])}{e['unit']}", 90) for e in quant_rows[:4])
+                    vals = '; '.join(_ev_value_text(e) + f" [{e['evidence_id']}, {e['source_id']}]" for e in quant_rows[:4])
                     signs.append(vals)
-                if zh:
-                    statement = (f"关于{label_map.get(fam_label, fam_label)}，{len(rows)}条证据（{n_sources}篇来源，{len(quant_rows)}条定量）"
+                disp = label_map.get(fam_label) or (_concept_label(fam_label, zh) if fam_label in CONCEPTS else str(fam_label).replace('_', ' '))
+                if dim == 'conflict':
+                    if zh:
+                        statement = (f"冲突与一致性（{len(rows)}条、{n_sources}篇来源）：未检测到方向相反的直接冲突；相关证据：{'；'.join(signs) if signs else '均为定性陈述'}。")
+                    else:
+                        statement = (f"Conflict and consistency ({len(rows)} row(s), {n_sources} source(s)): no direct direction conflict was detected; "
+                                     f"related evidence: {'; '.join(signs) if signs else 'qualitative statements only'}.")
+                elif zh:
+                    statement = (f"关于{disp}，{len(rows)}条证据（{n_sources}篇来源，{len(quant_rows)}条定量）"
                                  f"方向一致地支持回答：{'；'.join(signs) if signs else '均为定性证据'}。")
                 else:
-                    statement = (f"On {fam_label}, {len(rows)} evidence row(s) from {n_sources} source(s) ({len(quant_rows)} quantitative) "
+                    statement = (f"On {disp}, {len(rows)} evidence row(s) from {n_sources} source(s) ({len(quant_rows)} quantitative) "
                                  f"consistently support the answer: {'; '.join(signs) if signs else 'qualitative statements only'}.")
         grade, basis, consistency = _grade_rows(rows, status)
         claim_type = 'insufficient' if not rows else ('inference' if (status == 'conflicting' or n_sources >= 2) else 'material_fact')
@@ -2203,6 +2602,89 @@ def safe_span(years):
     if not years:
         return 'unreported'
     return f"{years[0]}-{years[-1]}" if len(years) > 1 else str(years[0])
+
+
+def build_direct_answer(nc, feats, analysis, evidence, conflicts, claims, gaps, proposal, trend):
+    # Question-specific answer brief placed near the top of the result for direct consumption.
+    zh = feats['zh']
+    label_map = {'hba1c': 'HbA1c'}
+    by_claim = {cl['dimension']: cl for cl in claims}
+    ev_by_id = {e['evidence_id']: e for e in evidence}
+    n_inc = len(analysis['included_sources'])
+    sentences = []
+    if not evidence:
+        sentences.append('当前材料中未抽取到可用证据行，无法作答；下文列出检索空白与不可用来源。' if zh else
+                         'No usable evidence rows could be extracted from the supplied material, so the question cannot be answered; retrieval gaps and unavailable sources are listed below.')
+    else:
+        if zh:
+            sentences.append(f"证据基础：从{analysis['accounting']['total_records']}条记录中纳入{n_inc}篇来源，抽取{len(evidence)}条带精确原文跨度的证据行。")
+        else:
+            sentences.append(f"Evidence base: {n_inc} source(s) of {analysis['accounting']['total_records']} record(s) yield {len(evidence)} evidence row(s) with exact verbatim spans.")
+        if conflicts:
+            for c in conflicts[:3]:
+                sup_rows = [ev_by_id[i] for i in c['supporting_evidence_ids'] if i in ev_by_id]
+                con_rows = [ev_by_id[i] for i in c['contradicting_evidence_ids'] if i in ev_by_id]
+                disp = label_map.get(c['metric_family']) or (_concept_label(c['metric_family'], zh) if c['metric_family'] in CONCEPTS else str(c['metric_family']).replace('_', ' '))
+                if zh:
+                    sentences.append(f"关键分歧：{disp}上存在未消解冲突（{c['conflict_id']}，{c['kind']}）。支持方：{_side_brief(sup_rows, 2)}；反对方：{_side_brief(con_rows, 2)}。双方证据并列保留，未强行合并。")
+                else:
+                    sentences.append(f"Key disagreement: evidence on {disp} conflicts ({c['conflict_id']}, {c['kind']}). Supporting: {_side_brief(sup_rows, 2)}. Contradicting: {_side_brief(con_rows, 2)}. Both sides are kept unresolved.")
+        else:
+            eff = by_claim.get('effect')
+            if eff and eff['status'] == 'supported':
+                sentences.append(_shorten(eff['statement'], 420))
+        mech = by_claim.get('mechanism')
+        if mech and mech.get('evidence_ids'):
+            mechs = [ev_by_id[i].get('mechanism_phrase') or _shorten(ev_by_id[i]['quote'], 90) for i in mech['evidence_ids'][:2] if i in ev_by_id]
+            if zh:
+                sentences.append(f"机制线索：{'；'.join(_shorten(m, 100) for m in mechs)}（来源陈述，未做因果验证）。")
+            else:
+                sentences.append(f"Mechanism clues: {'; '.join(_shorten(m, 100) for m in mechs)} (source-stated, not causally verified).")
+        if gaps:
+            gtypes = []
+            for g in gaps:
+                if g['type'] not in gtypes:
+                    gtypes.append(g['type'])
+            first_gap = _shorten(gaps[0].get('statement', ''), 160)
+            if zh:
+                sentences.append(f"证据空白：{len(gaps)}项数据驱动空白（{('、'.join(gtypes))}），例如：{first_gap}。")
+            else:
+                sentences.append(f"Evidence gaps: {len(gaps)} data-derived gap(s) ({', '.join(gtypes)}), e.g. {first_gap}.")
+        if trend and trend.get('requested') and trend.get('series'):
+            ser = '; '.join(f"{x['year']}:{x['included_sources']}" for x in trend['series'])
+            missing = ', '.join(str(y) for y in trend.get('missing_years', []) or [])
+            if zh:
+                sentences.append(f"年度趋势：各年纳入来源数 {ser}" + (f"；缺失年份 {missing}" if missing else '') + "。")
+            else:
+                sentences.append(f"Yearly trend: included sources per year {ser}" + (f"; missing years {missing}" if missing else '') + ".")
+        if proposal.get('candidates'):
+            sentences.append(('约束情景：' if zh else 'Bounded scenario: ') + _shorten(proposal.get('bounded_statement', ''), 420))
+    short_answer = ' '.join(sentences)
+    key_findings = []
+    for cl in claims:
+        key_findings.append({'claim_id': cl['claim_id'], 'sub_question_id': cl['sub_question_id'], 'dimension': cl['dimension'],
+                             'finding': _shorten(cl['statement'], 320), 'status': cl['status'],
+                             'strength_grade': cl['evidence_strength'], 'evidence_ids': list(cl['evidence_ids'])})
+    conflict_summary = []
+    for c in conflicts:
+        conflict_summary.append({'conflict_id': c['conflict_id'], 'metric_family': c['metric_family'], 'kind': c['kind'],
+                                 'supporting_sources': list(c['supporting_sources']),
+                                 'contradicting_sources': list(c['contradicting_sources']),
+                                 'scope_factors': list(c['scope_factors']), 'handling': c['handling'],
+                                 'summary': _shorten(c['summary'], 360)})
+    gap_summary = [{'gap_id': g['gap_id'], 'type': g['type'], 'statement': _shorten(g['statement'], 240),
+                    'suggested_next_step': _shorten(g.get('suggested_next_step', ''), 160)} for g in gaps]
+    return {
+        'short_answer': short_answer,
+        'key_findings': key_findings,
+        'conflict_summary': conflict_summary,
+        'gap_summary': gap_summary,
+        'recommended_id': proposal.get('recommended_id'),
+        'bounded_statement': _shorten(proposal.get('bounded_statement', ''), 420),
+        'usage_note': 'short_answer answers the research question from the supplied corpus only; every finding maps to evidence_ids whose verbatim quote and char span live in evidence_matrix.evidence',
+        'evidence_rows': len(evidence),
+        'sources_included': n_inc,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -3098,14 +3580,14 @@ def verify_result(result, nc, case_id_override_done=False, check_stored=True):
 def verify_file(result_path, case_path, allow_empty_question=False):
     result = load_json(result_path)
     case = load_json(case_path)
-    nc = normalize_case(case, allow_empty_question=allow_empty_question)
+    nc = normalize_case(case, allow_empty_question=allow_empty_question, base_dir=str(Path(case_path).resolve().parent))
     override = any(isinstance(c, dict) and 'case_id overridden' in str(c.get('note', '')) for c in (result.get('changes') or []))
     return verify_result(result, nc, case_id_override_done=override)
 
 
-def inspect_case(case):
+def inspect_case(case, base_dir=None):
     '''Human-readable summary printed by the inspect CLI command.'''
-    nc = normalize_case(case)
+    nc = normalize_case(case, base_dir=base_dir)
     feats = parse_features(nc)
     analysis = analyze_corpus(nc, feats)
     included, excluded, failed, duplicates = analysis['included_sources'], analysis['excluded'], analysis['failed'], analysis['duplicates']
@@ -3330,6 +3812,19 @@ def _shorten_fields(result):
 
     review = result.get('review') if isinstance(result.get('review'), dict) else {}
     cut(review, 'narrative', 4000)
+    cut(review, 'executive_summary', 1200)
+    synth_obj = result.get('synthesis') if isinstance(result.get('synthesis'), dict) else {}
+    da = synth_obj.get('direct_answer') if isinstance(synth_obj.get('direct_answer'), dict) else {}
+    cut(da, 'short_answer', 1200)
+    cut(da, 'bounded_statement', 300)
+    cut(da, 'usage_note', 200)
+    for kf in da.get('key_findings', []) or []:
+        cut(kf, 'finding', 220)
+    for cs in da.get('conflict_summary', []) or []:
+        cut(cs, 'summary', 220)
+    for gs in da.get('gap_summary', []) or []:
+        cut(gs, 'statement', 200)
+        cut(gs, 'suggested_next_step', 140)
     for t in review.get('themes', []) or []:
         cut(t, 'label', 80)
     for t in review.get('outcome_themes', []) or []:
@@ -3775,8 +4270,33 @@ def emergency_result(case, exc, case_id_override=None):
 # ---------------------------------------------------------------------------
 # pipeline driver
 # ---------------------------------------------------------------------------
-def run_case(case, allow_empty_question=False, case_id_override=None, ingest_meta=None):
-    nc = normalize_case(case, allow_empty_question=allow_empty_question, case_id_override=case_id_override)
+_RESULT_ORDER = ['case_id', 'status', 'research_question', 'output_contract', 'summary', 'synthesis', 'review',
+                 'conflicts', 'gaps', 'bounded_proposal', 'protocol', 'trend', 'evidence_matrix', 'uncertainty',
+                 'decomposition', 'search_plan', 'tool_ledger', 'task_profile', 'run_meta', 'changes', 'schema',
+                 'error', 'verification', 'output_budget', 'output_guard']
+
+
+def _order_result(result):
+    # Readability: decision-ready fields near the top; output_contract keys follow the contract object.
+    if not isinstance(result, dict):
+        return result
+    contract = result.get('output_contract') if isinstance(result.get('output_contract'), dict) else {}
+    ordered = {}
+    for key in _RESULT_ORDER:
+        if key in result:
+            ordered[key] = result[key]
+        if key == 'output_contract':
+            for ck in contract:
+                if ck in result and ck not in ordered:
+                    ordered[ck] = result[ck]
+    for key, val in result.items():
+        if key not in ordered:
+            ordered[key] = val
+    return ordered
+
+
+def run_case(case, allow_empty_question=False, case_id_override=None, ingest_meta=None, base_dir=None):
+    nc = normalize_case(case, allow_empty_question=allow_empty_question, case_id_override=case_id_override, base_dir=base_dir)
     feats = parse_features(nc)
     decomp = decompose(nc, feats)
     plan = plan_searches(nc, decomp)
@@ -3788,7 +4308,12 @@ def run_case(case, allow_empty_question=False, case_id_override=None, ingest_met
     trend = build_trend(nc, analysis, analysis['evidence'], feats)
     proposal = build_bounded_proposal(nc, feats, analysis, analysis['evidence'], conflicts)
     gaps = build_gaps(nc, feats, decomp, plan, analysis, conflicts, proposal, trend)
+    direct = build_direct_answer(nc, feats, analysis, analysis['evidence'], conflicts, claims, gaps, proposal, trend)
     review = build_review(nc, feats, decomp, plan, analysis, analysis['evidence'], conflicts, claims, gaps, protocol, proposal, trend)
+    review['executive_summary'] = direct['short_answer']
+    _narr = direct['short_answer'] + '\n\n' + review['narrative']
+    review['narrative'] = _narr
+    review['abstract'] = _narr
     uncertainty = build_uncertainty(nc, feats, decomp, analysis, conflicts, gaps, claims, protocol, proposal, trend)
     ledger = build_ledger(nc, decomp, plan, analysis, conflicts, claims, gaps, protocol, proposal, trend, review)
     evidence = analysis['evidence']
@@ -3817,7 +4342,7 @@ def run_case(case, allow_empty_question=False, case_id_override=None, ingest_met
         type_counts[c['claim_type']] = type_counts.get(c['claim_type'], 0) + 1
     type_counts['total'] = len(claims)
     synth = {
-        'summary': syn_summary, 'claims': claims,
+        'summary': syn_summary, 'direct_answer': direct, 'claims': claims,
         'epistemic_breakdown': type_counts,
         'status_counts': {s: sum(1 for c in claims if c['status'] == s) for s in SCHEMA_ENUMS['claim_status']},
         'strength_distribution': {g: sum(1 for c in claims if c['evidence_strength'] == g) for g in SCHEMA_ENUMS['strength_grade']},
@@ -3909,6 +4434,7 @@ def run_case(case, allow_empty_question=False, case_id_override=None, ingest_met
                 break
             ob['final_bytes'] = real
             ob['limit_met'] = real <= lim
+    result = _order_result(result)
     return result
 
 

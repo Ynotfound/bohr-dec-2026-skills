@@ -49,8 +49,42 @@ def _cell_md(c, limit=90):
     return _md(txt, limit)
 
 
+def _short(v, limit=100):
+    t = str(v if v is not None else '').replace('\n', ' ')
+    return (t[:limit - 1] + '...') if len(t) > limit else t
+
+
+def _verify_cells(res):
+    """Compact list of the high-risk cells per document so the caller can eyeball-check them quickly."""
+    rows = ((res.get('comparison_matrix') or {}).get('rows')) or []
+    risk = ('material', 'target', 'value', 'condition_ph', 'condition_time', 'direction', 'baseline', 'dataset')
+    out = []
+    for r in rows:
+        picks, seen = [], set()
+        for col, cell in (r.get('cells') or {}).items():
+            if not isinstance(cell, dict):
+                continue
+            cf = cell.get('canonical_field') or col
+            if cf not in risk or cf in seen or cell.get('status') != 'reported':
+                continue
+            seen.add(cf)
+            if cf == 'value':
+                txt = f"{cell.get('value')} {cell.get('unit') or ''} [{cell.get('metric') or ''}]"
+                if cell.get('normalized_value') is not None and cell.get('normalized_unit') != cell.get('unit'):
+                    txt += f" -> {cell.get('normalized_value')} {cell.get('normalized_unit')}"
+            else:
+                txt = cell.get('value')
+                if isinstance(txt, str) and cell.get('canonical') and cf in ('material', 'target', 'baseline'):
+                    txt = f"{txt} ({cell.get('canonical')})"
+            picks.append({'column': col, 'value': _short(txt, 90), 'paragraph_id': cell.get('paragraph_id'),
+                          'page': cell.get('page'), 'quote': _short(cell.get('quote'), 100),
+                          'evidence_id': cell.get('evidence_id')})
+        out.append({'source_document_id': r.get('source_document_id'), 'cells': picks})
+    return out
+
+
 def _curation_hints(res):
-    """Tell the caller which documents still lack core cells and how to feed curated annotations back."""
+    """Tell the caller which cells to double-check and how to feed curated annotations back."""
     rows = ((res.get('comparison_matrix') or {}).get('rows')) or []
     core_cols = ('question', 'task', 'material', 'target', 'metric', 'value', 'unit', 'conditions')
     need_core, need_other = [], []
@@ -65,8 +99,19 @@ def _curation_hints(res):
             need_other.append(r.get('source_document_id'))
     return {
         'rule_layer_note': ('Rule extraction is the first pass. It can miss paraphrased, table-only or non-English '
-                            'values; every miss stays unreported (never imputed). Read the corpus documents yourself '
-                            'and add curated annotations to fill the important cells.'),
+                            'values AND it can pick the wrong primary cell (background material/pollutant from the '
+                            'introduction, a comparator value, a heading instead of the conclusion). Every miss stays '
+                            'unreported (never imputed). Check top_cells_to_verify against the source paragraphs, then '
+                            'override wrong or missing important cells with curated annotations.'),
+        'what_to_check_first': [
+            'material and target: the catalyst/pollutant actually studied in this paper, not background mentions '
+            'from the introduction (examples: "such as TiO2, ZnO ...", "compared with commercial TiO2 P25")',
+            'value + unit: the main efficiency/removal/degradation value for this paper\'s own material, not a '
+            'comparator/baseline value in the same sentence',
+            'conditions (pH, temperature, concentration, dosage, time, light source) and dataset/medium',
+            'direction and findings: the real conclusion sentence, not a section heading or a background sentence',
+        ],
+        'top_cells_to_verify': _verify_cells(res),
         'documents_missing_core_cells': need_core,
         'documents_with_only_optional_gaps': need_other,
         'annotations_file_hint': '/app/work/annotations.json',
@@ -694,6 +739,122 @@ def cmd_spotcheck(args):
     return 0 if rep['ok'] else 1
 
 
+def build_digest(res):
+    """Render a compact grounded digest of a result.json: per-document cells with locators and quotes,
+    comparability, topics, disagreements, gaps and review items. Useful both for a quick read and as the
+    evidence base for the final answer."""
+    m = res.get('comparison_matrix') or {}
+    rows = m.get('rows') or []
+    cols = m.get('columns') or []
+    summ = m.get('summary') or {}
+    lines = [f"# Digest: {res.get('case_id')}", '',
+             f"- status: {res.get('status')} ({res.get('status_reason')})",
+             f"- cells reported: {summ.get('n_reported')}/{summ.get('n_cells')} "
+             f"({summ.get('n_documents')} documents x {summ.get('n_columns')} columns)"]
+    ver = res.get('verification') or {}
+    if ver:
+        lines.append(f"- embedded verification: ok={ver.get('ok', True)} ({ver.get('n_checks', '?')} checks)")
+    for r in rows:
+        lines += ['', f"## {r.get('source_document_id')} | {_short(r.get('title') or '', 110)}", '']
+        cells = r.get('cells') or {}
+        unreported = []
+        for col in cols:
+            c = cells.get(col)
+            if not isinstance(c, dict) or c.get('status') != 'reported':
+                unreported.append(col)
+                continue
+            loc = []
+            if c.get('paragraph_id'):
+                loc.append(str(c.get('paragraph_id')))
+            if c.get('page') is not None:
+                loc.append('p.' + str(c.get('page')))
+            if c.get('evidence_id'):
+                loc.append(str(c.get('evidence_id')))
+            val = _cell_md(c, 110)
+            if c.get('canonical') and c.get('canonical_field') in ('material', 'target', 'baseline'):
+                val += f" (canon {c.get('canonical')})"
+            lines.append(f"- {col}: {val} [{', '.join(loc)}] \"{_md(c.get('quote'), 120)}\"")
+        if unreported:
+            lines.append(f"- unreported ({len(unreported)}): {', '.join(unreported)}")
+    comp = res.get('comparability') or {}
+    lines += ['', '## Comparability', '']
+    pooled_any = False
+    for g in comp.get('groups') or []:
+        for p in g.get('pooled') or []:
+            pooled_any = True
+            lines.append(f"- pooled {p.get('pooled_id')} ({', '.join(g.get('members') or [])}): {p.get('metric')} mean "
+                         f"{p.get('mean')} {p.get('unit')} (n={p.get('n')}, range {p.get('min')}-{p.get('max')})")
+    if not pooled_any:
+        lines.append('- no quantitative pooling (see pair reasons below)')
+    for n in comp.get('not_pooled') or []:
+        for rs in n.get('reasons') or []:
+            lines.append(f"- not pooled {n.get('source_document_id')} vs {rs.get('with')}: {rs.get('status')} "
+                         f"blocking={rs.get('blocking') or []} soft={rs.get('soft_divergent') or []}")
+    for d in comp.get('excluded') or []:
+        lines.append(f"- duplicate study {d.get('duplicate')} -> {d.get('canonical')} ({d.get('relation')})")
+    ca = res.get('conclusion_alignment') or {}
+    if ca.get('topics'):
+        lines += ['', '## Topics', '']
+        for t in ca['topics']:
+            per = '; '.join(f"{p.get('source_document_id')}: {p.get('polarity')}/{p.get('strength')} "
+                            f"[{p.get('evidence_id')} {p.get('paragraph_id')}]" for p in t.get('per_paper') or [])
+            lines.append(f"- {t.get('topic')} ({t.get('relation')}): {per}")
+    cds = res.get('cross_document_summary') or {}
+    lines += ['', '## Synthesis', '']
+    for it in cds.get('consensus') or []:
+        lines.append(f"- consensus [{it.get('topic')}]: {_short(it.get('statement'), 220)} (qualifier: {_short(it.get('qualifier'), 120)})")
+    for it in cds.get('disagreements') or []:
+        lines.append(f"- disagreement {it.get('conflict_id')} ({it.get('type')}, attributed={it.get('attributed')}): "
+                     f"{_short(it.get('statement'), 220)}")
+    if not cds.get('consensus') and not cds.get('disagreements'):
+        lines.append('- none')
+    dvs = (res.get('divergences') or {}).get('items') or []
+    for it in dvs:
+        lines.append(f"- divergence {it.get('divergence_id')} {it.get('dimension')} [{it.get('severity')}, {it.get('status')}] "
+                     f"{', '.join(it.get('docs') or [])}: {_short(it.get('detail'), 200)}")
+    for g in cds.get('gaps') or []:
+        lines.append(f"- gap [{g.get('kind')}]: {_short(g.get('detail'), 200)}")
+    for q in cds.get('open_questions') or []:
+        lines.append(f"- open question [{q.get('status') or 'insufficient_evidence'}]: {_short(q.get('question'), 200)}")
+    hr = res.get('human_review') or []
+    if hr:
+        lines += ['', '## Human review', '']
+        for h in hr:
+            lines.append(f"- [{h.get('priority')}] {h.get('id')}: {_short(h.get('item'), 200)}")
+    return '\n'.join(lines) + '\n'
+
+
+def cmd_digest(args):
+    res_path = getattr(args, 'result', None)
+    res = None
+    if res_path is None and not getattr(args, 'workorder', None):
+        indir = Path(getattr(args, 'input', None) or DEFAULT_INPUT)
+        wo = _discover_workorder(indir)
+        if wo is None and (DEFAULT_OUTPUT / 'result.json').is_file():
+            res_path = str(DEFAULT_OUTPUT / 'result.json')
+        elif wo is not None:
+            try:
+                res = run_pipeline(str(wo), corpus_dir=args.corpus, annotations_path=getattr(args, 'annotations', None))
+            except Exception as exc:  # noqa: BLE001
+                print(json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=False))
+                return 1
+    if res is None:
+        if res_path is None:
+            res_path = str(DEFAULT_OUTPUT / 'result.json')
+        try:
+            res = json.loads(Path(res_path).read_text(encoding='utf-8-sig'))
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({'ok': False, 'error': f'cannot read result: {exc}'}, ensure_ascii=False))
+            return 1
+    text = build_digest(res)
+    if getattr(args, 'out', None):
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding='utf-8', newline='\n')
+    sys.stdout.write(text if text.endswith('\n') else text + '\n')
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog='synth.py',
                                 description='reading-synthesis: traceable multi-paper comparison and synthesis (offline stdlib)')
@@ -741,6 +902,14 @@ def build_parser():
     s.add_argument('-n', type=int, default=5)
     s.add_argument('--seed', type=int, default=0)
     s.add_argument('--out')
+    s = sub.add_parser('digest', help='compact grounded digest of a result.json (cells + locators + quotes, '
+                                      'comparability, topics, disagreements, gaps); runs the pipeline if no result exists')
+    s.add_argument('result', nargs='?')
+    s.add_argument('--input', default=None)
+    s.add_argument('--workorder', default=None)
+    s.add_argument('--corpus')
+    s.add_argument('--annotations')
+    s.add_argument('--out')
     s = sub.add_parser('demo', help='run the bundled synthetic demo and verify it')
     s.add_argument('outdir', nargs='?')
     s = sub.add_parser('compare', help='naive baseline vs skill on the synthetic demo')
@@ -767,6 +936,8 @@ def main(argv=None):
             return cmd_update(args)
         if args.cmd == 'spotcheck':
             return cmd_spotcheck(args)
+        if args.cmd == 'digest':
+            return cmd_digest(args)
         if args.cmd == 'demo':
             return cmd_demo(args)
         if args.cmd == 'compare':

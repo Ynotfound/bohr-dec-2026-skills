@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import zlib
 from pathlib import Path
 
 TEXT_SUFFIXES = {'.json', '.jsonl', '.txt', '.md', '.markdown', '.tex'}
@@ -17,7 +18,9 @@ DOCID_KEYS = ('source_document_id', 'sourceDocumentId', 'document_id', 'document
               'doc_id', 'docId', 'paper_id', 'paperId', 'id')
 PARA_ID_KEYS = ('paragraph_id', 'paragraphId', 'pid', 'para_id', 'paraId', 'label', 'id', 'index')
 PAGE_KEYS = ('page', 'page_number', 'page_no', 'pageNum', 'pageNumber', 'page_id', 'pageId', '页码')
-TEXT_KEYS = ('text', 'content', 'sentence', 'body', 'passage', 'paragraph_text', 'text_en', 'abstract')
+TEXT_KEYS = ('text', 'content', 'sentence', 'body', 'passage', 'paragraph_text', 'text_en', 'abstract',
+             'full_text', 'fulltext', 'raw_text', 'text_content', 'article_text', 'document_text',
+             'plain_text', 'ocr_text', '正文', '全文', '文本', '内容')
 TITLE_KEYS = ('title', 'title_en', 'title_zh', 'name', 'heading')
 PATH_KEYS = ('path', 'file', 'filename', 'file_path', 'filePath', 'source_path')
 PARA_LIST_KEYS = ('paragraphs', 'passages', 'sentences', 'sections', 'content_blocks')
@@ -189,7 +192,29 @@ def _doc_from_obj(obj, default_id):
     if paras_raw is None:
         t = _para_text(obj)
         if t:
-            paras_raw = [{'paragraph_id': _pick(obj, PARA_ID_KEYS), 'text': t}]
+            base = _pick(obj, PARA_ID_KEYS)
+            if re.search(r'\f|\n[ \t]*\n', t):
+                pages = t.split('\f')
+                multi = len(pages) > 1
+                paras_raw = []
+                for pno, ptext in enumerate(pages, 1):
+                    blocks = []
+                    for block in re.split(r'\n[ \t]*\n', ptext):
+                        bt = ' '.join(x.strip() for x in block.splitlines() if x.strip())
+                        if bt:
+                            blocks.append(bt)
+                    if not blocks and ptext.strip():
+                        blocks = [ptext.strip()]
+                    for bt in blocks:
+                        rec = {'paragraph_id': base, 'text': bt}
+                        if multi:
+                            rec['page'] = pno
+                        paras_raw.append(rec)
+            elif t.count('\n') >= 3 and len(t) > 600:
+                lines = [x.strip() for x in t.splitlines() if x.strip()]
+                paras_raw = [{'paragraph_id': base, 'text': b} for b in _line_blocks(lines)]
+            else:
+                paras_raw = [{'paragraph_id': base, 'text': t}]
     paras = _paragraphs(paras_raw, doc_id) if paras_raw is not None else []
     notes, garbled = [], False
     for p in paras:
@@ -658,7 +683,163 @@ def _pdf_text(path):
             return txt, 'pdfminer'
     except Exception:
         pass
+    try:
+        txt = _pdf_text_stdlib(path)
+        if _pdf_text_ok(txt):
+            return txt, 'stdlib'
+    except Exception:
+        pass
     return None, None
+
+
+def _pdf_unescape(s):
+    out, i, n = [], 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch == '\\' and i + 1 < n:
+            nx = s[i + 1]
+            if nx in 'nrtbf':
+                out.append({'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f'}[nx])
+                i += 2
+            elif nx in '()\\':
+                out.append(nx)
+                i += 2
+            elif nx in '\r\n':
+                i += 2
+                if nx == '\r' and i < n and s[i] == '\n':
+                    i += 1
+            elif nx in '01234567':
+                j = i + 1
+                digs = ''
+                while j < n and len(digs) < 3 and s[j] in '01234567':
+                    digs += s[j]
+                    j += 1
+                out.append(chr(int(digs, 8)))
+                i = j
+            else:
+                out.append(nx)
+                i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return ''.join(out)
+
+
+def _pdf_literal(s, i):
+    """Parse a PDF literal string starting at s[i] == '('; return (text, next_index)."""
+    depth, buf, n = 0, [], len(s)
+    while i < n:
+        ch = s[i]
+        if ch == '\\':
+            j = i
+            i += 2
+            if i <= n:
+                buf.append(s[j:i])
+            continue
+        if ch == '(':
+            depth += 1
+            if depth > 1:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch == ')':
+            depth -= 1
+            if depth == 0:
+                i += 1
+                break
+            buf.append(ch)
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    return _pdf_unescape(''.join(buf)), i
+
+
+def _pdf_content_text(raw):
+    """Extract text from a PDF content stream (Tj/TJ/'/" operators; newline on text positioning)."""
+    s = raw.decode('latin-1')
+    out, i, n = [], 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch == '(':
+            t, i = _pdf_literal(s, i)
+            out.append(t)
+            continue
+        if ch == '<' and i + 1 < n and s[i + 1] != '<':
+            j = s.find('>', i + 1)
+            if j < 0:
+                break
+            hx = re.sub(r'\s+', '', s[i + 1:j])
+            if re.match(r'^[0-9A-Fa-f]+$', hx):
+                if len(hx) % 2:
+                    hx += '0'
+                try:
+                    bs = bytes.fromhex(hx)
+                    if bs[:2] == b'\xfe\xff':
+                        out.append(bs[2:].decode('utf-16-be', 'ignore'))
+                    elif bs[:2] == b'\xff\xfe':
+                        out.append(bs[2:].decode('utf-16-le', 'ignore'))
+                    else:
+                        out.append(bs.decode('latin-1'))
+                except Exception:
+                    pass
+            i = j + 1
+            continue
+        if ch.isalpha() or ch in "'\"":
+            j = i
+            while j < n and (s[j].isalpha() or s[j] in '*"\''):
+                j += 1
+            op = s[i:j]
+            if op in ('Td', 'TD', 'Tm', 'T*', 'ET', 'BT', "'", '"'):
+                out.append('\x00')
+            i = j if j > i else i + 1
+            continue
+        i += 1
+    txt = ''.join(out).replace('\x00', '\n')
+    txt = re.sub(r'[ \t]+\n', '\n', txt)
+    txt = re.sub(r'\n{3,}', '\n\n', txt)
+    txt = ''.join(c for c in txt if c == '\n' or c == '\t' or ord(c) >= 32)
+    return txt.strip()
+
+
+def _pdf_text_stdlib(path):
+    """Pure-stdlib best-effort PDF text extraction (uncompressed/FlateDecode content streams)."""
+    data = Path(path).read_bytes()
+    if not data.startswith(b'%PDF') and b'%PDF' not in data[:1024]:
+        return ''
+    texts = []
+    for m in re.finditer(rb'stream\r?\n', data):
+        start = m.end()
+        end = data.find(b'endstream', start)
+        if end < 0:
+            continue
+        raw = data[start:end].rstrip(b'\r\n')
+        head = data[max(0, m.start() - 2000):m.start()]
+        obj_at = head.rfind(b'obj')
+        header = head[obj_at + 3:] if obj_at >= 0 else head
+        if b'/FlateDecode' in header:
+            dec = None
+            for cand in (raw, raw + b'\n', raw + b'\r\n', data[start:end]):
+                try:
+                    dec = zlib.decompress(cand)
+                    break
+                except Exception:
+                    try:
+                        dec = zlib.decompressobj().decompress(cand)
+                        break
+                    except Exception:
+                        continue
+            if dec is None:
+                continue
+            raw = dec
+        elif b'/Filter' in header:
+            continue
+        if b'BT' not in raw and b'Tj' not in raw and b'TJ' not in raw:
+            continue
+        t = _pdf_content_text(raw)
+        if re.sub(r'\s+', '', t):
+            texts.append(t)
+    return '\f'.join(texts)
 
 
 def _flatten_json_doc(data, doc_id):

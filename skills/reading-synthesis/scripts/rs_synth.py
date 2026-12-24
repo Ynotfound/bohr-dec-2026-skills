@@ -290,19 +290,12 @@ def run_extraction(docs, specs, applied_annotations, exchange_rates):
                 if c.get('page') is None and page_map.get(c.get('paragraph_id')) is not None:
                     c['page'] = page_map[c['paragraph_id']]
                 normalize_cell(c, exchange_rates)
-        t = cdict.get('condition_time') or []
-        if len(t) > 1:
-            order = {id(c): i for i, c in enumerate(t)}
-
-            def tkey(c):
-                nv = c.get('normalized_value')
-                return (-(nv if isinstance(nv, (int, float)) else -1), order[id(c)])
-            cdict['condition_time'] = sorted(t, key=tkey)
         vcells = cdict.get('value') or []
         if len(vcells) > 1:
             order = {pid: i for i, (pid, _) in enumerate(paras)}
             cdict['value'] = sorted(vcells, key=lambda c: (
-                QUANT_PRIO.get(c.get('metric_family'), 9), order.get(c['paragraph_id'], 99), c['char_start']))
+                QUANT_PRIO.get(c.get('metric_family'), 9), 1 if c.get('_comparator') else 0,
+                order.get(c['paragraph_id'], 99), c['char_start']))
         primary = {f: cells[0] for f, cells in cdict.items() if cells}
         analyses.append({'doc': doc, 'doc_id': sid, 'cells': cdict, 'primary': primary, 'canon': {}, 'notes': ex['notes']})
     return analyses, docs_by_id

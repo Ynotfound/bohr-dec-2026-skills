@@ -1,4 +1,5 @@
 '''Regression tests for the research-synthesis skill (stdlib unittest only).'''
+import ast
 import importlib.util
 import json
 import os
@@ -23,12 +24,11 @@ PROTOCOL = ASSETS / 'protocol_case.json'
 
 
 def run_cli(*args, timeout=90, env=None):
-    full = None
+    e = dict(os.environ)
     if env:
-        full = dict(os.environ)
-        full.update(env)
+        e.update(env)
     return subprocess.run([sys.executable, '-B', str(SYNTH), *[str(a) for a in args]],
-                          capture_output=True, text=True, encoding='utf8', timeout=timeout, env=full)
+                          capture_output=True, text=True, encoding='utf8', timeout=timeout, env=e)
 
 
 def load(path):
@@ -55,7 +55,8 @@ class Base(unittest.TestCase):
 class TestSkillPackage(Base):
     def test_skill_files_and_frontmatter(self):
         for rel in ['SKILL.md', 'SUBMISSION.md', 'GITHUB_URL.txt', 'LICENSE.txt', 'scripts/synth.py',
-                    'scripts/synth_core.py', 'assets/synthetic_case.json', 'references/rules.md', 'references/contract.md']:
+                    'scripts/synth_core.py', 'agents/openai.yaml', 'assets/synthetic_case.json', 'assets/variant_case.json',
+                    'assets/empty_case.json', 'assets/protocol_case.json', 'references/rules.md', 'references/contract.md']:
             self.assertTrue((SKILL / rel).is_file(), rel)
         text = (SKILL / 'SKILL.md').read_text('utf8')
         self.assertFalse(text.startswith('\ufeff'))
@@ -80,6 +81,42 @@ class TestSkillPackage(Base):
                 self.assertNotIn(f.suffix, bad)
                 f.read_bytes().decode('utf8')
 
+    def test_python38_syntax_and_public_hygiene(self):
+        for rel in ['scripts/synth.py', 'scripts/synth_core.py']:
+            src = (SKILL / rel).read_text('utf8')
+            ast.parse(src, feature_version=(3, 8))
+            self.assertNotIn('removeprefix(', src)
+            self.assertNotIn('removesuffix(', src)
+        bslash = chr(92)
+        banned = ['/mnt/' + 'e/', 'paid' + '-web', '/' + 'home/', '/' + 'users/', '.' + 'local/' + 'share/',
+                  '@hot' + 'mail', '@out' + 'look', 'private' + ' key']
+        pat = re.compile(r'(?i)' + '|'.join([re.escape(b) for b in banned] + [
+            r'(?<![a-z])[a-z]:' + re.escape(bslash),
+            re.escape(bslash) + 'Users' + re.escape(bslash),
+            re.escape(bslash) + 'document' + re.escape(bslash),
+            r'[a-z0-9_+-]+' + '@' + r'[\w-]+\.[a-z]{2,}',
+            r'(?:TOKEN|PASSWORD)' + r'\s*=\s*\S',
+        ]))
+        for f in SKILL.rglob('*'):
+            if f.is_file():
+                txt = f.read_text('utf8')
+                self.assertIsNone(pat.search(txt), str(f.relative_to(SKILL)))
+
+    def test_docs_consistency(self):
+        skill_md = (SKILL / 'SKILL.md').read_text('utf8')
+        for token in ['Python 3.8+', '/input/case.json', '/app/output/result.json', 'RS_CASE', 'RS_OUT',
+                      '去重', 'fallback', 'verify']:
+            self.assertIn(token, skill_md, token)
+        sub = (SKILL / 'SUBMISSION.md').read_text('utf8')
+        for token in ['自造样例，不代表官方评分', 'Python 3.8+', 'duplicate_records', 'fallback']:
+            self.assertIn(token, sub, token)
+        contract = (SKILL / 'references' / 'contract.md').read_text('utf8')
+        for token in ['duplicate_records', 'DUP', 'source.dedup', 'fallback']:
+            self.assertIn(token, contract, token)
+        rules = (SKILL / 'references' / 'rules.md').read_text('utf8')
+        for token in ['去重', 'metric_family', '置信区间']:
+            self.assertIn(token, rules, token)
+
     def test_demo_command(self):
         out = self.tmp / 'demo'
         r = run_cli('demo', out)
@@ -90,6 +127,7 @@ class TestSkillPackage(Base):
         res = load(out / 'result.json')
         self.assertEqual(res['status'], 'partial')
         self.assertTrue(res['verification']['ok'])
+        self.assertEqual(res['uncertainty']['duplicate_records'], [])
 
 
 class TestSyntheticCase(Base):
@@ -104,6 +142,7 @@ class TestSyntheticCase(Base):
         self.assertIn('case_id=SYN-RS-001', r.stdout)
         self.assertIn('usable_sources=5', r.stdout)
         self.assertIn('failed_sources=1', r.stdout)
+        self.assertIn('duplicate_records=0', r.stdout)
         self.assertIn('S6 FAILED', r.stdout)
         self.assertIn('contract_keys=', r.stdout)
 
@@ -119,7 +158,9 @@ class TestSyntheticCase(Base):
         for k in ['decomposition', 'search_plan', 'tool_ledger', 'evidence_matrix', 'conflicts',
                   'synthesis', 'gaps', 'uncertainty', 'verification', 'changes']:
             self.assertIn(k, res)
+        self.assertNotIn('error', res)
         self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        self.assertEqual(res['uncertainty']['duplicate_records'], [])
 
     def test_decomposition_and_plan(self):
         res, _ = self._run()
@@ -135,6 +176,8 @@ class TestSyntheticCase(Base):
         self.assertTrue(plan['waves'][1]['parallel'])
         self.assertTrue(all(q['query'] for q in plan['queries']))
         self.assertEqual(res['decomposition']['slots']['time_range'], [2018, 2024])
+        self.assertEqual(plan['budget']['max_candidates'], 120)
+        self.assertIn('120', sqs[0]['stop_condition'])
 
     def test_evidence_spans_and_fields(self):
         res, _ = self._run()
@@ -225,6 +268,135 @@ class TestSyntheticCase(Base):
         self.assertEqual(out1.read_bytes(), out2.read_bytes())
 
 
+class TestDuplicatesAndGenericFamilies(Base):
+    def _run_protocol(self):
+        r, out = self.run_case_file(PROTOCOL)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return load(out), out
+
+    def test_duplicate_record_is_deduplicated_everywhere(self):
+        res, out = self._run_protocol()
+        dups = res['uncertainty']['duplicate_records']
+        self.assertEqual(len(dups), 1)
+        d = dups[0]
+        self.assertEqual((d['source_id'], d['orig_id'], d['duplicate_of'], d['duplicate_of_orig_id']),
+                         ('S9', 'R9', 'S1', 'R1'))
+        self.assertEqual(d['matched_on'], 'doi')
+        excluded = {x['source_id']: x for x in res['evidence_matrix']['excluded']}
+        self.assertIn('S9', excluded)
+        self.assertEqual([r['rule_id'] for r in excluded['S9']['reasons']], ['DUP'])
+        self.assertIn('S1', excluded['S9']['reasons'][0]['reason'])
+        self.assertIn('S7', excluded)
+        self.assertIn('EXC1', [r['rule_id'] for r in excluded['S7']['reasons']])
+        evs = res['evidence_matrix']['evidence']
+        self.assertFalse(any(e['source_id'] == 'S9' for e in evs))
+        self.assertFalse(any(str(e['segment_id']).startswith('S9') for e in evs))
+        steps = res['tool_ledger']['steps']
+        dedup_steps = [s for s in steps if s['tool'] == 'source.dedup']
+        self.assertEqual(len(dedup_steps), 1)
+        self.assertEqual(dedup_steps[0]['inputs']['source_id'], 'S9')
+        self.assertEqual(dedup_steps[0]['outputs']['duplicate_of'], 'S1')
+        screen_steps = [s for s in steps if s['tool'] == 'source.screen']
+        self.assertEqual([s['inputs']['source_id'] for s in screen_steps], ['S7'])
+        load_step = steps[0]
+        self.assertEqual(load_step['outputs']['sources_total'], 10)
+        self.assertEqual(load_step['outputs']['usable_sources'], 8)
+        self.assertEqual(load_step['outputs']['failed_sources'], 1)
+        self.assertEqual(load_step['outputs']['duplicate_records'], 1)
+        self.assertTrue(any('duplicate of S1' in c['note'] for c in res['changes']))
+        self.assertTrue(any(l['type'] == 'duplicate_records_removed' for l in res['uncertainty']['limitations']))
+        self.assertIn('1 条重复记录已去重', res['synthesis']['summary'])
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        r = run_cli('verify', out, '--case', PROTOCOL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_inspect_reports_duplicates(self):
+        r = run_cli('inspect', PROTOCOL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('usable_sources=8', r.stdout)
+        self.assertIn('failed_sources=1', r.stdout)
+        self.assertIn('duplicate_records=1', r.stdout)
+        self.assertIn('S9 DUPLICATE of S1 matched_on=doi', r.stdout)
+        self.assertIn('S8 FAILED', r.stdout)
+
+    def test_generic_metric_family_and_conflict(self):
+        res, _ = self._run_protocol()
+        evs = res['evidence_matrix']['evidence']
+        caps = [e for e in evs if e['metric_family'] == 'capability']
+        self.assertGreaterEqual(len(caps), 6)
+        self.assertEqual({e['direction'] for e in caps}, {'supports', 'contradicts'})
+        conflicts = res['conflicts']
+        self.assertEqual(len(conflicts), 1)
+        c = conflicts[0]
+        self.assertEqual(c['metric_family'], 'capability')
+        self.assertIn('both_presented_unresolved', c['handling'])
+        sup_srcs = {e['source_id'] for e in evs if e['evidence_id'] in c['supporting']}
+        con_srcs = {e['source_id'] for e in evs if e['evidence_id'] in c['contradicting']}
+        self.assertEqual(sup_srcs, {'S1', 'S3', 'S5'})
+        self.assertEqual(con_srcs, {'S2', 'S6', 'S10'})
+        by_sq = {cl['sub_question_id']: cl for cl in res['synthesis']['claims']}
+        self.assertEqual(by_sq['SQ1']['status'], 'conflicting')
+        self.assertEqual(by_sq['SQ1']['conflict_ids'], [c['conflict_id']])
+        self.assertEqual(by_sq['SQ3']['status'], 'insufficient_evidence')
+        self.assertIn('retrieval_gap', {g['type'] for g in res['gaps']})
+        failed = res['uncertainty']['failed_sources']
+        self.assertEqual([f['source_id'] for f in failed], ['S8'])
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['pilot_recommendation_note'], None)
+        self.assertEqual(res['uncertainty']['missing_contract_fields'], ['pilot_recommendation_note'])
+
+    def test_duplicate_and_excluded_citation_tamper_is_detected(self):
+        res, out = self._run_protocol()
+        base = next(e for e in res['evidence_matrix']['evidence'] if e['source_id'] == 'S1')
+        fake = dict(base)
+        fake.update({'evidence_id': 'EV-900', 'source_id': 'S9', 'orig_id': 'R9', 'segment_id': 'S9P1'})
+        res['evidence_matrix']['evidence'].append(fake)
+        bad = self.write_json('dup_cite.json', res)
+        r = run_cli('verify', bad, '--case', PROTOCOL)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('cites duplicate record S9 of S1', r.stdout)
+        r0, out2 = self.run_case_file(SYNTHETIC)
+        self.assertEqual(r0.returncode, 0, r0.stderr)
+        syn = load(out2)
+        case = load(SYNTHETIC)
+        s4 = next(s for s in case['sources'] if s['id'] == 'S4')
+        ev = next(e for e in syn['evidence_matrix']['evidence'] if e['source_id'] == 'S1')
+        row = dict(ev)
+        quote = s4['text'][:80]
+        row.update({'evidence_id': 'EV-900', 'source_id': 'S4', 'orig_id': 'S4', 'segment_id': 'S4P1',
+                    'quote': quote, 'char_start': 0, 'char_end': len(quote),
+                    'locator': dict(ev['locator'], char_start=0, char_end=len(quote))})
+        syn['evidence_matrix']['evidence'].append(row)
+        bad2 = self.write_json('excl_cite.json', syn)
+        r2 = run_cli('verify', bad2, '--case', SYNTHETIC)
+        self.assertEqual(r2.returncode, 1, r2.stdout)
+        self.assertIn('evidence cites excluded source S4', r2.stdout)
+
+    def test_dedup_unit_matches_doi_title_text(self):
+        core = self._core()
+        base = {'source_id': 'S1', 'orig_id': 'A', 'title': 'Manganese doping in LiFePO4 cells', 'year': 2020,
+                'meta': {'doi': 'https://doi.org/10.5555/ABC.1'}, 'segments': [{'segment_id': 'S1P1', 'text': 'x' * 200}]}
+        by_doi = dict(base, source_id='S2', orig_id='B', title='Other title here', meta={'doi': '10.5555/abc.1'},
+                      segments=[{'segment_id': 'S2P1', 'text': 'y' * 200}])
+        by_title = dict(base, source_id='S3', orig_id='C', meta={}, title='Manganese doping in LiFePO4 cells!', year='2020',
+                        segments=[{'segment_id': 'S3P1', 'text': 'z' * 200}])
+        by_text = dict(base, source_id='S4', orig_id='D', title='Different title for same text', year=2021, meta={},
+                       segments=[{'segment_id': 'S4P1', 'text': chr(10) + ' ' + 'X' * 200 + ' ' + chr(10)}])
+        unique = dict(base, source_id='S5', orig_id='E', title='Another study of cathodes', year=2022, meta={'pmid': '998'},
+                      segments=[{'segment_id': 'S5P1', 'text': 'w' * 200}])
+        kept, dups = core.deduplicate_sources([base, by_doi, by_title, by_text, unique])
+        self.assertEqual([s['source_id'] for s in kept], ['S1', 'S5'])
+        self.assertEqual([(d['source_id'], d['duplicate_of'], d['matched_on']) for d in dups],
+                         [('S2', 'S1', 'doi'), ('S3', 'S1', 'title'), ('S4', 'S1', 'text')])
+        self.assertEqual(dups[2]['segment_ids'], ['S4P1'])
+
+    def _core(self):
+        spec = importlib.util.spec_from_file_location('rs_core_for_test', SCRIPTS / 'synth_core.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
 class TestVerifyAndTamper(Base):
     def _fresh(self):
         r, out = self.run_case_file(SYNTHETIC)
@@ -272,6 +444,18 @@ class TestVerifyAndTamper(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn('resolved to one side', r.stdout)
 
+    def test_fallback_result_is_flagged_by_verify(self):
+        case = self.write_json('noq.json', {'case_id': 'NOQ', 'question': '', 'sources': []})
+        out = self.tmp / 'noq-out.json'
+        r = run_cli('run', case, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = load(out)
+        self.assertEqual(res['status'], 'insufficient')
+        self.assertFalse(res['verification']['ok'])
+        r2 = run_cli('verify', out, '--case', case)
+        self.assertEqual(r2.returncode, 1, r2.stdout)
+        self.assertIn('records a run error', r2.stdout)
+
 
 class TestVariantsAndErrors(Base):
     def test_variant_case_aliases_and_required_fields(self):
@@ -304,34 +488,79 @@ class TestVariantsAndErrors(Base):
         self.assertIn('无法作答', res['synthesis']['summary'])
         self.assertTrue(res['verification']['ok'], res['verification']['errors'])
 
-    def test_missing_question_error_and_override(self):
-        case = self.write_json('noq.json', {'case_id': 'NOQ', 'sources': [
+    def test_missing_question_writes_honest_fallback(self):
+        contract = {'summary': 'string', 'required_fields': ['summary', 'note']}
+        case = self.write_json('noq.json', {'case_id': 'NOQ', 'output_contract': contract, 'sources': [
             {'id': 'a', 'text': 'Drug Q improved remission (risk ratio 1.8, 95% CI 1.2 to 2.7; n = 200).'}]})
         out = self.tmp / 'noq-out.json'
         r = run_cli('run', case, out)
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('research question is missing', r.stderr)
-        self.assertFalse(out.exists())
-        r2 = run_cli('run', case, out, '--allow-empty-question')
-        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn('fallback=True', r.stdout)
         res = load(out)
-        self.assertTrue(any('placeholder' in a for a in res['uncertainty']['assumptions']))
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        self.assertEqual(res['case_id'], 'NOQ')
+        self.assertEqual(res['status'], 'insufficient')
+        self.assertEqual(res['error']['type'], 'SynthError')
+        self.assertIn('research question is missing', res['error']['message'])
+        self.assertEqual(res['output_contract'], contract)
+        self.assertEqual(res['summary'], 'string')
+        self.assertIsNone(res['note'])
+        self.assertEqual(res['uncertainty']['missing_contract_fields'], ['note'])
+        self.assertEqual(res['evidence_matrix']['evidence'], [])
+        self.assertEqual(res['synthesis']['claims'], [])
+        self.assertFalse(res['verification']['ok'])
+        self.assertEqual(res['tool_ledger']['steps'][0]['status'], 'failed')
+        self.assertEqual(res['uncertainty']['cannot_determine'][0]['type'], 'processing_error')
+        rv = run_cli('verify', out, '--case', case)
+        self.assertEqual(rv.returncode, 1, rv.stdout)
+        self.assertIn('records a run error', rv.stdout)
+        out2 = self.tmp / 'noq-full.json'
+        r2 = run_cli('run', case, out2, '--allow-empty-question')
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        res2 = load(out2)
+        self.assertNotIn('error', res2)
+        self.assertTrue(any('placeholder' in a for a in res2['uncertainty']['assumptions']))
+        self.assertTrue(res2['verification']['ok'], res2['verification']['errors'])
 
-    def test_bad_inputs_and_usage(self):
+    def test_bad_inputs_write_fallback_and_usage_errors(self):
         bad = self.tmp / 'bad.json'
         bad.write_text('{not: json', encoding='utf8')
-        r = run_cli('run', bad, self.tmp / 'x.json')
-        self.assertEqual(r.returncode, 1)
+        out = self.tmp / 'x.json'
+        r = run_cli('run', bad, out)
+        self.assertEqual(r.returncode, 0)
         self.assertIn('not valid JSON', r.stderr)
-        r = run_cli('run', self.tmp / 'missing.json', self.tmp / 'x.json')
-        self.assertEqual(r.returncode, 1)
+        self.assertIn('fallback=True', r.stdout)
+        res = load(out)
+        self.assertEqual(res['case_id'], 'bad')
+        self.assertEqual(res['status'], 'insufficient')
+        self.assertEqual(res['error']['type'], 'SynthError')
+        self.assertIn('not valid JSON', res['error']['message'])
+        self.assertEqual(res['output_contract'], {})
+        for k in ['decomposition', 'search_plan', 'tool_ledger', 'evidence_matrix', 'conflicts', 'synthesis',
+                  'gaps', 'uncertainty', 'verification', 'changes', 'research_question']:
+            self.assertIn(k, res)
+        self.assertEqual(res['research_question']['text'], '')
+        out_m = self.tmp / 'm.json'
+        r = run_cli('run', self.tmp / 'missing.json', out_m)
+        self.assertEqual(r.returncode, 0)
         self.assertIn('not found', r.stderr)
+        resm = load(out_m)
+        self.assertEqual(resm['case_id'], 'missing')
+        self.assertIn('not found', resm['error']['message'])
         binf = self.tmp / 'bin.json'
         binf.write_bytes(b'\xff\xfe\x00bad')
-        r = run_cli('run', binf, self.tmp / 'x.json')
-        self.assertEqual(r.returncode, 1)
+        out_b = self.tmp / 'b.json'
+        r = run_cli('run', binf, out_b)
+        self.assertEqual(r.returncode, 0)
         self.assertIn('not valid UTF-8', r.stderr)
+        self.assertIn('not valid UTF-8', load(out_b)['error']['message'])
+        arr = self.write_json('arr.json', [1, 2, 3])
+        out_a = self.tmp / 'a.json'
+        r = run_cli('run', arr, out_a)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('must be a JSON object', r.stderr)
+        self.assertEqual(load(out_a)['case_id'], 'arr')
+        self.assertIn('must be a JSON object', load(out_a)['error']['message'])
         r = run_cli('verify', SYNTHETIC)
         self.assertEqual(r.returncode, 2)
         self.assertIn('--case', r.stderr)
@@ -341,10 +570,54 @@ class TestVariantsAndErrors(Base):
         r = run_cli()
         self.assertEqual(r.returncode, 2)
         self.assertIn('usage:', r.stdout)
-        arr = self.write_json('arr.json', [1, 2, 3])
-        r = run_cli('run', arr, self.tmp / 'x.json')
+        r = run_cli('run', bad, out, 'extra.json')
+        self.assertEqual(r.returncode, 2)
+        r = run_cli('run', '--bogus', bad, out)
+        self.assertEqual(r.returncode, 2)
+        r = run_cli('inspect', bad)
         self.assertEqual(r.returncode, 1)
-        self.assertIn('must be a JSON object', r.stderr)
+        self.assertIn('not valid JSON', r.stderr)
+        r = run_cli('inspect', self.tmp / 'missing.json')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('not found', r.stderr)
+
+    def test_fallback_override_and_determinism(self):
+        bad = self.tmp / 'bad.json'
+        bad.write_text('{"case_id": 7, "question": ', encoding='utf8')
+        o1 = self.tmp / 'f1.json'
+        o2 = self.tmp / 'f2.json'
+        r1 = run_cli('run', bad, o1, '--case-id', 'OVR-1')
+        r2 = run_cli('run', bad, o2, '--case-id', 'OVR-1')
+        self.assertEqual((r1.returncode, r2.returncode), (0, 0))
+        self.assertEqual(o1.read_bytes(), o2.read_bytes())
+        res = load(o1)
+        self.assertEqual(res['case_id'], 'OVR-1')
+        self.assertTrue(any('overridden' in c['note'] for c in res['changes']))
+
+    def test_run_defaults_and_env_overrides(self):
+        out = self.tmp / 'default-out.json'
+        r = run_cli('run', env={'RS_CASE': str(SYNTHETIC), 'RS_OUT': str(out)})
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        self.assertEqual(res['case_id'], 'SYN-RS-001')
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        self.assertNotIn('error', res)
+        self.assertNotIn('fallback=True', r.stdout)
+        out2 = self.tmp / 'one-arg.json'
+        r2 = run_cli('run', SYNTHETIC, env={'RS_OUT': str(out2)})
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        self.assertEqual(load(out2)['case_id'], 'SYN-RS-001')
+        out3 = self.tmp / 'env-case.json'
+        r3 = run_cli('run', self.tmp / 'does-not-exist.json', env={'RS_OUT': str(out3)})
+        self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
+        self.assertEqual(load(out3)['error']['type'], 'SynthError')
+        rh = run_cli('--help')
+        self.assertEqual(rh.returncode, 0)
+        self.assertIn('/input/case.json', rh.stdout)
+        self.assertIn('/app/output/result.json', rh.stdout)
+        self.assertIn('RS_CASE', rh.stdout)
+        self.assertIn('RS_OUT', rh.stdout)
+        self.assertIn('fallback skeleton', rh.stdout)
 
     def test_chinese_case_with_segments_and_locators(self):
         case = self.write_json('cn.json', {
@@ -438,7 +711,7 @@ class TestCoreUnits(Base):
         self.assertEqual(plan['waves'][1]['queries'], ['Q3'])
         self.assertEqual(plan['text_criteria_notes'], ['adults only'])
 
-    def test_extract_metrics_unit(self):
+    def test_extract_metrics_known_families_unit(self):
         core = self._core()
         m = core.extract_metrics('Drug Q improved remission compared with placebo (risk ratio 1.8, 95% CI 1.2 to 2.7; n = 200).')
         self.assertEqual((m['metric'], m['value'], m['ci_low'], m['ci_high'], m['sample_size']), ('ratio', 1.8, 1.2, 2.7, 200))
@@ -454,7 +727,57 @@ class TestCoreUnits(Base):
         self.assertIsNone(m3['value'])
         self.assertEqual(m3['direction'], 'supports')
         self.assertEqual(m3['metric_family'], 'general')
+        m4 = core.extract_metrics('Intermittent fasting reduced HbA1c (mean difference -0.10%, 95% CI -0.30 to 0.10; n = 60).')
+        self.assertEqual(m4['metric_family'], 'hba1c')
+        self.assertEqual(m4['direction'], 'contradicts')
+        m5 = core.extract_metrics('HbA1c declined over 12 weeks of intermittent fasting.')
+        self.assertEqual(m5['direction'], 'supports')
+        m6 = core.extract_metrics('Treatment T was associated with mortality (risk ratio 0.62, 95% CI 0.45 to 0.85).')
+        self.assertEqual((m6['metric_family'], m6['metric'], m6['direction']), ('mortality', 'ratio', 'supports'))
         self.assertEqual(core.split_sentences('A value 0.42 is fine. Next one!')[0][2], 'A value 0.42 is fine.')
+
+    def test_extract_metrics_generic_families_unit(self):
+        core = self._core()
+        q = 'Between 2015 and 2025, does biochar amendment improve maize yield compared with no amendment?'
+        g1 = core.extract_metrics('Biochar amendment improved maize yield compared with no amendment (mean difference 12.4%, 95% CI 4.1 to 20.7; n = 120).', q)
+        self.assertEqual((g1['metric_family'], g1['metric'], g1['direction']), ('yield', 'mean_diff', 'supports'))
+        g2 = core.extract_metrics('At farm scale, biochar amendment reduced yield in dry years (mean difference -6.1%, 95% CI -11.3 to -0.9; n = 36).', q)
+        self.assertEqual((g2['metric_family'], g2['direction']), ('yield', 'contradicts'))
+        g3 = core.extract_metrics('Biochar amendment showed no significant difference in maize yield compared with no amendment (mean difference 1.2%, 95% CI -3.0 to 5.4; n = 64).', q)
+        self.assertEqual((g3['metric_family'], g3['direction']), ('yield', 'contradicts'))
+        g4 = core.extract_metrics('In a randomized trial (n = 300), biochar increased maize yield compared with control (risk ratio 1.18, 95% CI 1.05 to 1.32; p = 0.01).', q)
+        self.assertEqual((g4['metric_family'], g4['metric'], g4['direction']), ('yield', 'ratio', 'supports'))
+        g5 = core.extract_metrics('Biochar did not improve maize yield significantly (mean difference 0.4%, 95% CI -2.2 to 3.0; p = 0.74; n = 48).', q)
+        self.assertEqual((g5['metric_family'], g5['direction']), ('yield', 'contradicts'))
+        g6 = core.extract_metrics('Yields were similar across treatments, and the authors noted limitations in rainfall control.', q)
+        self.assertEqual((g6['metric_family'], g6['direction']), ('yield', 'contradicts'))
+        g7 = core.extract_metrics('Mechanisms include improved nutrient retention and microbial activity via porous structure.', q)
+        self.assertEqual((g7['metric_family'], g7['direction']), ('retention', 'supports'))
+        low_q = 'Does cooling reduce error rate in machining?'
+        g8 = core.extract_metrics('Cooling reduced error rate compared with dry machining (mean difference -3.2, 95% CI -5.0 to -1.4; n = 40).', low_q)
+        self.assertEqual((g8['metric_family'], g8['direction']), ('error', 'supports'))
+        null_q = 'Does drug Z improve hearing threshold?'
+        g9 = core.extract_metrics('Drug Z improved hearing threshold (mean difference 0.4, 95% CI -2.2 to 3.0).', null_q)
+        self.assertEqual((g9['metric_family'], g9['direction']), ('threshold', 'contradicts'))
+        p_q = 'Does supplement S improve fatigue score?'
+        g10 = core.extract_metrics('Supplement S improved fatigue score (p = 0.22).', p_q)
+        self.assertEqual((g10['metric_family'], g10['metric'], g10['direction']), ('fatigue', 'p_value', 'contradicts'))
+        self.assertEqual(core.question_polarity('Does X reduce cost of storage?', 'cost'), 'lower')
+        self.assertEqual(core.question_polarity('Does X improve yield?', 'yield'), 'higher')
+        self.assertIsNone(core.question_polarity('Does X improve yield?', 'cost'))
+        self.assertEqual(core.generic_family('no significant difference in grain yield between groups'), 'yield')
+
+    def test_safe_error_text_unit(self):
+        core = self._core()
+        win = 'open failed at C:' + chr(92) + 'Users' + chr(92) + 'demo' + chr(92) + 'case.json now'
+        msg = core.safe_error_text(OSError(win))
+        self.assertTrue(msg.startswith('OSError: '))
+        self.assertIn('<path>', msg)
+        self.assertNotIn('demo', msg)
+        self.assertEqual(core.safe_error_text(core.SynthError('input file not found: case.json')), 'input file not found: case.json')
+        long_msg = core.safe_error_text(RuntimeError('x' * 500))
+        self.assertLessEqual(len(long_msg), 280)
+        self.assertTrue(long_msg.endswith('…'))
 
     def test_baseline_and_compare_cli(self):
         r = run_cli('baseline', SYNTHETIC, self.tmp / 'naive.json')
@@ -482,1005 +805,22 @@ class TestCoreUnits(Base):
         self.assertEqual(f['facets_covered'], 6)
         self.assertLessEqual(n['facets_covered'], 2)
         self.assertEqual(f['out_of_scope_sources_excluded'], 1)
+        self.assertEqual(f['duplicate_records_excluded'], 0)
         self.assertEqual(n['out_of_scope_sources_excluded'], 0)
         self.assertEqual(f['failed_sources_logged'], 1)
         self.assertEqual(n['failed_sources_logged'], 0)
         self.assertGreaterEqual(cmp_['naive_contradicting_rows_ignored'], 1)
 
-
-class TestProtocolCase(Base):
-    def _run_protocol(self):
-        out = self.tmp / 'protocol_result.json'
-        r = run_cli('run', PROTOCOL, out)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        return load(out)
-
-    def test_accounting_prisma_and_screening(self):
-        res = self._run_protocol()
-        self.assertEqual(res['case_id'], 'SYN-RS-PROTOCOL-001')
-        self.assertEqual(res['status'], 'partial')
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        acc = res['evidence_matrix']['accounting']
-        self.assertEqual(acc['total_records'], 10)
-        self.assertEqual(acc['included'], 7)
-        self.assertEqual(acc['excluded_by_criteria'], 1)
-        self.assertEqual(acc['failed_sources'], 1)
-        self.assertEqual(acc['duplicates_removed'], 1)
-        self.assertEqual(acc['accounted_total'], 10)
-        self.assertTrue(acc['balanced'])
-        prisma = res['protocol']['prisma_counts']
-        self.assertEqual(prisma['records_identified'], 10)
-        self.assertEqual(prisma['records_included'], 7)
-        self.assertEqual(prisma['records_excluded'], 1)
-        self.assertEqual(prisma['reports_unavailable'], 1)
-        self.assertEqual(prisma['duplicates_removed'], 1)
-        self.assertEqual(prisma['records_screened'], 8)
-        self.assertEqual(prisma['evidence_rows_extracted'], 10)
-        self.assertTrue(prisma['balanced'])
-        excluded = res['evidence_matrix']['excluded']
-        self.assertEqual([x['source_id'] for x in excluded], ['S7'])
-        self.assertEqual({r['rule_id'] for r in excluded[0]['reasons']}, {'INC1', 'EXC1'})
-        failed = res['evidence_matrix']['failed']
-        self.assertEqual([(f['source_id'], f['reason']) for f in failed], [('S8', 'pdf_text_layer_missing')])
-        dups = res['evidence_matrix']['duplicates']
-        self.assertEqual(len(dups), 1)
-        self.assertEqual(dups[0]['source_id'], 'S9')
-        self.assertEqual(dups[0]['duplicate_of'], 'S1')
-        self.assertIn('doi', dups[0]['matched_by'])
-        decisions = {m['source_id']: m['decision'] for m in res['evidence_matrix']['source_matrix']}
-        self.assertEqual(decisions['S1'], 'included')
-        self.assertEqual(decisions['S7'], 'excluded')
-        self.assertEqual(decisions['S8'], 'failed')
-        self.assertEqual(decisions['S9'], 'duplicate')
-        self.assertEqual(decisions['S10'], 'included')
-
-    def test_evidence_conflict_ci_side_by_side(self):
-        res = self._run_protocol()
-        evs = res['evidence_matrix']['evidence']
-        self.assertEqual(len(evs), 10)
-        self.assertTrue(all(e['span_verified'] for e in evs))
-        first = evs[0]
-        self.assertEqual(first['source_id'], 'S1')
-        self.assertEqual(first['metric'], 'mean_diff')
-        self.assertAlmostEqual(first['value'], 22.0)
-        self.assertEqual(first['unit'], '%')
-        self.assertEqual((first['ci_low'], first['ci_high']), (12.0, 32.0))
-        self.assertEqual(first['sample_size'], 48)
-        self.assertEqual(first['metric_family'], 'capacity')
-        self.assertEqual(first['direction'], 'supports')
-        self.assertIn('SQ3', first['sub_question_ids'])
-        conflicts = res['conflicts']
-        self.assertEqual(len(conflicts), 1)
-        c = conflicts[0]
-        self.assertEqual(c['metric_family'], 'capacity')
-        self.assertIn('direction', c['kind'])
-        self.assertIn('ci_non_overlap', c['kind'])
-        self.assertEqual(c['handling'], 'both_presented_unresolved')
-        self.assertEqual(set(c['supporting_sources']), {'S1', 'S3', 'S5'})
-        self.assertEqual(set(c['contradicting_sources']), {'S2', 'S6', 'S10'})
-        self.assertEqual(len(c['supporting_evidence_ids']), 3)
-        self.assertEqual(len(c['contradicting_evidence_ids']), 3)
-        self.assertEqual(len(c['evidence_ids']), 6)
-        self.assertTrue(all(eid in [e['evidence_id'] for e in evs] for eid in c['evidence_ids']))
-        self.assertTrue({'population', 'study_design', 'publication_year'}.issubset(set(c['scope_factors'])))
-        self.assertIn('mean_diff', c['supporting_side'])
-        self.assertIn('mean_diff', c['contradicting_side'])
-        qc = c['quantitative_comparison']
-        self.assertTrue(qc['any_ci_disjoint'])
-        self.assertTrue(any(p['ci_disjoint'] for p in qc['ci_pairs']))
-        self.assertIn('do not overlap', qc['assessment'])
-        ev_by_id = {e['evidence_id']: e for e in evs}
-        for eid in c['evidence_ids']:
-            self.assertIn(c['conflict_id'], ev_by_id[eid]['conflict_ids'])
-
-    def test_protocol_trend_and_structured_review(self):
-        res = self._run_protocol()
-        proto = res['protocol']
-        self.assertTrue(proto['prospective'])
-        self.assertEqual(len(proto['required_sections']), 8)
-        self.assertEqual(proto['quality_appraisal']['summary']['sources_appraised'], 7)
-        self.assertEqual(len(proto['screening_log']), 10)
-        self.assertEqual(len(proto['deviations']), 2)
-        self.assertTrue(any('duplicate' in d.lower() for d in proto['deviations']))
-        self.assertTrue(any('unavailable' in d.lower() for d in proto['deviations']))
-        trend = res['trend']
-        self.assertTrue(trend['requested'])
-        self.assertEqual(trend['time_window'], [2019, 2025])
-        self.assertEqual(trend['years'], [2019, 2020, 2021, 2022, 2023, 2024, 2025])
-        self.assertEqual(trend['missing_years'], [])
-        self.assertEqual(trend['observed_years_with_sources'], trend['years'])
-        self.assertEqual([x['included_sources'] for x in trend['series']], [1] * 7)
-        self.assertIn(trend['trend_direction'], ['increasing_support_over_time', 'decreasing_support_over_time', 'stable_or_mixed', 'insufficient_evidence'])
-        cap = next(x for x in trend['family_trends'] if x['metric_family'] == 'capacity')
-        self.assertEqual((cap['rows'], cap['supporting_rows'], cap['contradicting_rows']), (6, 3, 3))
-        review = res['review']
-        self.assertEqual(len(review['themes']), 5)
-        self.assertGreaterEqual(len(review['outcome_themes']), 1)
-        self.assertEqual(len(review['method_comparison']), 7)
-        self.assertTrue(all(m['source_id'] and m['study_design'] and m['risk_of_bias'] for m in review['method_comparison']))
-        self.assertEqual(len(review['consensus_and_disagreement']['disagreement']), 1)
-        self.assertEqual(len(review['research_agenda']), 4)
-        self.assertTrue(review['narrative'])
-        self.assertTrue(review['citation_policy'])
-        gap_types = [g['type'] for g in res['gaps']]
-        self.assertIn('no_quantitative_gap', gap_types)
-        self.assertIn('source_unavailable_gap', gap_types)
-        self.assertIn('candidate_data_gap', gap_types)
-        self.assertNotIn('temporal_coverage_gap', gap_types)
-        self.assertTrue(all(g['basis'] and g['counts'] and g['data_based'] for g in res['gaps']))
-        for g in res['gaps']:
-            if g['type'] == 'no_quantitative_gap':
-                self.assertEqual(g['counts']['quantitative_rows'], 0)
-
-    def test_bounded_proposal_constraints_and_placeholder(self):
-        res = self._run_protocol()
-        prop = res['bounded_proposal']
-        self.assertTrue(prop['requested'])
-        self.assertEqual([c['constraint_id'] for c in prop['constraints']], ['C1', 'C2', 'C3'])
-        self.assertEqual([c['canonical_field'] for c in prop['constraints']], ['budget_usd', 'duration_months', 'safety'])
-        self.assertTrue(all(c['evaluable'] for c in prop['constraints']))
-        cands = {c['candidate_id']: c for c in prop['candidates']}
-        self.assertEqual(set(cands), {'P1', 'P2', 'P3'})
-        self.assertEqual(cands['P1']['feasibility'], 'within_constraints')
-        self.assertTrue(cands['P1']['recommended'])
-        self.assertEqual(cands['P2']['feasibility'], 'violates_constraints')
-        self.assertEqual(set(cands['P2']['failed_constraint_ids']), {'C1', 'C2'})
-        self.assertFalse(cands['P2']['recommended'])
-        self.assertEqual(cands['P3']['feasibility'], 'needs_verification')
-        self.assertEqual(cands['P3']['unknown_constraint_ids'], ['C3'])
-        self.assertFalse(cands['P3']['recommended'])
-        self.assertEqual(prop['recommended_id'], 'P1')
-        self.assertEqual(prop['feasible_candidate_ids'], ['P1'])
-        self.assertEqual(prop['summary']['within_constraints'], 1)
-        self.assertEqual(prop['summary']['violates_constraints'], 1)
-        self.assertEqual(prop['summary']['needs_verification'], 1)
-        self.assertEqual(prop['summary']['constraint_checks'], 9)
-        self.assertIn('P1', prop['bounded_statement'])
-        self.assertIn('not a new experiment', prop['bounded_statement'])
-        self.assertTrue(any('missing candidate data' in r for r in prop['rules']))
-        self.assertTrue(any('Conflicting evidence on capacity' in x for x in prop['derived_implications']))
-        unc_types = {x['type'] for x in res['uncertainty']['cannot_determine']}
-        self.assertIn('unresolved_conflict', unc_types)
-        self.assertIn('source_unavailable', unc_types)
-        self.assertIn('no_quantitative_estimate', unc_types)
-        self.assertIn('candidate_feasibility_unknown', unc_types)
-        self.assertEqual(res['uncertainty']['missing_contract_fields'], ['pilot_recommendation_note'])
-        self.assertIsNone(res['pilot_recommendation_note'])
-        self.assertEqual(res['summary'], 'string')
-        self.assertIn('10', res['synthesis']['summary'])
-        self.assertEqual(res['run_meta']['input_records'], 10)
-        self.assertEqual(res['run_meta']['included_sources'], 7)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-
-
-class TestMoreV2Cases(Base):
-    def test_generic_non_biomedical_conflict_fallback(self):
-        case = self.write_json('coat.json', {
-            'case_id': 'GEN-COAT-1',
-            'question': 'Does plasma treatment improve coating adhesion compared with untreated surfaces?',
-            'sources': [
-                {'id': 'C1', 'year': 2021, 'study_design': 'experimental', 'population': 'steel coupons',
-                 'title': 'Plasma coating trial A (fictional)',
-                 'text': 'Plasma treatment improved coating adhesion compared with untreated surfaces (mean difference 0.8 N/mm, 95% CI 0.4 to 1.2; n = 30).'},
-                {'id': 'C2', 'year': 2023, 'study_design': 'experimental', 'population': 'aluminium panels',
-                 'title': 'Plasma coating trial B (fictional)',
-                 'text': 'Plasma treatment improved coating adhesion compared with untreated surfaces, but the trial showed no significant difference (mean difference 0.05 N/mm, 95% CI -0.2 to 0.3; n = 28).'},
-            ],
-        })
-        r, out = self.run_case_file(case)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        evs = res['evidence_matrix']['evidence']
-        self.assertEqual({e['metric_family'] for e in evs}, {'coating_adhesion'})
-        self.assertEqual({e['source_id']: e['direction'] for e in evs}, {'S1': 'supports', 'S2': 'contradicts'})
-        self.assertEqual(res['status'], 'partial')
-        self.assertEqual(len(res['conflicts']), 1)
-        c = res['conflicts'][0]
-        self.assertEqual(c['metric_family'], 'coating_adhesion')
-        self.assertIn('direction', c['kind'])
-        self.assertIn('ci_non_overlap', c['kind'])
-        self.assertTrue(c['quantitative_comparison']['any_ci_disjoint'])
-        self.assertEqual(c['handling'], 'both_presented_unresolved')
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-
-    def test_constraints_unknown_and_qualitative_candidate(self):
-        case = self.write_json('constraints.json', {
-            'case_id': 'CONS-1',
-            'question': 'Does treatment X improve recovery?',
-            'sources': [],
-            'constraints': [
-                {'id': 'C1', 'description': 'must be ready soon'},
-                {'id': 'C2', 'field': 'safety', 'op': 'eq', 'value': 'acceptable'},
-                {'id': 'C3', 'field': 'budget_usd', 'op': 'le', 'value': 100},
-            ],
-            'candidates': [
-                {'id': 'P1', 'budget_usd': 90, 'safety': 'acceptable'},
-                {'id': 'P2', 'budget_usd': 900, 'safety': 'acceptable'},
-                {'id': 'P3', 'budget_usd': 50},
-            ],
-        })
-        r, out = self.run_case_file(case)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        self.assertEqual(res['status'], 'insufficient')
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        prop = res['bounded_proposal']
-        cons = {c['constraint_id']: c for c in prop['constraints']}
-        self.assertFalse(cons['C1']['evaluable'])
-        self.assertEqual(cons['C1']['canonical_field'], 'unparsed_constraint')
-        self.assertTrue(cons['C2']['evaluable'])
-        self.assertEqual(cons['C2']['canonical_field'], 'safety')
-        self.assertTrue(cons['C3']['evaluable'])
-        self.assertEqual(cons['C3']['canonical_field'], 'budget_usd')
-        cands = {c['candidate_id']: c for c in prop['candidates']}
-        self.assertEqual(cands['P1']['feasibility'], 'needs_verification')
-        self.assertEqual(cands['P1']['unknown_constraint_ids'], ['C1'])
-        self.assertEqual(cands['P2']['feasibility'], 'violates_constraints')
-        self.assertEqual(cands['P2']['failed_constraint_ids'], ['C3'])
-        self.assertEqual(sorted(cands['P2']['unknown_constraint_ids']), ['C1'])
-        self.assertEqual(cands['P3']['feasibility'], 'needs_verification')
-        self.assertEqual(sorted(cands['P3']['unknown_constraint_ids']), ['C1', 'C2'])
-        self.assertIsNone(prop['recommended_id'])
-        self.assertFalse(any(c['recommended'] for c in prop['candidates']))
-        self.assertIn('No supplied candidate is recommended', prop['bounded_statement'])
-        gap_types = {g['type'] for g in res['gaps']}
-        self.assertIn('retrieval_gap', gap_types)
-        self.assertIn('candidate_data_gap', gap_types)
-        cgap = next(g for g in res['gaps'] if g['type'] == 'candidate_data_gap')
-        self.assertEqual(cgap['counts']['unknown_checks'], 4)
-        unc_types = {x['type'] for x in res['uncertainty']['cannot_determine']}
-        self.assertIn('constraint_not_evaluable', unc_types)
-        self.assertIn('candidate_feasibility_unknown', unc_types)
-        self.assertTrue(all(c['status'] == 'insufficient_evidence' for c in res['synthesis']['claims']))
-
-    def test_no_candidates_bounded_proposal(self):
-        case = self.write_json('nocand.json', {
-            'case_id': 'NOCAND-1',
-            'question': 'Does drug Q reduce HbA1c? Propose one pilot within budget 300000 USD and 18 months.',
-            'sources': [{'id': 'A1', 'year': 2021,
-                         'text': 'Drug Q reduced HbA1c compared with placebo (mean difference -0.4%, 95% CI -0.7 to -0.1; n = 90).'}],
-            'constraints': ['budget <= 300000 USD', 'duration <= 18 months'],
-        })
-        r, out = self.run_case_file(case)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        prop = res['bounded_proposal']
-        self.assertTrue(prop['requested'])
-        self.assertEqual(len(prop['constraints']), 2)
-        self.assertEqual(prop['candidates'], [])
-        self.assertIsNone(prop['recommended_id'])
-        self.assertIsNone(prop['recommended'])
-        self.assertIn('No bounded proposal is made', prop['bounded_statement'])
-        self.assertIn('recommended or invented', prop['bounded_statement'])
-        self.assertTrue(any('No candidate options were supplied' in x for x in prop['derived_implications']))
-        self.assertEqual(prop['summary']['constraints_total'], 2)
-        self.assertEqual(prop['summary']['candidates_total'], 0)
-        self.assertEqual(prop['summary']['constraint_checks'], 0)
-
-    def test_temporal_gap_and_distinct_input_outputs(self):
-        case = self.write_json('trend.json', {
-            'case_id': 'TREND-GAP-1',
-            'question': 'Summarize the yearly trend of intermittent fasting effects on HbA1c from 2018 to 2024.',
-            'time_range': [2018, 2024],
-            'deliverables': ['trend_analysis'],
-            'sources': [{'id': 'A1', 'year': 2021,
-                         'text': 'Intermittent fasting reduced HbA1c compared with control (mean difference -0.3%, 95% CI -0.5 to -0.1; n = 80).'}],
-        })
-        r, out = self.run_case_file(case)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        t = load(out)
-        self.assertTrue(t['verification']['ok'], t['verification']['errors'])
-        self.assertTrue(t['trend']['requested'])
-        self.assertEqual(t['trend']['years'], [2018, 2019, 2020, 2021, 2022, 2023, 2024])
-        self.assertEqual(t['trend']['missing_years'], [2018, 2019, 2020, 2022, 2023, 2024])
-        self.assertEqual(t['trend']['trend_direction'], 'insufficient_evidence')
-        g = next(x for x in t['gaps'] if x['type'] == 'temporal_coverage_gap')
-        self.assertEqual(g['counts']['missing_years'], 6)
-        self.assertEqual(g['counts']['years_in_window'], 7)
-        self.assertEqual(g['counts']['observed_years'], 1)
-        r1, out1 = self.run_case_file(SYNTHETIC, 'dist_syn.json')
-        r2, out2 = self.run_case_file(PROTOCOL, 'dist_proto.json')
-        self.assertEqual(r1.returncode, 0, r1.stderr)
-        self.assertEqual(r2.returncode, 0, r2.stderr)
-        syn, proto = load(out1), load(out2)
-        self.assertNotEqual(syn['case_id'], proto['case_id'])
-        self.assertEqual(syn['decomposition']['slots']['time_range'], [2018, 2024])
-        self.assertEqual(proto['decomposition']['slots']['time_range'], [2019, 2025])
-        self.assertEqual(syn['conflicts'][0]['metric_family'], 'hba1c')
-        self.assertEqual(proto['conflicts'][0]['metric_family'], 'capacity')
-        self.assertNotEqual(len(syn['evidence_matrix']['evidence']), len(proto['evidence_matrix']['evidence']))
-        syn_text = ' '.join(s.get('text', '') for s in load(SYNTHETIC)['sources'])
-        proto_text = ' '.join(s.get('text', '') for s in load(PROTOCOL)['sources'])
-        self.assertTrue(all(e['quote'] in syn_text for e in syn['evidence_matrix']['evidence']))
-        self.assertTrue(all(e['quote'] in proto_text for e in proto['evidence_matrix']['evidence']))
-        self.assertNotIn('rate capability', ' '.join(e['quote'] for e in syn['evidence_matrix']['evidence']).lower())
-        self.assertNotIn('hba1c', ' '.join(e['quote'] for e in proto['evidence_matrix']['evidence']).lower())
-        self.assertNotEqual({g['type'] for g in syn['gaps']}, {g['type'] for g in proto['gaps']})
-        self.assertEqual(len(syn['review']['themes']), 5)
-        self.assertEqual(len(proto['review']['method_comparison']), 7)
-
-
-class TestSchemaStructure(Base):
-    def test_schema_review_and_claim_citations_structure(self):
-        r, out = self.run_case_file(SYNTHETIC)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        case = load(SYNTHETIC)
-        schema = res['schema']
-        self.assertEqual(schema['schema_name'], 'research-synthesis-result')
-        self.assertEqual(schema['version'], 'research-synthesis/2.0')
-        self.assertTrue(schema['offline'])
-        for key in schema['required_top_level']:
-            self.assertIn(key, res)
-        for key in ['status', 'claim_status', 'evidence_direction', 'strength_grade', 'gap_type', 'conflict_handling', 'feasibility', 'record_decision', 'claim_type']:
-            self.assertIn(key, schema['enumerations'])
-        rm = res['run_meta']
-        self.assertTrue(rm['offline'])
-        self.assertEqual(rm['network_calls'], 0)
-        self.assertTrue(rm['deterministic'])
-        self.assertTrue(rm['stdlib_only'])
-        self.assertIs(rm['fabricated_sources'], False)
-        proto = res['protocol']
-        self.assertTrue(proto['prospective'])
-        self.assertEqual(len(proto['required_sections']), 8)
-        self.assertEqual(len(res['review']['method_comparison']), 4)
-        self.assertEqual(len(res['review']['themes']), 5)
-        self.assertGreaterEqual(len(res['review']['sections']), 8)
-        self.assertTrue(all(s['present'] for s in res['review']['sections']))
-        self.assertTrue(res['review']['required_sections_coverage'])
-        self.assertTrue(all(res['review']['required_sections_coverage'].values()))
-        self.assertEqual(len(res['review']['research_agenda']), 3)
-        self.assertTrue(res['review']['narrative'])
-        self.assertEqual(res['review']['consensus_and_disagreement']['handling'] if 'handling' in res['review']['consensus_and_disagreement'] else 'both_presented_unresolved', 'both_presented_unresolved')
-        src_text = {}
-        for s in case['sources']:
-            if s.get('text'):
-                src_text[s['id']] = s['text']
-        ev_by_id = {e['evidence_id']: e for e in res['evidence_matrix']['evidence']}
-        for cl in res['synthesis']['claims']:
-            self.assertIn(cl['status'], schema['enumerations']['claim_status'])
-            self.assertIn(cl['evidence_strength'], schema['enumerations']['strength_grade'])
-            self.assertIn(cl['claim_type'], schema['enumerations']['claim_type'])
-            self.assertTrue(cl['statement'] and cl['strength_basis'])
-            self.assertEqual(len(cl['citations']), len(cl['evidence_ids']))
-            for cit in cl['citations']:
-                e = ev_by_id[cit['evidence_id']]
-                self.assertTrue(cit['span_verified'])
-                self.assertEqual(cit['quote'], e['quote'])
-                self.assertEqual((cit['char_start'], cit['char_end']), (e['char_start'], e['char_end']))
-                txt = src_text[cit['orig_id']]
-                self.assertEqual(txt[cit['char_start']:cit['char_end']], cit['quote'])
-                self.assertTrue(cit['locator'])
-        ec = res['synthesis']['epistemic_breakdown']
-        self.assertEqual(ec['material_fact'] + ec['inference'] + ec['insufficient'], len(res['synthesis']['claims']))
-        self.assertIn('cannot_determine', res['uncertainty'])
-        self.assertIn('source_unavailable', {x['type'] for x in res['uncertainty']['cannot_determine']})
-
-
-class TestIngestAndTamper(Base):
-    def test_ingest_cli_and_pipeline(self):
-        ing = self.tmp / 'ing'
-        ing.mkdir()
-        base_case = {'case_id': 'ING-ORIG', 'question': 'Does intermittent fasting improve HbA1c compared with control?',
-                     'output_contract': {'summary': 'string'}}
-        (ing / 'case.json').write_text(json.dumps(base_case), encoding='utf8')
-        (ing / 'a.txt').write_text('In a synthetic 2021 trial, intermittent fasting reduced HbA1c compared with control (mean difference -0.3%, 95% CI -0.5 to -0.1; n = 80).', encoding='utf8')
-        (ing / 'b.jsonl').write_text(json.dumps({'id': 'L1', 'year': 2022, 'title': 'Synthetic negative trial (fictional)',
-                                                  'text': 'Intermittent fasting showed no significant difference in HbA1c versus control (p = 0.50).'}) + '\n', encoding='utf8')
-        (ing / 'c.pdf').write_bytes(b'%PDF-1.4\nfictional placeholder\n')
-        (ing / 'empty.txt').write_text('   \n', encoding='utf8')
-        (ing / 'notes.bin').write_bytes(b'\x00\x01')
-        out_case = self.tmp / 'ingested_case.json'
-        r = run_cli('ingest', ing, out_case, '--case-id', 'ING-OVR')
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertIn('pdf_placeholders=1', r.stdout)
-        self.assertIn('records_added=3', r.stdout)
-        self.assertIn('skipped=2', r.stdout)
-        case = load(out_case)
-        self.assertEqual(case['case_id'], 'ING-OVR')
-        self.assertEqual([s['id'] for s in case['sources']], ['F1', 'L1', 'P1'])
-        pdf_src = case['sources'][2]
-        self.assertEqual(pdf_src['status'], 'error')
-        self.assertEqual(pdf_src['error'], 'pdf_text_not_extracted')
-        self.assertIn('PDF', pdf_src['note'])
-        self.assertEqual(case['_ingest']['pdf_placeholders'], 1)
-        self.assertEqual({s['file'] for s in case['_ingest']['skipped']}, {'empty.txt', 'notes.bin'})
-        out_res = self.tmp / 'ingested_result.json'
-        r2 = run_cli('run', out_case, out_res)
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-        res = load(out_res)
-        self.assertEqual(res['status'], 'partial')
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        self.assertEqual(res['run_meta']['ingest']['pdf_placeholders'], 1)
-        failed = res['evidence_matrix']['failed']
-        self.assertEqual(len(failed), 1)
-        self.assertEqual(failed[0]['orig_id'], 'P1')
-        self.assertEqual(failed[0]['reason'], 'pdf_text_not_extracted')
-        self.assertGreaterEqual(len(res['evidence_matrix']['evidence']), 2)
-        self.assertTrue(all(e['span_verified'] for e in res['evidence_matrix']['evidence']))
-        self.assertTrue(any('ingested' in str(c.get('note', '')) for c in res['changes']))
-        self.assertEqual(len(res['conflicts']), 1)
-        self.assertEqual(res['conflicts'][0]['metric_family'], 'hba1c')
-        self.assertEqual(res['conflicts'][0]['handling'], 'both_presented_unresolved')
-        copy_out = self.tmp / 'copy_case.json'
-        r3 = run_cli('ingest', ing / 'case.json', copy_out)
-        self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
-        self.assertIn('files=0', r3.stdout)
-        self.assertEqual(load(copy_out), base_case)
-        r4 = run_cli('ingest', self.tmp / 'missing_input', self.tmp / 'x.json')
-        self.assertEqual(r4.returncode, 1)
-        self.assertIn('ingest input not found', r4.stderr)
-
-    def test_cwd_independent_cli(self):
-        r = subprocess.run([sys.executable, '-B', str(SYNTH), 'inspect', str(SYNTHETIC)],
-                           cwd=str(self.tmp), capture_output=True, text=True, encoding='utf8', timeout=90)
+    def test_compare_counts_duplicates_separately(self):
+        r = run_cli('compare', PROTOCOL, self.tmp / 'cmp_protocol.json')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('case_id=SYN-RS-001', r.stdout)
-        self.assertIn('failed_sources=1', r.stdout)
-        out = self.tmp / 'cwd_run.json'
-        r2 = subprocess.run([sys.executable, '-B', str(SYNTH), 'run', str(SYNTHETIC), str(out)],
-                            cwd=str(self.tmp), capture_output=True, text=True, encoding='utf8', timeout=90)
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-        self.assertIn('verify_ok=True', r2.stdout)
-        self.assertTrue(load(out)['verification']['ok'])
-
-    def test_verify_allow_empty_question_cli(self):
-        case = self.write_json('noq_cli.json', {'case_id': 'NOQ-CLI', 'sources': []})
-        out = self.tmp / 'noq_cli_out.json'
-        r = run_cli('run', case, out)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('research question is missing', r.stderr)
-        self.assertFalse(out.exists())
-        r2 = run_cli('run', case, out, '--allow-empty-question')
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-        r3 = run_cli('verify', out, '--case', case)
-        self.assertEqual(r3.returncode, 1)
-        self.assertIn('research question is missing', r3.stderr + r3.stdout)
-        r4 = run_cli('verify', out, '--case', case, '--allow-empty-question')
-        self.assertEqual(r4.returncode, 0, r4.stderr + r4.stdout)
-        self.assertIn('verify_ok=True', r4.stdout)
-
-    def test_v2_tamper_matrix(self):
-        out = self.tmp / 'base_protocol.json'
-        r = run_cli('run', PROTOCOL, out)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        base = load(out)
-
-        def mut_ci(x):
-            x['conflicts'][0]['quantitative_comparison']['any_ci_disjoint'] = False
-
-        def mut_acc(x):
-            x['evidence_matrix']['accounting']['included'] = 6
-
-        def mut_prisma(x):
-            x['protocol']['prisma_counts']['records_included'] = 8
-
-        def mut_prop(x):
-            x['bounded_proposal']['recommended_id'] = 'P2'
-
-        def mut_theme(x):
-            x['review']['themes'][0]['summary'] = 'tampered summary'
-
-        def mut_schema(x):
-            x['schema']['version'] = '0.0'
-
-        def mut_stored(x):
-            x['verification']['ok'] = False
-
-        def mut_backlink(x):
-            x['evidence_matrix']['evidence'][0]['used_in_claim_ids'] = []
-
-        def mut_cite(x):
-            x['synthesis']['claims'][0]['citations'][0]['quote'] = 'tampered quote'
-
-        def mut_gap(x):
-            x['gaps'][0]['counts']['evidence_rows'] = 99
-
-        def mut_proto_flag(x):
-            x['protocol']['prospective'] = False
-
-        def mut_trend(x):
-            x['trend']['series'][0]['included_sources'] = 3
-
-        mutations = [
-            ('ci', mut_ci, 'any_ci_disjoint'),
-            ('accounting', mut_acc, 'accounting'),
-            ('prisma', mut_prisma, 'prisma'),
-            ('proposal', mut_prop, 'recommended_id'),
-            ('theme', mut_theme, 'review: theme'),
-            ('schema', mut_schema, 'schema: version mismatch'),
-            ('stored', mut_stored, 'stored ok flag'),
-            ('backlink', mut_backlink, 'backlink'),
-            ('citation', mut_cite, 'quote does not match'),
-            ('gap', mut_gap, 'counts mismatch'),
-            ('prospective', mut_proto_flag, 'prospective flag'),
-            ('trend', mut_trend, 'trend:'),
-        ]
-        for name, fn, expected in mutations:
-            res = json.loads(json.dumps(base))
-            fn(res)
-            bad = self.write_json('tamper_' + name + '.json', res)
-            rr = run_cli('verify', bad, '--case', PROTOCOL)
-            self.assertEqual(rr.returncode, 1, name + ' was not rejected')
-            self.assertIn(expected, rr.stdout + rr.stderr, name + ' missing expected error')
+        cmp_ = load(self.tmp / 'cmp_protocol.json')
+        f = cmp_['full']
+        self.assertEqual(f['out_of_scope_sources_excluded'], 1)
+        self.assertEqual(f['duplicate_records_excluded'], 1)
+        self.assertEqual(f['conflicts_reported_with_both_sides'], 1)
+        self.assertEqual(f['verified_evidence_spans'], f['evidence_rows'])
 
 
-class TestV2Units(Base):
-    def _core(self):
-        spec = importlib.util.spec_from_file_location('rs_core_for_test_v2', SCRIPTS / 'synth_core.py')
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def test_generic_family_and_constraint_units(self):
-        core = self._core()
-        m = core.extract_metrics('Plasma treatment improved coating adhesion compared with untreated surfaces (mean difference 0.8 N/mm, 95% CI 0.4 to 1.2; n = 30).')
-        self.assertEqual(m['metric'], 'mean_diff')
-        self.assertEqual(m['metric_family'], 'coating_adhesion')
-        self.assertEqual(m['direction'], 'supports')
-        self.assertEqual((m['ci_low'], m['ci_high'], m['sample_size']), (0.4, 1.2, 30))
-        m2 = core.extract_metrics('Plasma treatment improved coating adhesion compared with untreated surfaces, but the trial showed no significant difference (mean difference 0.05 N/mm, 95% CI -0.2 to 0.3; n = 28).')
-        self.assertEqual(m2['metric_family'], 'coating_adhesion')
-        self.assertEqual(m2['direction'], 'contradicts')
-        self.assertEqual((m2['ci_low'], m2['ci_high']), (-0.2, 0.3))
-        cs = core.normalize_constraints([
-            {'id': 'C1', 'description': 'must be ready soon'},
-            {'id': 'C2', 'field': 'safety', 'op': 'eq', 'value': 'acceptable'},
-            {'id': 'C3', 'field': 'budget_usd', 'op': 'le', 'value': 300000, 'unit': 'USD'},
-        ])
-        self.assertEqual([c['constraint_id'] for c in cs], ['C1', 'C2', 'C3'])
-        self.assertEqual([c['evaluable'] for c in cs], [False, True, True])
-        self.assertEqual(cs[0]['canonical_field'], 'unparsed_constraint')
-        self.assertEqual(cs[1]['canonical_field'], 'safety')
-        self.assertEqual(cs[2]['canonical_field'], 'budget_usd')
-        self.assertEqual(cs[2]['op'], 'le')
-        self.assertEqual(cs[2]['value'], 300000.0)
-        shorthand = core.normalize_constraints({'max_budget_usd': 300000})
-        self.assertEqual(len(shorthand), 1)
-        self.assertEqual(shorthand[0]['canonical_field'], 'budget_usd')
-        self.assertEqual(shorthand[0]['op'], 'le')
-        self.assertTrue(shorthand[0]['evaluable'])
-        self.assertEqual(shorthand[0]['value'], 300000.0)
-
-
-class TestV6Guards(Base):
-    def _core(self):
-        spec = importlib.util.spec_from_file_location('rs_core_for_test_v6', SCRIPTS / 'synth_core.py')
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def _big_case(self, nsrc=6, nsub=5):
-        sources = []
-        for i in range(1, nsrc + 1):
-            sents = [f'Trial {i} enrolled adults with type 2 diabetes to compare drug X with placebo during year {2014 + (i % 7)}.']
-            for j in range(1, nsub + 1):
-                sents.append(f'In trial {i} subgroup {j}, drug X reduced HbA1c compared with placebo '
-                             f'(mean difference -0.{j}%, 95% CI -0.{j}5 to -0.{j}1; n = {100 + i * 10 + j}).')
-                sents.append(f'In trial {i} subgroup {j} the control arm showed no significant difference in HbA1c '
-                             f'(p = 0.{j + 20}), limiting the safety and boundary evidence.')
-                sents.append(f'Subgroup {j} of trial {i} reported limitations and future research needs for drug X '
-                             f'mechanism, adherence and long-term safety.')
-            sources.append({'id': f'R{i}', 'title': f'Synthetic trial {i} on drug X', 'year': 2014 + (i % 7),
-                            'study_design': 'RCT', 'population': f'adult cohort {i}', 'text': ' '.join(sents)})
-        return {'case_id': 'BIG-RS-1',
-                'question': 'Does drug X reduce HbA1c compared with placebo in adults with type 2 diabetes? 2014-2020',
-                'sources': sources, 'output_contract': {'summary': 'string'}}
-
-    def test_assets_pretty_budget_untruncated(self):
-        nl = chr(10)
-        for name, case in (('synthetic', SYNTHETIC), ('variant', VARIANT), ('empty', EMPTY), ('protocol', PROTOCOL)):
-            out = self.tmp / (name + '.json')
-            r = run_cli('run', case, out)
-            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-            raw = out.read_bytes()
-            text = raw.decode('utf8')
-            res = json.loads(text)
-            self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-            ob = res['output_budget']
-            self.assertEqual(ob['limit_bytes'], 700000)
-            self.assertFalse(ob['truncated'], name)
-            self.assertEqual(ob['steps'], [], name)
-            self.assertTrue(ob['limit_met'], name)
-            self.assertEqual(ob['final_bytes'], len(raw), name)
-            self.assertLess(len(raw), 700000, name)
-            self.assertTrue(text.startswith('{' + nl + '  "case_id": '), name)
-            self.assertTrue(text.endswith('}' + nl), name)
-            ev = res['evidence_matrix']['evidence']
-            by_id = {e['evidence_id']: e for e in ev}
-            self.assertTrue(all(not e.get('quote_truncated') for e in ev), name)
-            for e in ev:
-                self.assertEqual(e.get('dimensions'), e.get('sub_question_ids'), name)
-            self.assertEqual(res['review'].get('abstract'), res['review'].get('narrative'), name)
-            self.assertIn('consensus', res['review'], name)
-            self.assertIn('disagreement', res['review'], name)
-            for cl in res['synthesis']['claims']:
-                for cit in cl['citations']:
-                    self.assertEqual(cit['quote'], by_id[cit['evidence_id']]['quote'], name)
-                    self.assertTrue(cit.get('span_verified'), name)
-            self.assertEqual(len(r.stdout.strip().splitlines()), 1, name)
-            self.assertIn('verify_ok=True', r.stdout)
-            self.assertIn('status=' + res['status'], r.stdout)
-
-    def test_big_case_default_untruncated_and_tight_trim_keeps_quotes(self):
-        case = self._big_case()
-        case_path = self.write_json('big_case.json', case)
-        out = self.tmp / 'big_out.json'
-        r = run_cli('run', case_path, out, timeout=180)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        raw = out.read_bytes()
-        res = json.loads(raw.decode('utf8'))
-        ob = res['output_budget']
-        self.assertEqual(ob['limit_bytes'], 700000)
-        self.assertFalse(ob['truncated'])
-        self.assertEqual(ob['steps'], [])
-        self.assertTrue(ob['limit_met'])
-        self.assertEqual(ob['final_bytes'], len(raw))
-        self.assertLessEqual(len(raw), 700000)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
-        ev = res['evidence_matrix']['evidence']
-        self.assertGreaterEqual(len(ev), 60)
-        eby = {e['evidence_id']: e for e in ev}
-        for cl in res['synthesis']['claims']:
-            for cit in cl['citations']:
-                self.assertEqual(cit['quote'], eby[cit['evidence_id']]['quote'])
-        tight_case = dict(case)
-        tight_case['config'] = {'output_budget': 200000}
-        tight = self.write_json('big_tight_case.json', tight_case)
-        out2 = self.tmp / 'big_tight.json'
-        r2 = run_cli('run', tight, out2, timeout=180)
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-        raw2 = out2.read_bytes()
-        res2 = json.loads(raw2.decode('utf8'))
-        ob2 = res2['output_budget']
-        self.assertTrue(ob2['truncated'])
-        self.assertEqual(ob2['limit_bytes'], 200000)
-        self.assertEqual(ob2['final_bytes'], len(raw2))
-        self.assertFalse(ob2['limit_met'])
-        step_names = [st['step'] for st in ob2['steps']]
-        self.assertIn('shorten_free_text', step_names)
-        self.assertTrue(any(n.startswith('slim_') for n in step_names))
-        self.assertNotIn('quote_limit', step_names)
-        self.assertNotIn('slim_citations_deep', step_names)
-        self.assertLess(len(raw2), len(raw))
-        ev2 = res2['evidence_matrix']['evidence']
-        self.assertTrue(ev2)
-        self.assertTrue(all(not e.get('quote_truncated') for e in ev2))
-        eby2 = {e['evidence_id']: e for e in ev2}
-        cits2 = [c for cl in res2['synthesis']['claims'] for c in cl['citations']]
-        self.assertTrue(cits2)
-        for cit in cits2:
-            self.assertIn('quote', cit)
-            self.assertEqual(cit['quote'], eby2[cit['evidence_id']]['quote'])
-            self.assertTrue(cit['span_verified'])
-        self.assertTrue(res2['verification']['ok'], res2['verification']['errors'][:3])
-        rv = run_cli('verify', out2, '--case', tight, timeout=180)
-        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
-        self.assertIn('verify_ok=True', rv.stdout)
-        tam = json.loads(raw2.decode('utf8'))
-        tam['evidence_matrix']['evidence'][0]['quote'] = 'tampered prefix'
-        bad = self.write_json('big_tampered.json', tam)
-        rt = run_cli('verify', bad, '--case', tight, timeout=180)
-        self.assertEqual(rt.returncode, 1)
-        self.assertIn('quote does not match', rt.stdout + rt.stderr)
-
-    def test_budget_override_and_floor(self):
-        case = load(SYNTHETIC)
-        case['config'] = {'output_budget': 45000}
-        p = self.write_json('tight.json', case)
-        out = self.tmp / 'tight_out.json'
-        r = run_cli('run', p, out)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        ob = res['output_budget']
-        self.assertEqual(ob['limit_bytes'], 45000)
-        self.assertTrue(ob['truncated'])
-        self.assertFalse(ob['limit_met'])
-        self.assertEqual(ob['final_bytes'], out.stat().st_size)
-        self.assertGreater(ob['final_bytes'], 45000)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
-        eby = {e['evidence_id']: e for e in res['evidence_matrix']['evidence']}
-        for cl in res['synthesis']['claims']:
-            for cit in cl['citations']:
-                self.assertEqual(cit.get('quote'), eby[cit['evidence_id']].get('quote'))
-        rv = run_cli('verify', out, '--case', p)
-        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
-        core = self._core()
-        res2 = core.run_case({'case_id': 'B1', 'question': 'Does drug X reduce HbA1c?',
-                              'config': {'output_budget': 5000}, 'sources': []})
-        self.assertEqual(res2['output_budget']['limit_bytes'], 700000)
-        self.assertFalse(res2['output_budget']['truncated'])
-        self.assertTrue(res2['output_budget']['limit_met'])
-
-    def test_output_budget_contract_name_not_clobbered(self):
-        case = load(SYNTHETIC)
-        case['output_contract']['output_budget'] = 'must stay as contract value'
-        p = self.write_json('ob_contract.json', case)
-        out = self.tmp / 'ob_contract_out.json'
-        r = run_cli('run', p, out)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        self.assertEqual(res['output_budget'], 'must stay as contract value')
-        self.assertEqual(res['output_contract']['output_budget'], 'must stay as contract value')
-        guard = res['output_guard']
-        self.assertEqual(guard['limit_bytes'], 700000)
-        self.assertFalse(guard['truncated'])
-        self.assertTrue(guard['limit_met'])
-        self.assertEqual(guard['final_bytes'], out.stat().st_size)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
-        rv = run_cli('verify', out, '--case', p)
-        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
-
-    def test_run_default_paths_and_env_override(self):
-        out_env = self.tmp / 'env_out.json'
-        env = {'RS_CASE': str(SYNTHETIC), 'RS_OUT': str(out_env)}
-        r = run_cli('run', env=env)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertTrue(out_env.is_file())
-        res_env = load(out_env)
-        self.assertTrue(res_env['verification']['ok'], res_env['verification']['errors'][:3])
-        self.assertEqual(len(r.stdout.strip().splitlines()), 1)
-        self.assertIn('verify_ok=True', r.stdout)
-        out_direct = self.tmp / 'direct.json'
-        r1 = run_cli('run', SYNTHETIC, out_direct)
-        self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
-        self.assertEqual(load(out_direct), res_env)
-        out_one = self.tmp / 'one_arg.json'
-        r2 = run_cli('run', SYNTHETIC, env={'RS_OUT': str(out_one)})
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-        self.assertEqual(load(out_one), res_env)
-        r3 = run_cli('run', env={'RS_CASE': str(self.tmp / 'missing_case.json'), 'RS_OUT': str(self.tmp / 'x.json')})
-        self.assertEqual(r3.returncode, 1)
-        r4 = run_cli()
-        self.assertEqual(r4.returncode, 2)
-        self.assertIn('usage', r4.stdout.lower())
-
-    def test_emergency_fallback_honest_and_path_free(self):
-        if str(SCRIPTS) not in sys.path:
-            sys.path.insert(0, str(SCRIPTS))
-        spec = importlib.util.spec_from_file_location('rs_synth_for_test', SCRIPTS / 'synth.py')
-        synth = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(synth)
-        core = synth.core
-        orig = core.run_case
-        home_path = chr(47) + 'home' + chr(47) + 'alice' + chr(47) + 'data'
-        drv = 'E' + ':' + chr(92) + 'secret' + chr(92) + 'x.py'
-
-        def boom(*a, **k):
-            raise RuntimeError('boom at ' + drv + ' and ' + home_path)
-
-        core.run_case = boom
-        try:
-            out = self.tmp / 'emg.json'
-            rc = synth.main(['synth.py', 'run', str(SYNTHETIC), str(out)])
-        finally:
-            core.run_case = orig
-        self.assertEqual(rc, 1)
-        self.assertTrue(out.is_file())
-        res = load(out)
-        self.assertEqual(res['status'], 'insufficient')
-        self.assertFalse(res['verification']['ok'])
-        self.assertIn('boom', res['error']['message'])
-        self.assertNotIn('secret', res['error']['message'])
-        self.assertNotIn(home_path, res['error']['message'])
-        self.assertIn('<path>', res['error']['message'])
-        self.assertEqual(res['output_contract'], load(SYNTHETIC)['output_contract'])
-        self.assertEqual(res['executive_summary'], res['output_contract']['executive_summary'])
-        self.assertIn('无法作答', res['synthesis']['summary'])
-        text = out.read_text('utf8')
-        self.assertNotIn(home_path, text)
-        self.assertNotIn('secret', text)
-        self.assertNotIn(chr(92) + 'secret', text)
-        self.assertIn('<path>', text)
-        self.assertEqual(res['output_budget']['steps'], [{'step': 'emergency_fallback'}])
-
-    def test_compare_drops_embedded_results(self):
-        out = self.tmp / 'cmp.json'
-        r = run_cli('compare', SYNTHETIC, out)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        cmp_ = load(out)
-        self.assertNotIn('full_result', cmp_)
-        self.assertNotIn('naive_result', cmp_)
-        self.assertIn('full', cmp_)
-        self.assertIn('naive', cmp_)
-        self.assertLess(out.stat().st_size, 20000)
-
-    def test_error_messages_truncated_and_safe_text(self):
-        import contextlib
-        import io
-        core = self._core()
-        home_path = chr(47) + 'home' + chr(47) + 'alice' + chr(47) + 'data'
-        drv = 'E' + ':' + chr(92) + 'secret' + chr(92) + 'x.py'
-        msg = core.safe_error_text(RuntimeError('boom at ' + drv + ' and ' + home_path + ' end'))
-        self.assertIn('RuntimeError', msg)
-        self.assertIn('<path>', msg)
-        self.assertNotIn('secret', msg)
-        self.assertNotIn(home_path, msg)
-        self.assertIn('end', msg)
-        long_msg = core.safe_error_text(ValueError('x' * 1000))
-        self.assertLessEqual(len(long_msg), 320)
-        self.assertTrue(long_msg.endswith(core.TRUNC_MARK))
-        if str(SCRIPTS) not in sys.path:
-            sys.path.insert(0, str(SCRIPTS))
-        spec = importlib.util.spec_from_file_location('rs_synth_for_test_err', SCRIPTS / 'synth.py')
-        synth = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(synth)
-        rc = synth.main(['synth.py', 'verify', str(self.tmp / 'nope.json'), '--case', str(SYNTHETIC)])
-        self.assertEqual(rc, 1)
-        buf = io.StringIO()
-        with contextlib.redirect_stderr(buf):
-            rc2 = synth._fail('y' * 900)
-        self.assertEqual(rc2, 1)
-        err = buf.getvalue()
-        self.assertLess(len(err), 700)
-        self.assertIn('[truncated]', err)
-
-
-
-class TestDeliverableQuality(Base):
-    def _core(self):
-        spec = importlib.util.spec_from_file_location('rs_core_for_test_quality', SCRIPTS / 'synth_core.py')
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def test_direct_answer_order_and_review_binding(self):
-        r, out = self.run_case_file(SYNTHETIC)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        keys = list(res.keys())
-        self.assertEqual(keys[0], 'case_id')
-        self.assertLess(keys.index('synthesis'), keys.index('evidence_matrix'))
-        self.assertLess(keys.index('synthesis'), keys.index('decomposition'))
-        self.assertLess(keys.index('review'), keys.index('evidence_matrix'))
-        self.assertLess(keys.index('conflicts'), keys.index('evidence_matrix'))
-        da = res['synthesis']['direct_answer']
-        self.assertIn('HbA1c', da['short_answer'])
-        self.assertIn('CF-001', da['short_answer'])
-        self.assertEqual(len(da['key_findings']), len(res['synthesis']['claims']))
-        for kf, cl in zip(da['key_findings'], res['synthesis']['claims']):
-            self.assertEqual(kf['claim_id'], cl['claim_id'])
-            self.assertEqual(kf['evidence_ids'], cl['evidence_ids'])
-            self.assertTrue(kf['finding'])
-        cs = da['conflict_summary'][0]
-        self.assertTrue(cs['supporting_sources'])
-        self.assertTrue(cs['contradicting_sources'])
-        self.assertEqual(cs['handling'], 'both_presented_unresolved')
-        self.assertEqual(len(da['gap_summary']), len(res['gaps']))
-        self.assertEqual(res['review']['executive_summary'], da['short_answer'])
-        self.assertEqual(res['review']['abstract'], res['review']['narrative'])
-        self.assertTrue(res['review']['narrative'].startswith(da['short_answer']))
-        lines = r.stdout.strip().splitlines()
-        self.assertEqual(len(lines), 1)
-        self.assertIn('brief=', lines[0])
-        self.assertIn('HbA1c', lines[0])
-
-    def test_question_focus_and_entities(self):
-        core = self._core()
-        nc = core.normalize_case(load(PROTOCOL))
-        feats = core.parse_features(nc)
-        self.assertEqual(feats['outcomes'][:1], ['capacity'])
-        self.assertEqual(feats['entities']['intervention'].lower(), 'manganese doping')
-        self.assertEqual(feats['entities']['comparator'].lower(), 'undoped lifepo4')
-        dec = core.decompose(nc, feats)
-        self.assertEqual(dec['slots']['primary_outcome'], 'capacity')
-        self.assertIn('manganese doping', dec['sub_questions'][0]['question'].lower())
-        plan = core.plan_searches(nc, dec)
-        joined = ' '.join(q['query'] for q in plan['queries']).lower()
-        self.assertIn('manganese doping', joined)
-        self.assertIn('undoped lifepo4', joined)
-        sf = core.parse_features(core.normalize_case(load(SYNTHETIC)))
-        self.assertEqual(sf['entities']['intervention'], '间歇性禁食')
-        self.assertEqual(sf['entities']['comparator'], '持续热量限制')
-        self.assertEqual(sf['entities']['population'], '成人2型糖尿病')
-        sdec = core.decompose(core.normalize_case(load(SYNTHETIC)), sf)
-        self.assertIn('间歇性禁食与持续热量限制', sdec['sub_questions'][0]['question'])
-        var = core.run_case(load(VARIANT))
-        self.assertIn('drug Q', var['search_plan']['queries'][0]['query'])
-
-    def test_conflicting_claims_dimension_specific(self):
-        core = self._core()
-        res = core.run_case(load(SYNTHETIC))
-        claims = {cl['claim_id']: cl for cl in res['synthesis']['claims']}
-        c1, c3, c4 = claims['CL-001'], claims['CL-003'], claims['CL-004']
-        self.assertEqual((c1['dimension'], c3['dimension'], c4['dimension']), ('scope', 'effect', 'conflict'))
-        stmts = [c1['statement'], c3['statement'], c4['statement']]
-        self.assertEqual(len(set(stmts)), 3)
-        for text in stmts:
-            self.assertIn('支持', text)
-            self.assertIn('反对方', text)
-        self.assertIn('CF-001', c4['statement'])
-        self.assertIn('S1', c4['statement'])
-        self.assertIn('S2', c4['statement'])
-        var = core.run_case(load(VARIANT))
-        v4 = [cl for cl in var['synthesis']['claims'] if cl['dimension'] == 'conflict'][0]['statement']
-        self.assertIn('Supporting side', v4)
-        self.assertNotIn('Supporting side: none', v4)
-        self.assertIn('EV-001', v4)
-        self.assertIn('CF-001', v4)
-
-    def test_noeffect_patterns_and_budget_keeps_direct_answer(self):
-        core = self._core()
-        for phrase in ['no statistically significant', 'did not differ', '无明显差异', 'unchanged']:
-            self.assertIn('noeffect', core.concepts_in(core.norm_text('Groups showed ' + phrase + ' in HbA1c.')))
-        case = load(SYNTHETIC)
-        case['config'] = {'output_budget': 45000}
-        res = core.run_case(case)
-        self.assertEqual(res['case_id'], 'SYN-RS-001')
-        da = res['synthesis']['direct_answer']
-        self.assertIn('HbA1c', da['short_answer'])
-        self.assertEqual(len(da['key_findings']), 5)
-        self.assertTrue(da['conflict_summary'][0]['supporting_sources'])
-        self.assertTrue(da['conflict_summary'][0]['contradicting_sources'])
-        self.assertEqual(res['executive_summary'], res['output_contract']['executive_summary'])
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
-        self.assertTrue(res['output_budget']['truncated'])
-
-    def test_source_file_references_cli(self):
-        tmp = self.tmp
-        (tmp / 'a.txt').write_text('Intermittent fasting reduced HbA1c by -0.42% (95% CI -0.71 to -0.13) in adults with type 2 diabetes.\n\nAdherence declined over 6 months and limited long-term effect.', encoding='utf8')
-        (tmp / 'b.html').write_text('<html><body><p>Continuous energy restriction showed mean difference 0.05 (95% CI -0.20 to 0.30) in HbA1c.</p><script>var x=1;</script></body></html>', encoding='utf8')
-        (tmp / 'rows.jsonl').write_text('\n'.join([
-            json.dumps({'id': 'l1', 'text': 'Intermittent fasting achieved HbA1c mean difference -0.40% (95% CI -0.60 to -0.20).'}),
-            json.dumps({'id': 'l2', 'sentence': 'Adherence declined over 6 months in the fasting arm.'})]), encoding='utf8')
-        (tmp / 'c.pdf').write_bytes(b'%PDF-1.4 minimal')
-        abs_ref = chr(67) + ':' + chr(92) + 'secret' + chr(92) + 'x.txt'
-        case = {'case_id': 'REF-1',
-                'question': 'Does intermittent fasting reduce HbA1c compared with continuous energy restriction in adults with type 2 diabetes?',
-                'sources': [{'id': 'A', 'title': 'Txt file', 'year': 2021, 'file': 'a.txt'},
-                            {'id': 'B', 'title': 'Html file', 'year': 2022, 'path': 'b.html'},
-                            {'id': 'J', 'title': 'Jsonl file', 'year': 2022, 'file': 'rows.jsonl'},
-                            {'id': 'C', 'title': 'Pdf file', 'year': 2023, 'file': 'c.pdf'},
-                            {'id': 'D', 'title': 'Missing', 'year': 2020, 'file': 'missing.txt'},
-                            {'id': 'E', 'title': 'Abs', 'year': 2020, 'file': abs_ref},
-                            {'id': 'F', 'title': 'Escape', 'year': 2020, 'file': '../' + 'outside.txt'}]}
-        cp = self.write_json('ref_case.json', case)
-        out = tmp / 'ref_out.json'
-        r = run_cli('run', cp, out)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertEqual(len(r.stdout.strip().splitlines()), 1)
-        res = load(out)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
-        ev = res['evidence_matrix']['evidence']
-        self.assertGreaterEqual(len(ev), 4)
-        files = {(e.get('locator') or {}).get('file') for e in ev}
-        self.assertIn('a.txt', files)
-        self.assertIn('b.html', files)
-        self.assertIn('rows.jsonl', files)
-        self.assertNotIn('<script>', json.dumps(ev, ensure_ascii=False))
-        failed = {f['source_id']: f['reason'] for f in res['evidence_matrix']['failed']}
-        self.assertEqual(failed.get('S4'), 'pdf_text_not_extracted')
-        self.assertEqual(failed.get('S5'), 'referenced_file_not_found')
-        self.assertEqual(failed.get('S6'), 'unsupported_file_reference')
-        self.assertEqual(failed.get('S7'), 'unsupported_file_reference')
-        text = out.read_text('utf8')
-        self.assertNotIn(str(tmp), text)
-        self.assertNotIn(str(tmp).replace('\\', '/'), text)
-        self.assertNotIn('secret' + chr(92), text)
-        rv = run_cli('verify', out, '--case', cp)
-        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
-        core = self._core()
-        res2 = core.run_case(case)
-        self.assertEqual(res2['evidence_matrix']['failed'][0]['reason'], 'referenced_file_unresolved')
-
-    def test_python38_syntax_and_docs_updated(self):
-        import ast
-        for name in ('synth.py', 'synth_core.py'):
-            src = (SCRIPTS / name).read_text('utf8')
-            ast.parse(src, feature_version=(3, 8))
-        self.assertIn('from __future__ import annotations', (SCRIPTS / 'synth_core.py').read_text('utf8'))
-        skill = (SKILL / 'SKILL.md').read_text('utf8')
-        sub = (SKILL / 'SUBMISSION.md').read_text('utf8')
-        self.assertIn('Python 3.8+', skill)
-        self.assertIn('Python 3.8+', sub)
-        self.assertNotIn('Python 3.10+', skill)
-        self.assertNotIn('Python 3.10+', sub)
-        self.assertIn('direct_answer', skill)
-        self.assertIn('short_answer', skill)
-        self.assertIn('direct_answer', sub)
-        self.assertIn('自造样例，不代表官方评分', sub)
-        contract = (SKILL / 'references' / 'contract.md').read_text('utf8')
-        self.assertIn('direct_answer', contract)
-        rules = (SKILL / 'references' / 'rules.md').read_text('utf8')
-        self.assertIn('file', rules.lower())
+if __name__ == '__main__':
+    unittest.main()

@@ -43,11 +43,28 @@
 ```
 
 - 也可直接写术语对象数组。`source` 与 `target` 必填且非空；`source` 重复、缺字段记 `GLOSSARY_ERROR`，该条目跳过。
+- 也接受 `{"glossary": [...]}`、`{"glossary": {"terms": [...]}}` 以及内嵌术语表的 `case.json`（读取其 `glossary` 字段）；`aliases`/`forbidden` 可写单个字符串或字符串数组；`case_sensitive` 接受布尔或 `"true"/"false"` 字符串。命令行术语表参数写 `none`、`-` 或 `empty` 表示空术语表（不做术语锁定，仍报 `GLOSSARY_EMPTY`）。
 - 匹配规则：英文数字开头的术语加词边界（`(?<![A-Za-z0-9])…(?![A-Za-z0-9])`），默认忽略大小写；中文术语为子串匹配。
 - 重叠消解：条目按 `source` 长度降序排列后依次匹配，已被更长术语占用的跨度不再计入短术语（`layered membrane sensor` 内的 `membrane sensor` 不重复计数，标题中独立的 `Membrane Sensor` 仍计入）。
 - 别名（复数、连字符变体）应与 `source` 写在同一 `aliases` 列表；`forbidden` 用于登记要避免的旧译名/误译，命中即报 `TERM_VARIANT`。
 - 段落级要求：源段出现术语（任一别名）时，译文该段必须包含 `target` 原文子串，否则 `TERM_MISSING`。仅在已对齐段落上统计；漏译段中的术语列入 `untranslated_paragraphs`。
 - 术语一致率 `term_consistency = term_ok / term_requirements`；`term_requirements` 按“段 × 术语”计一次。
+
+## 3.1 候选术语抽取（suggest-glossary）
+
+| 规则 | 说明 |
+| --- | --- |
+| 短语候选 | 1–4 个英文/连字符/斜杠词元（长度 >1）的连续片段；首尾词元不得为停用词；内部只允许停用词表中的连接词（of/for/in/on/and/or/to/by/with/from/at/as/the/a/an）；含数字的单词词元跳过。 |
+| 频率阈值 | 多词短语出现 ≥ `--min-count`（默认 2）；单词候选需出现 ≥ min_count+1，或带内部大写/连字符/斜杠（如 `LMS-7`）；缩写不设频率门槛。 |
+| 缩写与定义 | 复用受保护片段抽取（排除罗马数字）；`Full Name (ACRONYM)` 定义对按缩写字母是否为全称首字母的子序列匹配，命中时写入 `note: source expansion: ...`。 |
+| 输出 | `reading-translate.glossary-suggestions/1`：`terms[]` 含 `source`、空 `target`、`aliases`、`forbidden`、`occurrences`、`paragraphs`、`kind`（phrase/word/acronym）、`note`；按词元数降序、出现次数降序、字母序稳定排序，上限 `--max-terms`（默认 60）。`--existing glossary.json` 去重已锁定术语。 |
+| 边界 | 候选是提示而非结论：停用词表只覆盖常见功能词，专有名词与低频术语可能漏提，必须人工确认、补译名并删噪声。 |
+
+## 3.2 工作表与双语导出（worksheet / bilingual）
+
+- `worksheet` 依 `segment` 的段号逐段列出：段号、`kind`、页码、章节、原文、该段命中的锁定术语（`source -> target`）与受保护片段（numbers/citations/math/refs/acronyms 的归一化值）。
+- `--skeleton out.txt` 另写仅含 `[P001]`… 空块的草稿骨架：`parse_draft` 把空块视为无译文，填入目标语即可直接参与 `check`，保证不漏段、不重段。
+- `bilingual` 从 `report.json` 渲染双语预览：`.tsv` 输出制表符表格（`id/kind/section/page/draft_id/alignment/confidence/source/target/issue_codes`），其他后缀输出 Markdown（逐段原文/译文/对齐方式/问题码 + issues 表 + glossary 表）。导出中的问题码与计数与报告一致，不含时间戳。
 
 ## 4. 锚点对齐
 
@@ -127,3 +144,4 @@
 - `Figs. 2 and 3`、`Eqs. (1)–(3)` 这类并列引用只捕获首项；`[1-3]` 不展开为 1、2、3。
 - 否定与模糊语为词面启发式，必须人工确认；`may` 表示许可、`could` 表示过去能力等用法可能产生假阳性。
 - 对齐假设译文块顺序与原文一致；大幅重排（如把 Methods 移到 Discussion 之后）会产生 `CLAIM_MISMATCH` 或错配，应先按原文顺序整理译文再审计。
+- 候选术语抽取基于词元频率与停用词表，可能包含泛词（如单独出现的 `sensor`）或跨句片段，也可能漏提只出现一次的关键术语；必须人工裁剪后再锁定译名。

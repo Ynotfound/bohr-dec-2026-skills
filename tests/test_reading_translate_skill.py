@@ -319,7 +319,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(rows['skill']['precision'], 1.0)
             self.assertEqual(rows['skill']['recall'], 1.0)
             self.assertEqual(rows['index']['predicted'], 32)
-            for name in ('report.json', 'result.json', 'baseline.json', 'verify.json', 'bilingual.md'):
+            for name in ('report.json', 'result.json', 'baseline.json', 'verify.json', 'bilingual.md', 'bilingual.tsv', 'worksheet.md'):
                 self.assertTrue((out / name).is_file(), name)
 
     def test_cli_errors_are_readable_json(self):
@@ -346,6 +346,171 @@ class CliTests(unittest.TestCase):
         self.assertEqual(out2['keep'], {'a': [1, 2]})
         self.assertEqual(out2['extra_key'], 'v')
         self.assertEqual(len(out2['change_log']), 2)
+
+
+class GlossaryRobustnessTests(unittest.TestCase):
+    def test_string_aliases_nested_case_dict_and_bool_strings(self):
+        entries, errors = R.parse_glossary({'glossary': {'terms': [
+            {'source': 'sensor', 'target': '传感器', 'aliases': 'sensors'},
+            {'source': 'probe', 'target': '探针', 'forbidden': '探头'},
+            {'source': 'flag', 'target': '标记', 'case_sensitive': 'false'},
+        ]}})
+        self.assertEqual(errors, [])
+        by = {e['source']: e for e in entries}
+        self.assertEqual(by['sensor']['aliases'], ['sensors'])
+        self.assertEqual(by['probe']['forbidden'], ['探头'])
+        self.assertFalse(by['flag']['case_sensitive'])
+        hits = R.find_terms('Two sensors and a sensor.', entries)
+        self.assertEqual(len(hits[by['sensor']['index']]), 2)
+
+    def test_empty_glossary_variants(self):
+        self.assertEqual(R.parse_glossary([])[0], [])
+        self.assertEqual(R.parse_glossary({'glossary': []})[0], [])
+        with self.assertRaises(R.RTError):
+            R.parse_glossary({'nope': 1})
+        with self.assertRaises(R.RTError):
+            R.parse_glossary({'glossary': {'terms': 'nope'}})
+
+
+class SuggestAndWorksheetTests(unittest.TestCase):
+    def test_suggest_terms_from_sample_is_deterministic(self):
+        src, _, _, _, _ = sample_bundle()
+        payload = R.suggest_terms(src, min_count=2, max_terms=60)
+        terms = {t['source'].lower(): t for t in payload['terms']}
+        self.assertIn('layered membrane sensor', terms)
+        self.assertIn('limit of detection', terms)
+        self.assertIn('response time', terms)
+        self.assertIn('lms-7', terms)
+        self.assertTrue(all(t['target'] == '' for t in payload['terms']))
+        self.assertGreaterEqual(terms['layered membrane sensor']['occurrences'], 2)
+        self.assertEqual(terms['layered membrane sensor']['paragraphs'], ['P003', 'P010', 'P012'])
+        self.assertNotIn('time of s', terms)
+        self.assertEqual(payload['candidate_count'], len(payload['terms']))
+        again = R.suggest_terms(src, min_count=2, max_terms=60)
+        self.assertEqual(json.dumps(payload, sort_keys=True), json.dumps(again, sort_keys=True))
+
+    def test_suggest_terms_acronym_expansion_note(self):
+        payload = R.suggest_terms('The limit of detection (LOD) was 1 nM.\n\nWe used LOD values and LOD ranges.\n', min_count=1)
+        terms = {t['source'].lower(): t for t in payload['terms']}
+        self.assertIn('lod', terms)
+        self.assertEqual(terms['lod']['kind'], 'acronym')
+        self.assertIn('limit of detection', terms['lod']['note'])
+        self.assertEqual(terms['lod']['paragraphs'], ['P001', 'P002'])
+
+    def test_worksheet_and_draft_skeleton(self):
+        src, _, gl, case, _ = sample_bundle()
+        doc = R.segment(src)
+        entries, _ = R.parse_glossary(gl)
+        md = R.render_worksheet(doc, entries, case['case_id'])
+        for p in doc['paragraphs']:
+            self.assertIn('## %s ' % p['id'], md)
+        self.assertIn('layered membrane sensor -> 层状膜传感器', md)
+        self.assertIn('Protected spans:', md)
+        self.assertIn('Case: demo-fiction-001', md)
+        skeleton = R.render_draft_skeleton(doc)
+        self.assertEqual(skeleton.count('[P'), 12)
+        self.assertEqual(R.parse_draft(skeleton), [])
+        self.assertTrue(skeleton.startswith('[P001]\n\n[P002]'))
+
+
+class ContractAndVerifyRobustnessTests(unittest.TestCase):
+    def test_verify_malformed_reports_do_not_crash(self):
+        src, draft, gl, _, _ = sample_bundle()
+        bad_inputs = [
+            [],
+            {'summary': 'oops'},
+            {'issues': 'oops'},
+            {'paragraphs': [None, {'id': 'P001'}], 'summary': {'source_paragraphs': 'x'}, 'issues': [None, {'id': 'I001', 'paragraph': 'P999', 'code': 'X', 'severity': 'bad'}], 'alignment': {'extra_draft_blocks': [None, 'x']}},
+        ]
+        for bad in bad_inputs:
+            ver = R.verify(bad, src, draft, gl)
+            self.assertFalse(ver['ok'])
+            self.assertTrue(ver['mismatches'] or ver['checks'])
+
+    def test_build_result_contract_check_and_aliases(self):
+        src, draft, gl, case, _ = sample_bundle()
+        rep = R.audit(src, draft, gl, case['case_id'])
+        case2 = copy.deepcopy(case)
+        case2['output_contract']['required_fields'] = ['case_id', 'status', 'bilingual_paragraphs', 'translation.glossary', 'custom_field']
+        out = R.build_result(case2, rep)
+        cc = out['contract_check']
+        self.assertEqual(cc['missing'], ['custom_field'])
+        self.assertEqual(cc['aliased'], ['bilingual_paragraphs'])
+        self.assertIn('translation.glossary', cc['present'])
+        self.assertEqual(len(out['bilingual_paragraphs']), 12)
+        self.assertEqual(out['bilingual_paragraphs'][0]['id'], 'P001')
+        self.assertNotIn('custom_field', out)
+        self.assertTrue(any('custom_field' in n for n in out['uncertainty']['notes']))
+        out2 = R.build_result(case2, rep, {'custom_field': 'filled'})
+        self.assertEqual(out2['contract_check']['missing'], [])
+        self.assertEqual(out2['contract_check']['aliased'], ['bilingual_paragraphs'])
+
+    def test_build_result_rejects_malformed_report(self):
+        src, draft, gl, case, _ = sample_bundle()
+        rep = R.audit(src, draft, gl, case['case_id'])
+        with self.assertRaises(R.RTError):
+            R.build_result(case, {'status': 'ok'})
+        with self.assertRaises(R.RTError):
+            R.build_result(case, [])
+        broken = copy.deepcopy(rep)
+        broken['glossary'] = []
+        with self.assertRaises(R.RTError):
+            R.build_result(case, broken)
+
+
+class CliWorkflowExtraTests(unittest.TestCase):
+    def test_cli_source_only_workflow_commands(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            src = ASSETS / 'sample_source.txt'
+            gl = ASSETS / 'sample_glossary.json'
+            rs = run_cli('suggest-glossary', src, d / 'cands.json', '--min-count', '2')
+            self.assertEqual(rs.returncode, 0, rs.stdout[-500:])
+            cands = json.loads((d / 'cands.json').read_text('utf8'))
+            self.assertTrue(any(t['source'].lower() == 'limit of detection' for t in cands['terms']))
+            rs2 = run_cli('suggest-glossary', src, d / 'cands2.json', '--existing', gl)
+            self.assertEqual(rs2.returncode, 0, rs2.stdout[-500:])
+            cands2 = {t['source'].lower() for t in json.loads((d / 'cands2.json').read_text('utf8'))['terms']}
+            self.assertNotIn('limit of detection', cands2)
+            rw = run_cli('worksheet', src, gl, d / 'worksheet.md', '--skeleton', d / 'skeleton.txt', '--case-id', 'demo-fiction-001')
+            self.assertEqual(rw.returncode, 0, rw.stdout[-500:])
+            self.assertIn('## P012 ', (d / 'worksheet.md').read_text('utf8'))
+            self.assertEqual((d / 'skeleton.txt').read_text('utf8').count('[P'), 12)
+            rnone = run_cli('check', src, ASSETS / 'sample_draft.txt', 'none', d / 'report.json', '--case-id', 'demo-fiction-001')
+            self.assertEqual(rnone.returncode, 0, rnone.stdout[-500:])
+            rep = json.loads((d / 'report.json').read_text('utf8'))
+            self.assertEqual(rep['glossary']['entries'], 0)
+            self.assertIn('GLOSSARY_EMPTY', {it['code'] for it in rep['issues']})
+            rv = run_cli('verify', d / 'report.json', src, ASSETS / 'sample_draft.txt', 'none')
+            self.assertEqual(rv.returncode, 0, rv.stdout[-500:])
+            rb = run_cli('bilingual', d / 'report.json', d / 'bilingual.md')
+            rt = run_cli('bilingual', d / 'report.json', d / 'bilingual.tsv')
+            self.assertEqual((rb.returncode, rt.returncode), (0, 0))
+            md = (d / 'bilingual.md').read_text('utf8')
+            tsv = (d / 'bilingual.tsv').read_text('utf8').splitlines()
+            self.assertIn('## P007', md)
+            self.assertEqual(len(tsv), 13)
+            self.assertEqual(tsv[0].split('\t')[0], 'id')
+            self.assertNotIn('All rows come from a fictional synthetic sample', md)
+            bad = run_cli('bilingual', d / 'missing.json', d / 'x.md')
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn('cannot read', json.loads(bad.stdout)['error'])
+
+    def test_cli_bad_report_and_unreadable_glossary_are_json_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bad = d / 'bad.json'
+            bad.write_text('{"status": "ok"}', encoding='utf8')
+            r = run_cli('build-result', ASSETS / 'sample_case.json', bad, d / 'result.json')
+            self.assertEqual(r.returncode, 2)
+            payload = json.loads(r.stdout)
+            self.assertIn('missing required field', payload['error'])
+            self.assertFalse((d / 'result.json').exists())
+            broken = d / 'broken.json'
+            broken.write_text('{"summary": "oops"}', encoding='utf8')
+            rv = run_cli('verify', broken, ASSETS / 'sample_source.txt', ASSETS / 'sample_draft.txt', ASSETS / 'sample_glossary.json')
+            self.assertEqual(rv.returncode, 3)
+            self.assertFalse(json.loads(rv.stdout)['ok'])
 
 
 if __name__ == '__main__':

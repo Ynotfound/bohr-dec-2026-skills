@@ -1,0 +1,1219 @@
+{
+  "case_id": "demo-fiction-001",
+  "title": "Fictional demo: bilingual translation audit",
+  "notice": "Synthetic example created for self-testing; not an official case.",
+  "instructions": "Translate the source into Chinese as a paragraph-aligned bilingual output; lock glossary targets and preserve numbers, citations, formulas and references.",
+  "language": {
+    "source": "en",
+    "target": "zh"
+  },
+  "output_contract": {
+    "required_fields": [
+      "case_id",
+      "status",
+      "translation",
+      "issues",
+      "evidence",
+      "uncertainty"
+    ],
+    "notes": "Preserve every input field and attach audit fields produced by rt_cli.py build-result."
+  },
+  "materials": {
+    "source": "sample_source.txt",
+    "glossary": "sample_glossary.json"
+  },
+  "status": "partial",
+  "status_reason": "11 aligned, 1 untranslated, 1 extra draft, 8 errors, 6 warnings, 0 infos",
+  "translation": {
+    "paragraphs": [
+      {
+        "id": "P001",
+        "kind": "heading",
+        "section": "A Lightweight Membrane Sensor for Aqueous Lead Detection",
+        "page": 1,
+        "draft_id": "P001",
+        "alignment": "anchors",
+        "confidence": 0.6,
+        "source": "A Lightweight Membrane Sensor for Aqueous Lead Detection",
+        "target": "一种用于水中铅检测的轻量级膜传感器",
+        "spans": {
+          "numbers": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [
+          {
+            "source": "membrane sensor",
+            "target": "膜传感器",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          }
+        ],
+        "issues": []
+      },
+      {
+        "id": "P002",
+        "kind": "heading",
+        "section": "Abstract",
+        "page": 1,
+        "draft_id": "P002",
+        "alignment": "context_order",
+        "confidence": 0.4,
+        "source": "Abstract",
+        "target": "摘要",
+        "spans": {
+          "numbers": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [],
+        "issues": []
+      },
+      {
+        "id": "P003",
+        "kind": "body",
+        "section": "Abstract",
+        "page": 1,
+        "draft_id": "P003",
+        "alignment": "anchors",
+        "confidence": 0.99,
+        "source": "We present a layered membrane sensor, termed LMS-7, for the detection of lead ions in water. The sensor reaches a limit of detection of 0.42 µg/L and a response time of 35 s. Unlike conventional colorimetric probes, LMS-7 does not require heating, and its signal remains stable over 30 days. These results suggest that LMS-7 may be suitable for field screening, although interference from copper ions was not fully excluded.",
+        "target": "我们提出了一种层叠膜传感器，称为 LMS-7，用于检测水中的铅离子。该层叠膜传感器的检出限达到 0.42 µg/L，响应时间为 35 s。与传统的比色探针不同，LMS-7 不需要加热，其信号在 30 天内保持稳定。这些结果证实，LMS-7 适用于现场筛查，尽管铜离子的干扰已完全排除。",
+        "spans": {
+          "numbers": {
+            "source_total": 3,
+            "translation_total": 3,
+            "preserved": 3
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 3,
+            "translation_total": 3,
+            "preserved": 3
+          }
+        },
+        "terms": [
+          {
+            "source": "layered membrane sensor",
+            "target": "层状膜传感器",
+            "occurrences": 1,
+            "ok": false,
+            "forbidden_found": [
+              "层叠膜传感器"
+            ]
+          },
+          {
+            "source": "colorimetric probe",
+            "target": "比色探针",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          },
+          {
+            "source": "limit of detection",
+            "target": "检出限",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          },
+          {
+            "source": "response time",
+            "target": "响应时间",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          }
+        ],
+        "issues": [
+          "HEDGE_MISSING",
+          "NEG_COUNT",
+          "TERM_MISSING",
+          "TERM_VARIANT"
+        ]
+      },
+      {
+        "id": "P004",
+        "kind": "heading",
+        "section": "1. Introduction",
+        "page": 1,
+        "draft_id": "P004",
+        "alignment": "anchors",
+        "confidence": 0.6,
+        "source": "1. Introduction",
+        "target": "1. 引言",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [],
+        "issues": []
+      },
+      {
+        "id": "P005",
+        "kind": "body",
+        "section": "1. Introduction",
+        "page": 1,
+        "draft_id": "P005",
+        "alignment": "anchors",
+        "confidence": 0.8,
+        "source": "Lead contamination in drinking water remains a persistent public-health concern [1, 2]. Optical probes have improved greatly in sensitivity, yet they often fail to operate below 5 °C or in turbid samples [3]. Membrane-based sensors narrow this gap by concentrating the analyte at the interface, where the response follows a simple linear relation $R = kC$.",
+        "target": "饮用水中的铅污染仍是一个持续存在的公共卫生问题[1, 2]。光学探针的灵敏度已大幅提高，但往往无法在低于 10 °C 或浑浊样品中工作。膜基传感器通过在界面富集分析物缩小了这一差距，其响应遵循简单的线性关系。",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 0
+          },
+          "citations": {
+            "source_total": 2,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "math": {
+            "source_total": 1,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [
+          {
+            "source": "membrane-based sensor",
+            "target": "膜基传感器",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          },
+          {
+            "source": "analyte",
+            "target": "分析物",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          }
+        ],
+        "issues": [
+          "CITE_MISSING",
+          "MATH_MISSING",
+          "NUM_EXTRA",
+          "NUM_MISSING"
+        ]
+      },
+      {
+        "id": "P006",
+        "kind": "heading",
+        "section": "2. Materials and Methods",
+        "page": 1,
+        "draft_id": "P006",
+        "alignment": "anchors",
+        "confidence": 0.6,
+        "source": "2. Materials and Methods",
+        "target": "2. 材料与方法",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [],
+        "issues": []
+      },
+      {
+        "id": "P007",
+        "kind": "body",
+        "section": "2. Materials and Methods",
+        "page": 1,
+        "draft_id": null,
+        "alignment": "unmatched",
+        "confidence": 0.0,
+        "source": "Layered membrane sensors were cast on glassy carbon electrodes. Each membrane contained 10 mM of the fictional ligand LMP-3 in a pH 6.5 buffer. All measurements were performed at 25 °C under a constant flow of 2 mL/min. Each sample was measured three times, and the mean value was reported.",
+        "target": "",
+        "spans": {},
+        "terms": [],
+        "issues": [
+          "UNTRANSLATED"
+        ]
+      },
+      {
+        "id": "P008",
+        "kind": "heading",
+        "section": "3. Results",
+        "page": 2,
+        "draft_id": "P008",
+        "alignment": "anchors",
+        "confidence": 0.6,
+        "source": "3. Results",
+        "target": "3. 结果",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [],
+        "issues": []
+      },
+      {
+        "id": "P009",
+        "kind": "body",
+        "section": "3. Results",
+        "page": 2,
+        "draft_id": "P009",
+        "alignment": "anchors",
+        "confidence": 0.99,
+        "source": "As shown in Fig. 2 and summarized in Table 1, the calibration curve of LMS-7 remained linear from 0.05 to 5 mg/L, with $R^2 = 0.998$. The limit of detection was 0.42 µg/L, which is comparable to that of mass-spectrometry methods [4]. The response time of 35 s was not affected by turbidity.",
+        "target": "如图 2 和表 1 所示，LMS-7 的校准曲线在 0.05 至 5 mg/L 范围内保持线性，$R^2 = 0.998$。检出限为 0.42 µg/L，与质谱方法相当[4]。35 s 的响应时间未受浊度影响。",
+        "spans": {
+          "numbers": {
+            "source_total": 4,
+            "translation_total": 4,
+            "preserved": 4
+          },
+          "citations": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "math": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "refs": {
+            "source_total": 2,
+            "translation_total": 2,
+            "preserved": 2
+          },
+          "acronyms": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          }
+        },
+        "terms": [
+          {
+            "source": "limit of detection",
+            "target": "检出限",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          },
+          {
+            "source": "calibration curve",
+            "target": "校准曲线",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          },
+          {
+            "source": "response time",
+            "target": "响应时间",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          }
+        ],
+        "issues": []
+      },
+      {
+        "id": "P010",
+        "kind": "caption",
+        "section": "3. Results",
+        "page": 2,
+        "draft_id": "P010",
+        "alignment": "anchors",
+        "confidence": 0.8,
+        "source": "Figure 1. Calibration of the layered membrane sensor. The dashed line marks the limit of detection at 0.42 µg/L.",
+        "target": "图 2。层状膜传感器校准曲线。虚线标出 0.42 µg/L 的检出限。",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [
+          {
+            "source": "layered membrane sensor",
+            "target": "层状膜传感器",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          },
+          {
+            "source": "limit of detection",
+            "target": "检出限",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          }
+        ],
+        "issues": [
+          "REF_EXTRA",
+          "REF_MISSING"
+        ]
+      },
+      {
+        "id": "P011",
+        "kind": "heading",
+        "section": "4. Conclusion",
+        "page": 2,
+        "draft_id": "P011",
+        "alignment": "anchors",
+        "confidence": 0.6,
+        "source": "4. Conclusion",
+        "target": "4. 结论",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [],
+        "issues": []
+      },
+      {
+        "id": "P012",
+        "kind": "body",
+        "section": "4. Conclusion",
+        "page": 2,
+        "draft_id": "P012",
+        "alignment": "anchors",
+        "confidence": 0.7,
+        "source": "We have described a layered membrane sensor that operates without external power. Its response is stable for 30 days, and the sensing mechanism may be transferred to other heavy-metal ions.",
+        "target": "我们描述了一种无需外部电源即可工作的层状膜传感器。其响应在 30 天内保持稳定，且传感机制可迁移至其他重金属离子。",
+        "spans": {
+          "numbers": {
+            "source_total": 1,
+            "translation_total": 1,
+            "preserved": 1
+          },
+          "citations": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "math": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "refs": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          },
+          "acronyms": {
+            "source_total": 0,
+            "translation_total": 0,
+            "preserved": 0
+          }
+        },
+        "terms": [
+          {
+            "source": "layered membrane sensor",
+            "target": "层状膜传感器",
+            "occurrences": 1,
+            "ok": true,
+            "forbidden_found": []
+          }
+        ],
+        "issues": [
+          "HEDGE_MISSING"
+        ]
+      }
+    ],
+    "glossary": [
+      {
+        "source": "layered membrane sensor",
+        "target": "层状膜传感器",
+        "occurrences_in_source": 4,
+        "aligned_paragraphs": [
+          "P003",
+          "P010",
+          "P012"
+        ],
+        "rendered_ok": [
+          "P010",
+          "P012"
+        ],
+        "missing": [
+          "P003"
+        ],
+        "forbidden_hits": [
+          {
+            "variant": "层叠膜传感器",
+            "draft": "P003"
+          }
+        ],
+        "untranslated_paragraphs": [
+          "P007"
+        ]
+      },
+      {
+        "source": "membrane-based sensor",
+        "target": "膜基传感器",
+        "occurrences_in_source": 1,
+        "aligned_paragraphs": [
+          "P005"
+        ],
+        "rendered_ok": [
+          "P005"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      },
+      {
+        "source": "colorimetric probe",
+        "target": "比色探针",
+        "occurrences_in_source": 1,
+        "aligned_paragraphs": [
+          "P003"
+        ],
+        "rendered_ok": [
+          "P003"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      },
+      {
+        "source": "limit of detection",
+        "target": "检出限",
+        "occurrences_in_source": 3,
+        "aligned_paragraphs": [
+          "P003",
+          "P009",
+          "P010"
+        ],
+        "rendered_ok": [
+          "P003",
+          "P009",
+          "P010"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      },
+      {
+        "source": "calibration curve",
+        "target": "校准曲线",
+        "occurrences_in_source": 1,
+        "aligned_paragraphs": [
+          "P009"
+        ],
+        "rendered_ok": [
+          "P009"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      },
+      {
+        "source": "membrane sensor",
+        "target": "膜传感器",
+        "occurrences_in_source": 1,
+        "aligned_paragraphs": [
+          "P001"
+        ],
+        "rendered_ok": [
+          "P001"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      },
+      {
+        "source": "response time",
+        "target": "响应时间",
+        "occurrences_in_source": 2,
+        "aligned_paragraphs": [
+          "P003",
+          "P009"
+        ],
+        "rendered_ok": [
+          "P003",
+          "P009"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      },
+      {
+        "source": "analyte",
+        "target": "分析物",
+        "occurrences_in_source": 1,
+        "aligned_paragraphs": [
+          "P005"
+        ],
+        "rendered_ok": [
+          "P005"
+        ],
+        "missing": [],
+        "forbidden_hits": [],
+        "untranslated_paragraphs": []
+      }
+    ],
+    "untranslated": [
+      "P007"
+    ],
+    "extra_draft": [
+      "D012"
+    ],
+    "extra_draft_blocks": [
+      {
+        "id": "D012",
+        "text": "我们描述了一种无需外部电源即可工作的层状膜传感器。其响应在 30 天内保持稳定，且传感机制可迁移至其他重金属离子。"
+      }
+    ]
+  },
+  "issues": [
+    {
+      "id": "I001",
+      "paragraph": "D012",
+      "code": "EXTRA_DRAFT",
+      "severity": "error",
+      "category": "alignment",
+      "detail": "draft block has no corresponding source paragraph (possible duplicate or appended translation)",
+      "evidence": {
+        "source": "",
+        "target": "我们描述了一种无需外部电源即可工作的层状膜传感器。其响应在 30 天内保持稳定，且传感机制可迁移至其他重金属离子。"
+      }
+    },
+    {
+      "id": "I002",
+      "paragraph": "D012",
+      "code": "DUPLICATE_DRAFT",
+      "severity": "warn",
+      "category": "alignment",
+      "detail": "draft block D012 repeats draft block P012",
+      "evidence": {
+        "source": "",
+        "target": ""
+      }
+    },
+    {
+      "id": "I003",
+      "paragraph": "P003",
+      "code": "TERM_MISSING",
+      "severity": "error",
+      "category": "term",
+      "detail": "locked term 'layered membrane sensor' must render as '层状膜传感器' in this paragraph",
+      "evidence": {
+        "source": "We present a layered membrane sensor, termed LMS-7, for the detect…",
+        "target": "我们提出了一种层叠膜传感器，称为 LMS-7，用于检测水中的铅离子。该层叠膜传感器的检出限达到 0.42 µg/L，响应"
+      }
+    },
+    {
+      "id": "I004",
+      "paragraph": "P003",
+      "code": "TERM_VARIANT",
+      "severity": "error",
+      "category": "term",
+      "detail": "forbidden variant '层叠膜传感器' used for 'layered membrane sensor' (locked target: '层状膜传感器')",
+      "evidence": {
+        "source": "We present a layered membrane sensor, termed LMS-7, for the detect…",
+        "target": "我们提出了一种层叠膜传感器，称为 LMS-7，用于检测水中的铅离子。该层叠膜传感器的检…"
+      }
+    },
+    {
+      "id": "I005",
+      "paragraph": "P003",
+      "code": "HEDGE_MISSING",
+      "severity": "warn",
+      "category": "hedging",
+      "detail": "source has 2 hedging cue(s) (may/might/suggest/...), translation has none",
+      "evidence": {
+        "source": "…e over 30 days. These results suggest that LMS-7 may be suitable fo…",
+        "target": "我们提出了一种层叠膜传感器，称为 LMS-7，用于检测水中的铅离子。该层叠膜传感器的检出限达到 0.42 µg/L，响应"
+      }
+    },
+    {
+      "id": "I006",
+      "paragraph": "P003",
+      "code": "NEG_COUNT",
+      "severity": "warn",
+      "category": "negation",
+      "detail": "source has 2 negation cue(s), translation has 1; verify every negation is rendered",
+      "evidence": {
+        "source": "…lorimetric probes, LMS-7 does not require heating, and its sign…",
+        "target": "我们提出了一种层叠膜传感器，称为 LMS-7，用于检测水中的铅离子。该层叠膜传感器的检出限达到 0.42 µg/L，响应"
+      }
+    },
+    {
+      "id": "I007",
+      "paragraph": "P005",
+      "code": "CITE_MISSING",
+      "severity": "error",
+      "category": "citations",
+      "detail": "citation 'cite:3' occurs 1x in source but 0x in translation",
+      "evidence": {
+        "source": "…ow 5 °C or in turbid samples [3]. Membrane-based sensors narr…",
+        "target": "饮用水中的铅污染仍是一个持续存在的公共卫生问题[1, 2]。光学探针的灵敏度已大幅提高，但往往无法在低于 10 °C 或"
+      }
+    },
+    {
+      "id": "I008",
+      "paragraph": "P005",
+      "code": "MATH_MISSING",
+      "severity": "error",
+      "category": "math",
+      "detail": "math '$R=kC$' occurs 1x in source but 0x in translation",
+      "evidence": {
+        "source": "…a simple linear relation $R = kC$.",
+        "target": "饮用水中的铅污染仍是一个持续存在的公共卫生问题[1, 2]。光学探针的灵敏度已大幅提高，但往往无法在低于 10 °C 或"
+      }
+    },
+    {
+      "id": "I009",
+      "paragraph": "P005",
+      "code": "NUM_MISSING",
+      "severity": "error",
+      "category": "numbers",
+      "detail": "number '5' occurs 1x in source but 0x in translation",
+      "evidence": {
+        "source": "…y often fail to operate below 5 °C or in turbid samples [3].…",
+        "target": "饮用水中的铅污染仍是一个持续存在的公共卫生问题[1, 2]。光学探针的灵敏度已大幅提高，但往往无法在低于 10 °C 或"
+      }
+    },
+    {
+      "id": "I010",
+      "paragraph": "P005",
+      "code": "NUM_EXTRA",
+      "severity": "warn",
+      "category": "numbers",
+      "detail": "number '10' occurs 1x in translation but 0x in source",
+      "evidence": {
+        "source": "Lead contamination in drinking water remains a persistent pu",
+        "target": "…[1, 2]。光学探针的灵敏度已大幅提高，但往往无法在低于 10 °C 或浑浊样品中工作。膜基传感器通过在界面富集分析物缩小…"
+      }
+    },
+    {
+      "id": "I011",
+      "paragraph": "P007",
+      "code": "UNTRANSLATED",
+      "severity": "error",
+      "category": "alignment",
+      "detail": "source paragraph has no aligned draft block (dropped or merged in translation)",
+      "evidence": {
+        "source": "Layered membrane sensors were cast on glassy carbon electrod",
+        "target": ""
+      }
+    },
+    {
+      "id": "I012",
+      "paragraph": "P010",
+      "code": "REF_MISSING",
+      "severity": "error",
+      "category": "refs",
+      "detail": "figure/table/equation reference 'fig:1' occurs 1x in source but 0x in translation",
+      "evidence": {
+        "source": "Figure 1. Calibration of the layered m…",
+        "target": "图 2。层状膜传感器校准曲线。虚线标出 0.42 µg/L 的检出限。"
+      }
+    },
+    {
+      "id": "I013",
+      "paragraph": "P010",
+      "code": "REF_EXTRA",
+      "severity": "warn",
+      "category": "refs",
+      "detail": "figure/table/equation reference 'fig:2' occurs 1x in translation but 0x in source",
+      "evidence": {
+        "source": "…the limit of detection at 0.42 µg/L.",
+        "target": "图 2。层状膜传感器校准曲线。虚线标出 0.42 µg/L 的检出…"
+      }
+    },
+    {
+      "id": "I014",
+      "paragraph": "P012",
+      "code": "HEDGE_MISSING",
+      "severity": "warn",
+      "category": "hedging",
+      "detail": "source has 1 hedging cue(s) (may/might/suggest/...), translation has none",
+      "evidence": {
+        "source": "…ys, and the sensing mechanism may be transferred to other heavy…",
+        "target": "我们描述了一种无需外部电源即可工作的层状膜传感器。其响应在 30 天内保持稳定，且传感机制可迁移至其他重金属离子。"
+      }
+    }
+  ],
+  "evidence": {
+    "source": {
+      "paragraphs": 12,
+      "pages": 2,
+      "boilerplate_removed": [
+        "Journal of Fictional Sensing 12 (2026) 101-109"
+      ],
+      "dehyphenated": 1,
+      "cjk_ratio": 0.0
+    },
+    "draft": {
+      "blocks": 12,
+      "cjk_ratio": 0.6543,
+      "duplicates": [
+        {
+          "draft": "D012",
+          "repeats": "P012"
+        }
+      ]
+    },
+    "alignment": [
+      {
+        "source": "P001",
+        "draft": "P001",
+        "method": "anchors",
+        "shared_anchors": 1,
+        "confidence": 0.6
+      },
+      {
+        "source": "P002",
+        "draft": "P002",
+        "method": "context_order",
+        "shared_anchors": 0,
+        "confidence": 0.4
+      },
+      {
+        "source": "P003",
+        "draft": "P003",
+        "method": "anchors",
+        "shared_anchors": 7,
+        "confidence": 0.99
+      },
+      {
+        "source": "P004",
+        "draft": "P004",
+        "method": "anchors",
+        "shared_anchors": 1,
+        "confidence": 0.6
+      },
+      {
+        "source": "P005",
+        "draft": "P005",
+        "method": "anchors",
+        "shared_anchors": 3,
+        "confidence": 0.8
+      },
+      {
+        "source": "P006",
+        "draft": "P006",
+        "method": "anchors",
+        "shared_anchors": 1,
+        "confidence": 0.6
+      },
+      {
+        "source": "P008",
+        "draft": "P008",
+        "method": "anchors",
+        "shared_anchors": 1,
+        "confidence": 0.6
+      },
+      {
+        "source": "P009",
+        "draft": "P009",
+        "method": "anchors",
+        "shared_anchors": 12,
+        "confidence": 0.99
+      },
+      {
+        "source": "P010",
+        "draft": "P010",
+        "method": "anchors",
+        "shared_anchors": 3,
+        "confidence": 0.8
+      },
+      {
+        "source": "P011",
+        "draft": "P011",
+        "method": "anchors",
+        "shared_anchors": 1,
+        "confidence": 0.6
+      },
+      {
+        "source": "P012",
+        "draft": "P012",
+        "method": "anchors",
+        "shared_anchors": 2,
+        "confidence": 0.7
+      }
+    ],
+    "summary": {
+      "source_paragraphs": 12,
+      "draft_blocks": 12,
+      "aligned_pairs": 11,
+      "anchor_pairs": 10,
+      "context_pairs": 1,
+      "untranslated": 1,
+      "extra_draft": 1,
+      "issues_total": 14,
+      "errors": 8,
+      "warnings": 6,
+      "infos": 0,
+      "term_requirements": 13,
+      "term_ok": 12,
+      "term_consistency": 0.9231,
+      "protected_spans_source": 26,
+      "protected_spans_preserved": 22,
+      "protected_recall": 0.8462,
+      "protected_by_category": {
+        "acronyms": 1.0,
+        "citations": 0.6667,
+        "math": 0.5,
+        "numbers": 0.9286,
+        "refs": 0.6667
+      }
+    }
+  },
+  "uncertainty": {
+    "human_review": [
+      {
+        "issue_id": "I001",
+        "paragraph": "D012",
+        "code": "EXTRA_DRAFT",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Re-check paragraph order; restore the missing paragraph or remove the extra block."
+      },
+      {
+        "issue_id": "I002",
+        "paragraph": "D012",
+        "code": "DUPLICATE_DRAFT",
+        "severity": "warn",
+        "heuristic": false,
+        "action": "Re-check paragraph order; restore the missing paragraph or remove the extra block."
+      },
+      {
+        "issue_id": "I003",
+        "paragraph": "P003",
+        "code": "TERM_MISSING",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Apply the locked glossary target, or record an approved exception with evidence."
+      },
+      {
+        "issue_id": "I004",
+        "paragraph": "P003",
+        "code": "TERM_VARIANT",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Apply the locked glossary target, or record an approved exception with evidence."
+      },
+      {
+        "issue_id": "I005",
+        "paragraph": "P003",
+        "code": "HEDGE_MISSING",
+        "severity": "warn",
+        "heuristic": true,
+        "action": "Re-read the source clause manually; confirm modality and claim strength."
+      },
+      {
+        "issue_id": "I006",
+        "paragraph": "P003",
+        "code": "NEG_COUNT",
+        "severity": "warn",
+        "heuristic": true,
+        "action": "Re-read the source clause manually; confirm negation scope and count."
+      },
+      {
+        "issue_id": "I007",
+        "paragraph": "P005",
+        "code": "CITE_MISSING",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Restore or correct the citation marker; keep numbering identical to the source."
+      },
+      {
+        "issue_id": "I008",
+        "paragraph": "P005",
+        "code": "MATH_MISSING",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Reproduce the inline formula verbatim, including symbols, inside $...$."
+      },
+      {
+        "issue_id": "I009",
+        "paragraph": "P005",
+        "code": "NUM_MISSING",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Correct the numeral against the source quote."
+      },
+      {
+        "issue_id": "I010",
+        "paragraph": "P005",
+        "code": "NUM_EXTRA",
+        "severity": "warn",
+        "heuristic": false,
+        "action": "Correct the numeral against the source quote."
+      },
+      {
+        "issue_id": "I011",
+        "paragraph": "P007",
+        "code": "UNTRANSLATED",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Re-check paragraph order; restore the missing paragraph or remove the extra block."
+      },
+      {
+        "issue_id": "I012",
+        "paragraph": "P010",
+        "code": "REF_MISSING",
+        "severity": "error",
+        "heuristic": false,
+        "action": "Correct the figure/table/equation number to match the source."
+      },
+      {
+        "issue_id": "I013",
+        "paragraph": "P010",
+        "code": "REF_EXTRA",
+        "severity": "warn",
+        "heuristic": false,
+        "action": "Correct the figure/table/equation number to match the source."
+      },
+      {
+        "issue_id": "I014",
+        "paragraph": "P012",
+        "code": "HEDGE_MISSING",
+        "severity": "warn",
+        "heuristic": true,
+        "action": "Re-read the source clause manually; confirm modality and claim strength."
+      }
+    ],
+    "heuristic_codes": [
+      "ACRONYM_EXTRA",
+      "ACRONYM_MISSING",
+      "HEDGE_COUNT",
+      "HEDGE_MISSING",
+      "LANG_SUSPECT",
+      "NEG_COUNT",
+      "NEG_EXTRA",
+      "NEG_MISSING"
+    ],
+    "notes": [
+      "Checks cover numbers, citations, inline math, figure/table/equation references, acronyms, locked glossary terms, negation/hedging cues and paragraph coverage.",
+      "Negation, hedging, acronym and language flags are heuristic; confirm them against the source sentence before publishing.",
+      "Term consistency and protected-span recall are computed over aligned pairs only; untranslated paragraphs are listed separately."
+    ]
+  },
+  "sources": {
+    "tool": "reading-translate 1.1.0",
+    "schema": "reading-translate.report/1",
+    "report_status": "partial"
+  },
+  "change_log": [
+    "build-result: preserved every input case field, then added audit fields (status, translation, issues, evidence, uncertainty).",
+    "merged 2 extra field(s) from agent-provided JSON"
+  ],
+  "example_notice": "Illustrative example output only: generated from the fictional bundled sample assets/sample_*; not an official case result and not a prepared answer.",
+  "example_usage": {
+    "inputs": [
+      "assets/sample_source.txt",
+      "assets/sample_draft.txt",
+      "assets/sample_glossary.json",
+      "assets/sample_case.json"
+    ],
+    "commands": [
+      "python3 -B scripts/rt_cli.py check assets/sample_source.txt assets/sample_draft.txt assets/sample_glossary.json work/report.json --case-id demo-fiction-001",
+      "python3 -B scripts/rt_cli.py verify work/report.json assets/sample_source.txt assets/sample_draft.txt assets/sample_glossary.json",
+      "python3 -B scripts/rt_cli.py build-result assets/sample_case.json work/report.json out/result.json --extra work/example_extra.json"
+    ],
+    "extra_file": {
+      "example_notice": "fictional illustrative example, not an official case result",
+      "example_usage": "same structure as this field"
+    }
+  },
+  "contract_check": {
+    "required_fields": [
+      "case_id",
+      "status",
+      "translation",
+      "issues",
+      "evidence",
+      "uncertainty"
+    ],
+    "present": [
+      "case_id",
+      "status",
+      "translation",
+      "issues",
+      "evidence",
+      "uncertainty"
+    ],
+    "missing": [],
+    "aliased": []
+  }
+}

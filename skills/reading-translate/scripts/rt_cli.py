@@ -11,6 +11,12 @@ import rt_lib as R
 ASSETS = Path(__file__).resolve().parent.parent / 'assets'
 
 
+def _load_glossary(path):
+    if path is None or str(path).strip().lower() in ('none', '-', 'empty'):
+        return []
+    return R.load_json(path, 'glossary')
+
+
 def _write_and_print(out_path, payload, summary):
     R.write_json(out_path, payload)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -26,14 +32,14 @@ def cmd_segment(args):
 def cmd_check(args):
     source = R.read_text(args.source)
     draft = R.read_text(args.draft)
-    rep = R.audit(source, draft, R.load_json(args.glossary, 'glossary'), args.case_id)
+    rep = R.audit(source, draft, _load_glossary(args.glossary), args.case_id)
     summary = {'code': 0, 'status': rep['status'], 'status_reason': rep['status_reason'], 'summary': rep['summary'], 'issue_codes': sorted({it['code'] for it in rep['issues']}), 'out': args.out}
     return _write_and_print(args.out, rep, summary)
 
 
 def cmd_verify(args):
     stored = R.load_json(args.report, 'report')
-    result = R.verify(stored, R.read_text(args.source), R.read_text(args.draft), R.load_json(args.glossary, 'glossary'))
+    result = R.verify(stored, R.read_text(args.source), R.read_text(args.draft), _load_glossary(args.glossary))
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['ok'] else 3
 
@@ -45,6 +51,46 @@ def cmd_build_result(args):
     result = R.build_result(case, report, extra)
     summary = {'code': 0, 'case_id': result['case_id'], 'status': result['status'], 'keys': sorted(result.keys()), 'out': args.out}
     return _write_and_print(args.out, result, summary)
+
+
+def cmd_suggest_glossary(args):
+    payload = R.suggest_terms(R.read_text(args.source), min_count=args.min_count, max_terms=args.max_terms)
+    if args.existing:
+        existing, _ = R.parse_glossary(_load_glossary(args.existing))
+        known = {e['source'].lower() for e in existing}
+        for e in existing:
+            known.update(a.lower() for a in e['aliases'])
+        payload['terms'] = [t for t in payload['terms'] if t['source'].lower() not in known]
+        payload['candidate_count'] = len(payload['terms'])
+    kinds = {}
+    for t in payload['terms']:
+        kinds[t['kind']] = kinds.get(t['kind'], 0) + 1
+    summary = {'code': 0, 'candidates': payload['candidate_count'], 'kinds': kinds, 'out': args.out}
+    return _write_and_print(args.out, payload, summary)
+
+
+def cmd_worksheet(args):
+    doc = R.segment(R.read_text(args.source))
+    entries, gerrs = R.parse_glossary(_load_glossary(args.glossary))
+    R.write_text(args.out, R.render_worksheet(doc, entries, args.case_id))
+    if args.skeleton:
+        R.write_text(args.skeleton, R.render_draft_skeleton(doc))
+    summary = {'code': 0, 'paragraphs': len(doc['paragraphs']), 'glossary_entries': len(entries), 'glossary_errors': len(gerrs), 'out': args.out, 'skeleton': args.skeleton}
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_bilingual(args):
+    report = R.load_json(args.report, 'report')
+    if not isinstance(report, dict) or not isinstance(report.get('paragraphs'), list):
+        raise R.RTError('report must be a JSON object with a paragraphs list written by the check command')
+    out_path = Path(args.out)
+    fmt = 'tsv' if out_path.suffix.lower() == '.tsv' else 'markdown'
+    text = render_bilingual_tsv(report) if fmt == 'tsv' else render_bilingual(report)
+    R.write_text(out_path, text)
+    summary = {'code': 0, 'format': fmt, 'paragraphs': len(report['paragraphs']), 'out': args.out}
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
 
 
 def baseline_table(source_text, draft_text, glossary_obj, truth, report=None):
@@ -84,7 +130,7 @@ def baseline_table(source_text, draft_text, glossary_obj, truth, report=None):
 def cmd_baseline(args):
     source = R.read_text(args.source)
     draft = R.read_text(args.draft)
-    gl = R.load_json(args.glossary, 'glossary')
+    gl = _load_glossary(args.glossary)
     truth = R.load_json(args.truth, 'truth')
     if isinstance(truth, dict):
         truth = truth.get('issues', [])
@@ -95,8 +141,10 @@ def cmd_baseline(args):
     return 0
 
 
-def render_bilingual(report):
-    lines = ['# Bilingual audit preview', '', 'Status: **%s** - %s' % (report['status'], report['status_reason']), '', 'All rows come from a fictional synthetic sample, not an official case result.', '']
+def render_bilingual(report, notice=''):
+    lines = ['# Bilingual audit preview', '', 'Status: **%s** - %s' % (report['status'], report['status_reason']), '']
+    if notice:
+        lines.extend([notice, ''])
     for p in report['paragraphs']:
         lines.append('## %s (%s, page %s)' % (p['id'], p['kind'], p['page']))
         lines.append('')
@@ -124,6 +172,16 @@ def render_bilingual(report):
     return '\n'.join(lines) + '\n'
 
 
+def render_bilingual_tsv(report):
+    def clean(value):
+        return str(value if value is not None else '').replace('\t', ' ').replace('\n', ' ')
+
+    rows = ['id\tkind\tsection\tpage\tdraft_id\talignment\tconfidence\tsource\ttarget\tissue_codes']
+    for p in report['paragraphs']:
+        rows.append('\t'.join([clean(p.get('id')), clean(p.get('kind')), clean(p.get('section')), clean(p.get('page')), clean(p.get('draft_id')), clean(p.get('alignment')), clean(p.get('confidence')), clean(p.get('source')), clean(p.get('target')), clean(', '.join(p.get('issues', []))) ]))
+    return '\n'.join(rows) + '\n'
+
+
 def cmd_demo(args):
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
@@ -138,7 +196,10 @@ def cmd_demo(args):
     R.write_json(out / 'result.json', result)
     table = baseline_table(source, draft, gl, truth, report)
     R.write_json(out / 'baseline.json', table)
-    (out / 'bilingual.md').write_bytes(render_bilingual(report).encode('utf-8'))
+    (out / 'bilingual.md').write_bytes(render_bilingual(report, 'All rows come from a fictional synthetic sample, not an official case result.').encode('utf-8'))
+    (out / 'bilingual.tsv').write_bytes(render_bilingual_tsv(report).encode('utf-8'))
+    entries, _ = R.parse_glossary(gl)
+    (out / 'worksheet.md').write_bytes(R.render_worksheet(R.segment(source), entries, case.get('case_id')).encode('utf-8'))
     ver = R.verify(report, source, draft, gl)
     R.write_json(out / 'verify.json', ver)
     summary = {
@@ -189,6 +250,24 @@ def build_parser():
     p.add_argument('out')
     p.add_argument('--case-id', default=None)
     p.set_defaults(func=cmd_baseline)
+    p = sub.add_parser('suggest-glossary', help='extract candidate glossary terms (empty targets) from a source text')
+    p.add_argument('source')
+    p.add_argument('out')
+    p.add_argument('--min-count', type=int, default=2)
+    p.add_argument('--max-terms', type=int, default=60)
+    p.add_argument('--existing', default=None)
+    p.set_defaults(func=cmd_suggest_glossary)
+    p = sub.add_parser('worksheet', help='render a per-paragraph translation worksheet and optional draft skeleton')
+    p.add_argument('source')
+    p.add_argument('glossary')
+    p.add_argument('out')
+    p.add_argument('--skeleton', default=None)
+    p.add_argument('--case-id', default=None)
+    p.set_defaults(func=cmd_worksheet)
+    p = sub.add_parser('bilingual', help='render a bilingual markdown or TSV preview from a check report')
+    p.add_argument('report')
+    p.add_argument('out')
+    p.set_defaults(func=cmd_bilingual)
     p = sub.add_parser('demo', help='run the bundled fictional sample end to end')
     p.add_argument('outdir')
     p.set_defaults(func=cmd_demo)
@@ -202,6 +281,9 @@ def main(argv=None):
         return args.func(args)
     except R.RTError as exc:
         print(json.dumps({'code': 2, 'error': str(exc)}, ensure_ascii=False, indent=2))
+        return 2
+    except Exception as exc:  # defensive: never leak a traceback to the caller
+        print(json.dumps({'code': 2, 'error': 'unexpected %s: %s' % (type(exc).__name__, str(exc)[:200])}, ensure_ascii=False, indent=2))
         return 2
 
 

@@ -1,4 +1,4 @@
 interface:
   display_name: "Reading Translate"
   short_description: "科研文献英译中：术语锁定、段落对齐与双语核验"
-  default_prompt: "Use the reading-translate skill to produce a paragraph-aligned Chinese bilingual result for the paper: segment the source, lock glossary terms, preserve numbers, citations, equations, references, negation and hedging, run check and verify, then write result.json preserving all case fields."
+  default_prompt: "Use the reading-translate skill to produce a paragraph-aligned Chinese bilingual result for the research paper: read /input/task.md and /input/case.json, segment the source, suggest and lock glossary terms, build a translation worksheet, translate each [Pxxx] block preserving numbers, citations, equations, references, negation and hedging, then run check, verify, build-result (contract_check) and bilingual export into /app/output."

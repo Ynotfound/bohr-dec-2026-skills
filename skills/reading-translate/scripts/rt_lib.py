@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 SCHEMA = 'reading-translate.report/1'
-TOOL_VERSION = '1.0.0'
+TOOL_VERSION = '1.1.0'
 MAX_PARAGRAPHS = 4000
 
 
@@ -47,11 +47,17 @@ def load_json(path, label='json'):
         raise RTError('%s is not valid %s: %s (line %d col %d)' % (path, label, exc.msg, exc.lineno, exc.colno)) from exc
 
 
-def write_json(path, obj):
+def write_text(path, text):
     p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=False) + '\n'
-    p.write_bytes(data.encode('utf-8'))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode('utf-8'))
+    except OSError as exc:
+        raise RTError('cannot write %s: %s' % (path, exc.strerror or exc)) from exc
+
+
+def write_json(path, obj):
+    write_text(path, json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=False) + '\n')
 
 
 def canon(obj):
@@ -262,10 +268,33 @@ def parse_draft(text):
     return blocks
 
 
+def _as_bool(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'y')
+    return bool(value)
+
+
+def _str_list(value):
+    '''Accept one string or a list of strings; ignore empty and non-scalar values.'''
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(a).strip() for a in value if isinstance(a, (str, int, float)) and str(a).strip()]
+
+
 def parse_glossary(obj):
     errors = []
     if isinstance(obj, dict):
-        terms = obj.get('terms', obj.get('glossary'))
+        if 'terms' in obj:
+            terms = obj['terms']
+        elif 'glossary' in obj:
+            inner = obj['glossary']
+            terms = inner.get('terms', inner.get('glossary')) if isinstance(inner, dict) else inner
+        else:
+            terms = None
     else:
         terms = obj
     if not isinstance(terms, list):
@@ -289,9 +318,9 @@ def parse_glossary(obj):
         entries.append({
             'source': src,
             'target': tgt,
-            'aliases': [str(a).strip() for a in (t.get('aliases') or []) if str(a).strip()],
-            'forbidden': [str(a).strip() for a in (t.get('forbidden') or []) if str(a).strip()],
-            'case_sensitive': bool(t.get('case_sensitive', False)),
+            'aliases': _str_list(t.get('aliases')),
+            'forbidden': _str_list(t.get('forbidden')),
+            'case_sensitive': _as_bool(t.get('case_sensitive', False)),
             'note': str(t.get('note', '')),
         })
     entries.sort(key=lambda e: (-len(e['source']), e['source'].lower()))
@@ -420,6 +449,136 @@ def cue_counts(text, lang):
     return len(NEG_EN_RE.findall(t)), len(HEDGE_EN_RE.findall(t))
 
 
+TERM_STOPWORDS = {
+    'a', 'an', 'the', 'and', 'or', 'but', 'nor', 'of', 'for', 'in', 'on', 'at', 'to', 'by', 'with', 'from',
+    'into', 'onto', 'over', 'under', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'this', 'that',
+    'these', 'those', 'it', 'its', 'their', 'there', 'here', 'we', 'our', 'they', 'them', 'his', 'her', 'not',
+    'no', 'than', 'then', 'also', 'such', 'can', 'may', 'might', 'will', 'would', 'could', 'should', 'has',
+    'have', 'had', 'do', 'does', 'did', 'more', 'most', 'less', 'least', 'between', 'among', 'using', 'used',
+    'use', 'via', 'per', 'each', 'all', 'any', 'both', 'other', 'others', 'same', 'only', 'very', 'which',
+    'who', 'whom', 'when', 'where', 'while', 'because', 'however', 'therefore', 'thus', 'et', 'al', 'fig',
+    'figs', 'figure', 'table', 'eq', 'eqs', 'section', 'one', 'two', 'three', 'first', 'second', 'third',
+    'new', 'well', 'high', 'low', 'shown', 'reported', 'measured', 'results', 'result',
+}
+TERM_CONNECTORS = {'of', 'for', 'in', 'on', 'and', 'or', 'to', 'by', 'with', 'from', 'at', 'as', 'the', 'a', 'an'}
+WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)*")
+ACRONYM_DEF_RE = re.compile(r'([A-Z][A-Za-z0-9-]*(?:\s+(?:[A-Za-z0-9-]+|of|for|and|the)){0,8})\s*\(\s*([A-Z][A-Za-z0-9-]{1,})\s*\)')
+
+
+def _acronym_matches(expansion, acronym):
+    initials = ''.join(w[0].upper() for w in re.findall(r'[A-Za-z0-9]+', expansion) if w[:1].isalpha())
+    core = re.sub(r'[^A-Z]', '', acronym)
+    if len(core) < 2 or len(core) > len(initials):
+        return False
+    it = iter(initials)
+    return all(ch in it for ch in core)
+
+
+def suggest_terms(text, min_count=2, max_terms=60):
+    '''Extract candidate glossary terms (targets left empty) deterministically from an English source.'''
+    min_count = max(1, int(min_count))
+    max_terms = max(1, int(max_terms))
+    doc = segment(text)
+    paras = doc['paragraphs']
+    counts = {}
+    for p in paras:
+        tokens = [t for t in WORD_TOKEN_RE.findall(p['text']) if len(t) > 1]
+        lower = [t.lower() for t in tokens]
+        n = len(tokens)
+        for size in (1, 2, 3, 4):
+            for i in range(0, n - size + 1):
+                keys = lower[i:i + size]
+                if keys[0] in TERM_STOPWORDS or keys[-1] in TERM_STOPWORDS:
+                    continue
+                if any((k in TERM_STOPWORDS and k not in TERM_CONNECTORS) for k in keys[1:-1]):
+                    continue
+                if size == 1 and any(ch.isdigit() for ch in keys[0]):
+                    continue
+                key = ' '.join(keys)
+                rec = counts.get(key)
+                if rec is None:
+                    rec = {'source': ' '.join(tokens[i:i + size]), 'count': 0, 'size': size, 'paras': []}
+                    counts[key] = rec
+                rec['count'] += 1
+                if p['id'] not in rec['paras']:
+                    rec['paras'].append(p['id'])
+    candidates = {}
+    for key, rec in counts.items():
+        src = rec['source']
+        keep = rec['count'] >= min_count
+        if rec['size'] == 1:
+            stylised = any(ch.isupper() for ch in src[1:]) or '-' in src or '/' in src
+            keep = (rec['count'] >= min_count + 1) or (stylised and rec['count'] >= 1)
+        if keep:
+            candidates[key] = {'source': src, 'kind': 'phrase' if rec['size'] > 1 else 'word', 'occurrences': rec['count'], 'paragraphs': list(rec['paras']), 'note': ''}
+    expansions = {}
+    for m in ACRONYM_DEF_RE.finditer(text):
+        expansion, acr = m.group(1).strip(), m.group(2).strip()
+        if _acronym_matches(expansion, acr):
+            expansions.setdefault(acr, expansion)
+    spans = extract_spans(text)
+    for acr, cnt in spans['acronyms'].items():
+        key = acr.lower()
+        if key in candidates:
+            candidates[key]['kind'] = 'acronym'
+        else:
+            paras_hit = [p['id'] for p in paras if term_pattern(acr, False).search(p['text'])]
+            candidates[key] = {'source': acr, 'kind': 'acronym', 'occurrences': cnt, 'paragraphs': paras_hit, 'note': ''}
+        note = expansions.get(acr) or expansions.get(acr.upper())
+        if note:
+            candidates[key]['note'] = 'source expansion: %s' % note
+    terms = []
+    for key in sorted(candidates, key=lambda k: (-len(k.split(' ')), -candidates[k]['occurrences'], k)):
+        rec = dict(candidates[key])
+        rec['target'] = ''
+        rec['aliases'] = []
+        rec['forbidden'] = []
+        terms.append(rec)
+    terms = terms[:max_terms]
+    return {
+        'schema': 'reading-translate.glossary-suggestions/1',
+        'notice': 'Candidate terms extracted deterministically from the source with empty targets. Fill each target (or delete the entry) before using this file as glossary.json; candidates are prompts for the translator, not domain advice.',
+        'min_count': min_count,
+        'candidate_count': len(terms),
+        'terms': terms,
+    }
+
+
+def render_worksheet(doc, entries, case_id=None):
+    '''Render a per-paragraph translation worksheet with locked terms and protected spans.'''
+    lines = ['# Translation worksheet', '']
+    meta = ['Paragraphs: %d' % len(doc['paragraphs']), 'Pages: %d' % doc['pages'], 'Glossary entries: %d' % len(entries)]
+    if case_id:
+        meta.insert(0, 'Case: %s' % case_id)
+    lines.append('- ' + ' | '.join(meta))
+    lines.append('- Fill one draft block per paragraph, keep the [Pxxx] marker at the start of each block, preserve every protected span and use each locked term target exactly.')
+    lines.append('')
+    for p in doc['paragraphs']:
+        lines.append('## %s [%s] page %s - %s' % (p['id'], p['kind'], p['page'], p['section'] or '(no section)'))
+        lines.append('')
+        lines.append('Source: %s' % p['text'])
+        lines.append('')
+        hits = find_terms(p['text'], entries)
+        if hits:
+            req = ', '.join('%s -> %s' % (entries[i - 1]['source'], entries[i - 1]['target']) for i in sorted(hits))
+            lines.append('Locked terms: %s' % req)
+        spans = extract_spans(p['text'])
+        parts = []
+        for key in ('numbers', 'citations', 'math', 'refs', 'acronyms'):
+            vals = sorted(spans[key])
+            if vals:
+                parts.append('%s: %s' % (key, '; '.join(vals)))
+        if parts:
+            lines.append('Protected spans: %s' % ' | '.join(parts))
+        lines.append('')
+    return '\n'.join(lines) + '\n'
+
+
+def render_draft_skeleton(doc):
+    '''Empty draft blocks with [Pxxx] markers, ready for the translator to fill.'''
+    return '\n\n'.join('[%s]' % p['id'] for p in doc['paragraphs']) + '\n'
+
+
 HEURISTIC_CODES = {'NEG_MISSING', 'NEG_COUNT', 'NEG_EXTRA', 'HEDGE_MISSING', 'HEDGE_COUNT', 'ACRONYM_MISSING', 'ACRONYM_EXTRA', 'LANG_SUSPECT'}
 REVIEW_ACTION = {
     'alignment': 'Re-check paragraph order; restore the missing paragraph or remove the extra block.',
@@ -494,7 +653,7 @@ def check_pair(src_para, tgt_text, entries, by_index):
         e = by_index[idx]
         ok = e['target'] in tgt_text
         bad = [v for v in e['forbidden'] if v in tgt_text]
-        term_rows.append({'source': e['source'], 'target': e['target'], 'ok': ok, 'forbidden_found': bad})
+        term_rows.append({'source': e['source'], 'target': e['target'], 'occurrences': len(hits[idx]), 'ok': ok, 'forbidden_found': bad})
         if not ok:
             issues.append(_issue(pid, 'TERM_MISSING', 'error', 'term', 'locked term %r must render as %r in this paragraph' % (e['source'], e['target']), _snippet(src, e['source']), _snippet(tgt_text, '')))
         for v in bad:
@@ -766,35 +925,64 @@ def audit(source_text, draft_text, glossary_obj, case_id=None):
 def verify(stored, source_text, draft_text, glossary_obj):
     if not isinstance(stored, dict):
         return {'ok': False, 'mismatches': ['report root is not an object'], 'checks': []}
-    computed = audit(source_text, draft_text, glossary_obj, stored.get('case_id'))
+    try:
+        computed = audit(source_text, draft_text, glossary_obj, stored.get('case_id'))
+    except RTError as exc:
+        return {'ok': False, 'mismatches': ['cannot recompute report: %s' % exc], 'checks': []}
     mismatches = []
     for k in sorted(set(stored) | set(computed)):
         if canon(stored.get(k)) != canon(computed.get(k)):
             mismatches.append('top-level field %r differs from recomputation' % k)
     checks = []
-    s = stored.get('summary', {})
-    issues = stored.get('issues', [])
-    paras = stored.get('paragraphs', [])
-    aligned = sum(1 for p in paras if p.get('draft_id'))
+    s = stored.get('summary')
+    issues = stored.get('issues')
+    paras = stored.get('paragraphs')
+    if not isinstance(s, dict):
+        checks.append('summary is not an object')
+        s = {}
+    if not isinstance(issues, list):
+        checks.append('issues is not a list')
+        issues = []
+    if not isinstance(paras, list):
+        checks.append('paragraphs is not a list')
+        paras = []
+
+    def num(key):
+        value = s.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+    aligned = sum(1 for p in paras if isinstance(p, dict) and p.get('draft_id'))
     if s.get('aligned_pairs') != aligned:
         checks.append('aligned_pairs != paragraphs with draft_id')
-    if aligned + s.get('untranslated', 0) != s.get('source_paragraphs'):
+    if aligned + num('untranslated') != num('source_paragraphs'):
         checks.append('aligned + untranslated != source_paragraphs')
-    if len(paras) != s.get('source_paragraphs'):
+    if len(paras) != num('source_paragraphs'):
         checks.append('paragraph rows != source_paragraphs')
-    if aligned + s.get('extra_draft', 0) != s.get('draft_blocks'):
+    if aligned + num('extra_draft') != num('draft_blocks'):
         checks.append('aligned + extra_draft != draft_blocks')
     if s.get('issues_total') != len(issues):
         checks.append('issues_total != len(issues)')
-    if s.get('errors', 0) + s.get('warnings', 0) + s.get('infos', 0) != len(issues):
+    if num('errors') + num('warnings') + num('infos') != len(issues):
         checks.append('severity counts do not sum to issues_total')
-    ids = [it.get('id') for it in issues]
+    ids = [it.get('id') for it in issues if isinstance(it, dict)]
     if len(ids) != len(set(ids)):
         checks.append('issue ids are not unique')
-    known = {p.get('id') for p in paras} | {p.get('draft_id') for p in paras if p.get('draft_id')} | {'G'}
-    for b in stored.get('alignment', {}).get('extra_draft_blocks', []):
-        known.add(b.get('id'))
+    known = {'G'}
+    for p in paras:
+        if isinstance(p, dict):
+            if p.get('id'):
+                known.add(p['id'])
+            if p.get('draft_id'):
+                known.add(p['draft_id'])
+    align = stored.get('alignment')
+    if isinstance(align, dict):
+        for b in align.get('extra_draft_blocks', []) or []:
+            if isinstance(b, dict) and b.get('id'):
+                known.add(b['id'])
     for it in issues:
+        if not isinstance(it, dict):
+            checks.append('issue entry is not an object')
+            continue
         if it.get('paragraph') not in known:
             checks.append('issue %s points to unknown paragraph %r' % (it.get('id'), it.get('paragraph')))
         if not it.get('code') or it.get('severity') not in ('error', 'warn', 'info'):
@@ -844,7 +1032,51 @@ def eval_issue_sets(pred, truth):
     }
 
 
+CONTRACT_ALIASES = {
+    'paragraphs': ('translation', 'paragraphs'),
+    'bilingual_paragraphs': ('translation', 'paragraphs'),
+    'translated_paragraphs': ('translation', 'paragraphs'),
+    'aligned_paragraphs': ('translation', 'paragraphs'),
+    'paragraph_pairs': ('translation', 'paragraphs'),
+    'glossary': ('translation', 'glossary'),
+    'term_table': ('translation', 'glossary'),
+    'terms': ('translation', 'glossary'),
+    'issue_list': ('issues',),
+    'problems': ('issues',),
+    'uncertainties': ('uncertainty',),
+    'human_review': ('uncertainty', 'human_review'),
+    'summary': ('evidence', 'summary'),
+    'alignment': ('evidence', 'alignment'),
+}
+REPORT_REQUIRED = ('status', 'status_reason', 'paragraphs', 'issues', 'glossary', 'source', 'draft', 'alignment', 'summary', 'human_review')
+
+
+def _field_present(obj, name):
+    cur = obj
+    for part in str(name).split('.'):
+        if not isinstance(cur, dict) or part not in cur:
+            return False
+        cur = cur[part]
+    return True
+
+
+def _copy_path(obj, parts):
+    cur = obj
+    for part in parts:
+        if not isinstance(cur, dict) or part not in cur:
+            return None, False
+        cur = cur[part]
+    return json.loads(json.dumps(cur)), True
+
+
 def build_result(case_obj, report, extra=None):
+    if not isinstance(report, dict):
+        raise RTError('report must be a JSON object written by the check command')
+    missing_report = [k for k in REPORT_REQUIRED if k not in report]
+    if missing_report:
+        raise RTError('report is missing required field(s): %s; run check before build-result' % ', '.join(missing_report))
+    if not isinstance(report['paragraphs'], list) or not isinstance(report['issues'], list) or not isinstance(report['glossary'], dict):
+        raise RTError('report paragraphs/issues/glossary fields have unexpected types; re-run check')
     out = json.loads(json.dumps(case_obj)) if isinstance(case_obj, dict) else {}
     cid = report.get('case_id') or out.get('case_id') or out.get('id') or 'unknown-case'
     out['case_id'] = cid
@@ -874,4 +1106,29 @@ def build_result(case_obj, report, extra=None):
         for k, v in extra.items():
             out[k] = v
         out['change_log'].append('merged %d extra field(s) from agent-provided JSON' % len(extra))
+    contract = out.get('output_contract')
+    required = contract.get('required_fields') if isinstance(contract, dict) else None
+    if isinstance(required, list):
+        required = [str(f).strip() for f in required if isinstance(f, str) and f.strip()]
+        aliased = []
+        for field in required:
+            if _field_present(out, field):
+                continue
+            parts = CONTRACT_ALIASES.get(field)
+            if not parts:
+                continue
+            value, ok = _copy_path(out, parts)
+            if ok:
+                out[field] = value
+                aliased.append(field)
+        present = [f for f in required if _field_present(out, f)]
+        missing = [f for f in required if not _field_present(out, f)]
+        out['contract_check'] = {'required_fields': required, 'present': present, 'missing': missing, 'aliased': aliased}
+        if aliased:
+            out['change_log'].append('filled contract field(s) from documented aliases: %s' % ', '.join(aliased))
+        if missing:
+            unc = out.get('uncertainty')
+            if isinstance(unc, dict) and isinstance(unc.get('notes'), list):
+                unc['notes'].append('output_contract required field(s) not produced automatically: %s; add them via --extra if the task asks for them.' % ', '.join(missing))
+            out['change_log'].append('output_contract check found missing field(s): %s' % ', '.join(missing))
     return out

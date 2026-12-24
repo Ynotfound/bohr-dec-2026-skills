@@ -69,6 +69,13 @@ VOLTAGE_SCALE = {'V': 1.0, 'mV': 1e-3, 'uV': 1e-6}
 CURRENT_SCALE = {'A': 1.0, 'mA': 1e-3, 'uA': 1e-6}
 CAPACITY_SCALE_MAH = {'mAh': 1.0, 'Ah': 1000.0, 'uAh': 1e-3}
 MASS_SCALE_G = {'g': 1.0, 'mg': 1e-3, 'ug': 1e-6, 'kg': 1e3}
+UNIT_ROLE_FALLBACK = {
+    'V': 'voltage', 'mV': 'voltage', 'uV': 'voltage',
+    'A': 'current', 'mA': 'current', 'uA': 'current',
+    'Ah': 'capacity', 'mAh': 'capacity', 'uAh': 'capacity',
+    'mAh/g': 'capacity', 'Ah/g': 'capacity',
+    's': 'time', 'min': 'time', 'h': 'time',
+}
 
 
 class InputError(Exception):
@@ -166,7 +173,14 @@ def role_of(name):
     hn = re.sub(r'[\s_\-./()\[\]{}:：]+', '', h)
     if not hn:
         return 'other'
-    if 'time' in hn or '时间' in hn or hn in ('t', 'elapsed', 'timestamp'):
+    toks = [x for x in re.split(r'[\s_\-./()\[\]{}:：]+', h) if x]
+    core = re.sub(r'[\(\[][^\)\]]*[\)\]]', ' ', h)
+    core = re.sub(r'/[a-zµμ]+$', ' ', core)
+    hc = re.sub(r'[\s_\-./()\[\]{}:：]+', '', core)
+    if ('time' in hn or '时间' in hn or hc in ('t', 'elapsed', 'timestamp')
+            or hn in ('t', 'elapsed', 'timestamp', 's', 'sec', 'second', 'seconds',
+                      'min', 'mins', 'minute', 'minutes', 'h', 'hr', 'hrs',
+                      'hour', 'hours')):
         return 'time'
     if (('step' in hn and any(k in hn for k in ('type', 'state', 'status', 'mode', 'name')))
             or hn == 'step' or hn == 'state'
@@ -178,12 +192,15 @@ def role_of(name):
             return 'other'
         return 'cycle'
     if ('voltage' in hn or '电压' in hn or 'potential' in hn or '电位' in hn
-            or hn in ('v', 'volt', 'ewe', 'emf')):
+            or hn in ('v', 'volt', 'ewe', 'emf') or hc in ('v', 'volt', 'ewe', 'emf')):
         return 'voltage'
-    if ('current' in hn or '电流' in hn or hn == 'i'
-            or re.match(r'^i(a|ma|ua|amp|amps)$', hn)):
+    if ('current' in hn or '电流' in hn or hn == 'i' or hc == 'i'
+            or re.match(r'^i(a|ma|ua|amp|amps)$', hn)
+            or re.match(r'^i(a|ma|ua|amp|amps)$', hc)):
         return 'current'
-    if ('capacity' in hn or '容量' in hn or hn == 'q'
+    if ('capacity' in hn or '容量' in hn or 'capacity' in hc
+            or 'cap' in toks or 'cap' in hc or 'q' in toks or hc == 'q'
+            or re.match(r'^q(charge|discharge|chg|dchg|dischg|cap)', hc)
             or re.match(r'^q(charge|discharge|chg|dchg|dischg)$', hn)
             or hn.startswith('q(') or hn.startswith('q/')):
         return 'capacity'
@@ -207,6 +224,8 @@ def classify_columns(header):
         name = str(raw).strip()
         role = role_of(name)
         unit = extract_unit(name)
+        if role == 'other' and unit in UNIT_ROLE_FALLBACK:
+            role = UNIT_ROLE_FALLBACK[unit]
         entry = {'index': i, 'name': name, 'role': role, 'unit': unit,
                  'specific': bool(re.search(r'(?i)specific|比容量', name))
                              or unit in ('mAh/g', 'Ah/g')}
@@ -357,13 +376,14 @@ def accumulate_capacity(values, labels=None):
 
     Handles:
       * single capacity column resetting at every step (CC then CV blocks are
-        concatenated continuously from 0);
+        concatenated continuously from 0; every reset block is measured from 0);
       * single column accumulating across steps (no reset);
       * dual columns (already cumulative per cycle, reset at cycle start);
       * negative accumulation (discharge recorded as decreasing values).
 
     Missing values yield NaN entries; a new block starts on a step-label change
-    or on a backward jump of the accumulation direction.
+    or when the accumulation drops below half of the block peak (a real reset,
+    small backward noise stays in the same block).
     """
     n = len(values)
     xs = [NAN] * n
@@ -376,7 +396,8 @@ def accumulate_capacity(values, labels=None):
         if not _finite(v):
             continue
         if cur is None:
-            cur = {'idx': [i], 'first': v, 's': 0.0, 'label': labels[i]}
+            cur = {'idx': [i], 'first': v, 's': 0.0, 'label': labels[i],
+                   'peak': abs(v)}
             continue
         prev = values[cur['idx'][-1]]
         lbl = labels[i]
@@ -388,13 +409,18 @@ def accumulate_capacity(values, labels=None):
         delta = v - cur['first']
         if cur['s'] == 0.0 and abs(delta) > tol:
             cur['s'] = 1.0 if delta > 0 else -1.0
-        backward = (cur['s'] != 0.0 and
-                    (cur['s'] * delta < -tol or cur['s'] * (v - prev) < -tol))
+        drop = cur['s'] * (prev - v)
+        backward = (cur['s'] != 0.0
+                    and drop > max(tol, 0.25 * cur['peak'])
+                    and abs(v) < 0.5 * cur['peak'])
         if lbl_changed or backward:
             blocks.append(cur)
-            cur = {'idx': [i], 'first': v, 's': 0.0, 'label': lbl}
+            cur = {'idx': [i], 'first': v, 's': 0.0, 'label': lbl,
+                   'peak': abs(v)}
         else:
             cur['idx'].append(i)
+            if abs(v) > cur['peak']:
+                cur['peak'] = abs(v)
             if lbl is not None:
                 cur['label'] = lbl
     if cur is not None:
@@ -408,17 +434,19 @@ def accumulate_capacity(values, labels=None):
         first = vals[0]
         last = vals[-1]
         if prev_end_cap is None:
-            base = first
+            base = 0.0
         else:
             scale = max(1.0, abs(first), abs(prev_end_cap))
             tol = 1e-9 * scale
             jump = first - prev_end_cap
             d = prev_dir if prev_dir != 0.0 else b['s']
             if d != 0.0:
-                is_reset = (d * jump < -tol)
+                is_reset = (d * jump < -tol
+                            and abs(jump) > 0.25 * abs(prev_end_cap))
             else:
-                is_reset = (abs(jump) > tol and abs(first) <= 0.5 * abs(prev_end_cap))
-            base = first if is_reset else prev_end_cap
+                is_reset = (abs(jump) > tol
+                            and abs(first) <= 0.5 * abs(prev_end_cap))
+            base = 0.0 if is_reset else prev_end_cap
         x_block = []
         for v in vals:
             xv = prev_end_x + abs(v - base)

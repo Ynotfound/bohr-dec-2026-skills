@@ -34,9 +34,11 @@ STRENGTH = {
                           r'always|never|certainly|definitively|unambiguously|conclusively)\b|证明|证实|必然|总是|绝对|毫无疑问', re.I),
     'causal': re.compile(r'\b(?:cause[sd]?|causal|causality|leads?\s+to|led\s+to|drives?|driven\s+by|results?\s+in|'
                          r'resulted\s+in|due\s+to|because\s+of|attributable\s+to)\b|导致|引起|造成|归因于|促使', re.I),
-    'comparative': re.compile(r'\b(?:better|higher|lower|greater|superior|outperform(?:s|ed)?|more\s+effective|'
-                              r'less\s+effective|significantly\s+(?:higher|lower|better|greater|improved|reduced|increased))\b'
-                              r'|优于|显著高于|显著低于|高于|低于|更好|更高|更低|增强', re.I),
+    'comparative': re.compile(r'\b(?:better|superior|outperform(?:s|ed)?|more\s+effective|less\s+effective|'
+                              r'significantly\s+(?:higher|lower|better|greater|improved|reduced|increased|more|less))\b'
+                              r'|\b(?:was|were|is|are|be|been|being|became|remained|found|showed|shows|observed|had|have|has)\s+'
+                              r'(?:significantly\s+|substantially\s+|markedly\s+)?(?:higher|lower|greater)\b'
+                              r'|优于|显著高于|显著低于|(?:更|较)好|显著更高|显著更低', re.I),
     'hedged': re.compile(r'\b(?:may|might|could|suggest(?:s|ed)?|possibl[ey]|likely|potential(?:ly)?|associat(?:e|es|ed|ion)|'
                          r'correlat(?:e|es|ed|ion)|consistent\s+with|appear(?:s|ed)?\s+to|tend(?:s|ed)?\s+to)\b'
                          r'|可能|或许|也许|相关|关联|提示|倾向于|一致', re.I),
@@ -75,8 +77,8 @@ EXP_DESIGN = re.compile(
 
 NUM_RE = re.compile(r'(?<![A-Za-z0-9_.])\d+(?:,\d{3})*(?:\.\d+)?%?')
 SAMPLE_RE = re.compile(
-    r'\b(?:n|N|sample\s+size)\s*(?:=|of|was|were|:|：)?\s*(\d+)\b'
-    r'|(\d+)\s*(?:名|例|位|个)\s*(?:受试者|参与者|患者|样本|对象)')
+    r'\b(?:n|N|sample\s+size)\s*(?:=|of|was|were|:|：)?\s*(\d{1,3}(?:,\d{3})+|\d+)\b'
+    r'|(\d{1,3}(?:,\d{3})+|\d+)\s*(?:名|例|位|个)\s*(?:受试者|参与者|患者|样本|对象)')
 
 STOPWORDS = set('''the and for that with this from were was are has have had not but which their they them then than into '
     'onto over under about above below after before during between within without using used use uses study studies '
@@ -272,7 +274,7 @@ def extract_sample_sizes(text):
     for m in SAMPLE_RE.finditer(text):
         val = m.group(1) or m.group(2)
         if val:
-            out.append({'n': int(val), 'raw': m.group(0), 'start': m.start(), 'end': m.end()})
+            out.append({'n': int(val.replace(',', '')), 'raw': m.group(0), 'start': m.start(), 'end': m.end()})
     return out
 
 

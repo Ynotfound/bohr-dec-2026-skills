@@ -1,6 +1,6 @@
-"""CLI for review-arguments: inspect / run / verify / demo.
+"""CLI for review-arguments: inspect / run / verify / add / demo.
 
-Exit codes: 0 ok, 1 verification failed, 2 input error.
+Exit codes: 0 ok, 1 verification failed, 2 input or add error.
 Python 3.10+ standard library only, offline, deterministic, UTF-8 without BOM.
 """
 import argparse
@@ -91,6 +91,58 @@ def cmd_verify(args):
     return 0 if report['ok'] else 1
 
 
+def cmd_add(args):
+    case = core.load_case(args.case)
+    try:
+        existing = json.loads(Path(args.result).read_text('utf8'))
+    except OSError:
+        print(json.dumps({'ok': False, 'error': 'cannot read existing result.json'}, ensure_ascii=False))
+        return 2
+    except json.JSONDecodeError as e:
+        print(json.dumps({'ok': False, 'error': 'result is not valid JSON at line %d column %d: %s' % (e.lineno, e.colno, e.msg)}, ensure_ascii=False))
+        return 2
+    try:
+        raw = json.loads(Path(args.added).read_text('utf8'))
+    except OSError:
+        print(json.dumps({'ok': False, 'error': 'cannot read added findings file'}, ensure_ascii=False))
+        return 2
+    except json.JSONDecodeError as e:
+        print(json.dumps({'ok': False, 'error': 'added findings is not valid JSON at line %d column %d: %s' % (e.lineno, e.colno, e.msg)}, ensure_ascii=False))
+        return 2
+    added = raw.get('findings', []) if isinstance(raw, dict) else raw
+    if not isinstance(added, list):
+        print(json.dumps({'ok': False, 'error': 'added findings must be a list or {"findings": [...]}'}, ensure_ascii=False))
+        return 2
+    extra_unc = raw.get('uncertainties', []) if isinstance(raw, dict) else []
+    if not isinstance(extra_unc, list):
+        print(json.dumps({'ok': False, 'error': 'uncertainties must be a list of {item, reason}'}, ensure_ascii=False))
+        return 2
+    merged, errors = rules.add_findings(case, existing, added, extra_unc)
+    if errors:
+        print(json.dumps({'ok': False, 'errors': errors}, ensure_ascii=False, indent=2))
+        return 2
+    report = rules.verify_result(case, merged)
+    audit = json.dumps({'verify': report, 'input': {'case_id': case.get('case_id'), 'chars': len(case.get('text') or '')},
+                        'status': merged['status']}, ensure_ascii=False, indent=2) + '\n'
+    result_text = json.dumps(merged, ensure_ascii=False, indent=2) + '\n'
+    report_text = rules.report_md(merged)
+    if args.out:
+        out = Path(args.out)
+        _write(out / 'result.json', result_text)
+        _write(out / 'report.md', report_text)
+        _write(out / 'audit.json', audit)
+    else:
+        rp = Path(args.result)
+        _write(rp, result_text)
+        _write(rp.parent / 'report.md', report_text)
+        _write(rp.parent / 'audit.json', audit)
+    print(json.dumps({'ok': report['ok'], 'case_id': merged['case_id'], 'status': merged['status'],
+                      'findings': len(merged['findings']),
+                      'agent_findings': merged['verification'].get('agent_findings', 0),
+                      'verify_ok': report['ok']}, ensure_ascii=False))
+    return 0 if report['ok'] else 1
+
+
 def cmd_demo(args):
     assets = Path(args.assets) if args.assets else HERE.parent / 'assets'
     lines, comparison = rules.demo(args.outdir, assets)
@@ -114,6 +166,12 @@ def build_parser():
     c.add_argument('result')
     c.add_argument('--report', default=None)
     c.set_defaults(func=cmd_verify)
+    e = sub.add_parser('add', help='merge agent-authored findings (verbatim quotes) into result.json')
+    e.add_argument('case')
+    e.add_argument('result')
+    e.add_argument('added')
+    e.add_argument('--out', default=None)
+    e.set_defaults(func=cmd_add)
     d = sub.add_parser('demo', help='run fictional synthetic samples with baseline comparison')
     d.add_argument('outdir')
     d.add_argument('--assets', default=None)

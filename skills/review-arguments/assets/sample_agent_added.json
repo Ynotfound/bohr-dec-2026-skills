@@ -1,0 +1,16 @@
+{
+  "_note": "Fictional example of agent-authored findings accepted by the add command on the synthetic sample_case; self-test only, not an official case.",
+  "findings": [
+    {
+      "rule": "A",
+      "type": "evidence_gap",
+      "category": "证据不足",
+      "severity": "major",
+      "quote": "We prove that mindfulness training causes a permanent reduction in exam anxiety [2].",
+      "basis": "摘要以引用 [2]（30 名学生的先导研究）支撑“证明正念训练导致考试焦虑永久下降”的强结论，但所引文献标题为 pilot study of 30 students，且本研究 Methods 未描述任何正念干预；30 人先导研究不足以支撑“永久下降”的强表述。",
+      "suggestion": "改写摘要首句：删除 prove 与 permanent，改为 Prior pilot work (n = 30) suggested that mindfulness training may reduce exam anxiety [2]，并在 Methods 说明本研究是否实施正念干预；若无则从本研究结论中移除该因果断言。",
+      "severity_basis": "摘要首句强结论依赖 30 人先导研究支撑，影响核心主张的证据链",
+      "facet": "citation_support"
+    }
+  ]
+}

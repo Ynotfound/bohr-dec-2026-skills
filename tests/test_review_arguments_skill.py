@@ -392,5 +392,182 @@ class CliTests(unittest.TestCase):
             self.assertEqual(edge['status'], 'pass')
 
 
+class AgentLayerTests(unittest.TestCase):
+    def _run_sample(self, td):
+        out = Path(td) / 'out'
+        r = run_cli('run', str(ASSETS / 'sample_case.json'), '--out', str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return out
+
+    def test_checklist_covers_required_facets(self):
+        case = core.load_case(ASSETS / 'sample_case.json')
+        res = rules.review_case(case)
+        facets = {c['facet']: c for c in res['checklist']}
+        for name in ('claims', 'evidence_support', 'citation_support', 'reasoning_chain', 'cross_section',
+                     'method_design', 'stats_reporting', 'academic_norms', 'fact_check', 'severity_revision',
+                     'agent_review'):
+            self.assertIn(name, facets)
+        self.assertEqual(facets['citation_support']['status'], 'issues')
+        self.assertEqual(facets['agent_review']['status'], 'checked')
+        self.assertIn('## Checklist', rules.report_md(res))
+        self.assertTrue(rules.verify_result(case, res)['ok'])
+        edge = core.load_case(ASSETS / 'sample_edge.json')
+        eres = rules.review_case(edge)
+        efacets = {c['facet']: c for c in eres['checklist']}
+        self.assertEqual(efacets['citation_support']['status'], 'limited')
+        self.assertEqual(eres['status'], 'pass')
+
+    def test_add_merges_agent_finding_with_verbatim_quote(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = self._run_sample(td)
+            r = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'),
+                        str(ASSETS / 'sample_agent_added.json'), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertEqual(len(res['findings']), 13)
+            self.assertEqual(res['verification']['agent_findings'], 1)
+            self.assertEqual(res['summary']['by_severity'],
+                             {'critical': 4, 'major': 4, 'minor': 3, 'needs_review': 2})
+            manual = res['findings'][-1]
+            self.assertEqual(manual['id'], 'F13')
+            self.assertEqual(manual['rule'], 'A')
+            self.assertEqual(res['case_id'], 'sample-argument-review-001')
+            text = core.load_case(ASSETS / 'sample_case.json')['text']
+            self.assertEqual(text[manual['location']['char_start']:manual['location']['char_end']], manual['quote'])
+            self.assertEqual(manual['location']['section'], 'abstract')
+            self.assertIn('agent_review', res['verification']['checked_rules'])
+            self.assertTrue(any(e.get('source') == 'agent_review' and e.get('finding_id') == 'F13' for e in res['evidence']))
+            facets = {c['facet']: c for c in res['checklist']}
+            self.assertIn('F13', facets['citation_support']['findings'])
+            self.assertEqual(len(res['checklist']), len(facets))
+            self.assertIn('F13', (out / 'report.md').read_text('utf8'))
+            self.assertTrue(json.loads((out / 'result.json').read_text('utf8'))['contract_fields']['report'])
+            r2 = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'),
+                         str(ASSETS / 'sample_agent_added.json'), '--out', str(out))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual(len(json.loads((out / 'result.json').read_text('utf8'))['findings']), 13)
+
+    def test_add_rejects_fabricated_quote_and_bad_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = self._run_sample(td)
+            before = (out / 'result.json').read_bytes()
+            bad = Path(td) / 'bad.json'
+            bad.write_text(json.dumps({'findings': [
+                {'severity': 'major', 'quote': 'This sentence does not exist in the manuscript.',
+                 'basis': 'reasoning for a fabricated quote', 'suggestion': 'Rewrite the fabricated sentence properly.'}]}),
+                encoding='utf8')
+            r = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'), str(bad))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('verbatim', r.stdout)
+            self.assertEqual(before, (out / 'result.json').read_bytes())
+            bad.write_text(json.dumps({'findings': [
+                {'rule': 'R1', 'severity': 'urgent', 'quote': 'The memory consolidation task took 20 minutes.',
+                 'basis': 'reasoning text long enough', 'suggestion': '建议补充论证'}]}), encoding='utf8')
+            r = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'), str(bad))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('reserved', r.stdout)
+            self.assertIn('bad severity', r.stdout)
+            self.assertIn('generic', r.stdout)
+
+    def test_add_records_agent_uncertainties(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = self._run_sample(td)
+            extra = Path(td) / 'extra.json'
+            extra.write_text(json.dumps({'findings': [], 'uncertainties': [
+                {'item': 'external_fact:reference [2] sample size',
+                 'reason': 'full text of reference [2] is not provided',
+                 'needs': 'verify against the cited pilot study'}]}), encoding='utf8')
+            r = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'), str(extra), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertTrue(any(u['item'] == 'external_fact:reference [2] sample size' for u in res['uncertainties']))
+            self.assertTrue(any(n.get('rule') == 'INPUT' and n.get('item') == 'external_fact:reference [2] sample size'
+                                for n in res['needs_review']))
+            self.assertTrue(rules.verify_result(core.load_case(ASSETS / 'sample_case.json'), res)['ok'])
+            bad = Path(td) / 'bad_unc.json'
+            bad.write_text(json.dumps({'uncertainties': [{'item': ''}]}), encoding='utf8')
+            r2 = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'), str(bad), '--out', str(out))
+            self.assertEqual(r2.returncode, 2)
+
+    def test_verify_accepts_manual_finding_but_rejects_tamper(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = self._run_sample(td)
+            r = run_cli('add', str(ASSETS / 'sample_case.json'), str(out / 'result.json'),
+                        str(ASSETS / 'sample_agent_added.json'), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            case = core.load_case(ASSETS / 'sample_case.json')
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertTrue(rules.verify_result(case, res)['ok'])
+            res['findings'][-1]['quote'] = 'fabricated manual quote'
+            rep = rules.verify_result(case, res)
+            self.assertFalse(rep['ok'])
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            res.pop('checklist')
+            rep = rules.verify_result(case, res)
+            self.assertFalse(rep['ok'])
+            self.assertIn('checklist_facets', [c['name'] for c in rep['checks'] if not c['ok']])
+
+
+class FalsePositiveGuardTests(unittest.TestCase):
+    def test_duplicate_sentence_offsets_verify_ok(self):
+        text = ('### Abstract\n\nWe prove that X causes Y.\n\n### Methods\n\nA cross-sectional survey of 40 adults.\n\n'
+                '### Results\n\nWe prove that X causes Y.\n\n### Discussion\n\nX may be associated with Y.\n\n'
+                '### Conclusion\n\nThese findings suggest an association.\n')
+        case, res, ver = run_payload({'case_id': 'dup-1', 'manuscript': text})
+        r1 = [f for f in res['findings'] if f['rule'] == 'R1']
+        self.assertEqual(len(r1), 2)
+        self.assertNotEqual(r1[0]['location']['char_start'], r1[1]['location']['char_start'])
+        self.assertTrue(res['verification']['quotes_verified'])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_subgroup_and_comma_sample_sizes_not_flagged(self):
+        text = ('### Abstract\n\nIn a randomized trial of 120 participants, drug X reduced blood pressure.\n\n'
+                '### Methods\n\nWe randomized 120 participants to treatment (n = 60) and control (n = 60).\n'
+                'A subgroup analysis of 1,234 adults (n = 1,234) was also conducted.\n\n'
+                '### Results\n\n60 participants in the treatment group and 60 participants in the control group completed the trial.\n\n'
+                '### Conclusion\n\nDrug X reduced blood pressure in this trial.\n')
+        case, res, ver = run_payload({'case_id': 'sub-1', 'manuscript': text})
+        self.assertEqual([f for f in res['findings'] if f['rule'] == 'R4'], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_bare_higher_levels_not_comparative(self):
+        text = ('### Abstract\n\nHigher levels of physical activity were associated with lower mortality.\n\n'
+                '### Methods\n\nA cross-sectional survey of 50 adults measured activity and mortality.\n\n'
+                '### Results\n\nPhysical activity was associated with mortality (r = -0.2).\n\n'
+                '### Discussion\n\nHigher activity may be associated with lower mortality.\n\n'
+                '### Conclusion\n\nThese findings suggest that activity is associated with mortality.\n')
+        case, res, ver = run_payload({'case_id': 'hi-1', 'manuscript': text})
+        self.assertEqual(res['findings'], [])
+        self.assertEqual(res['status'], 'pass')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_hedged_causal_and_partial_overlap_are_not_overclaimed(self):
+        text = ('### Abstract\n\nPrevious studies have shown that coffee reduces stress and anxiety in students [1].\n\n'
+                '### Methods\n\nA cross-sectional survey of 20 adults.\n\n'
+                '### Results\n\nStress scores were measured.\n\n'
+                '### Discussion\n\nThese findings suggest that coffee causes lower stress.\n\n'
+                '### Conclusion\n\nThese findings suggest an association between coffee and stress.\n')
+        case, res, ver = run_payload({'case_id': 'ov-1', 'manuscript': text,
+                                      'references': [{'id': '1', 'text': 'Coffee consumption was linked to lower cortisol in adults.'}]})
+        r2 = [f for f in res['findings'] if f['rule'] == 'R2']
+        self.assertEqual(len(r2), 1)
+        self.assertEqual(r2[0]['severity'], 'needs_review')
+        self.assertEqual([f for f in res['findings'] if f['rule'] in ('R1', 'R6')], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_partial_goal_coverage_is_needs_review(self):
+        text = ('### Abstract\n\nWe show that alpha is related to beta.\n\n'
+                '### Introduction\n\nThis study aims to quantify alpha beta gamma.\n\n'
+                '### Methods\n\nA cross-sectional survey of 40 adults measured alpha and beta.\n\n'
+                '### Results\n\nAlpha was associated with beta (r = 0.2).\n\n'
+                '### Discussion\n\nAlpha may be associated with beta.\n\n'
+                '### Conclusion\n\nThese findings suggest an association between alpha and beta.\n')
+        case, res, ver = run_payload({'case_id': 'r3p-1', 'manuscript': text})
+        r3 = [f for f in res['findings'] if f['rule'] == 'R3']
+        self.assertEqual(len(r3), 1)
+        self.assertEqual(r3[0]['severity'], 'needs_review')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -8,6 +8,8 @@ import re
 import ra_core as core
 
 GENERIC_SUGGESTIONS = ('建议补充论证', '建议加强逻辑', '补充论证', '加强逻辑', '改进论证', '增强逻辑', '建议完善')
+DET_RULES = ('R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10')
+MANUAL_TYPES = ('evidence_gap', 'fact_error', 'citation', 'consistency', 'reasoning', 'norm', 'suggestion')
 
 CITE_IGNORE = {'previous', 'prior', 'reported', 'shown', 'demonstrated', 'suggested', 'found', 'argued', 'proposed',
                'observed', 'noted', 'entirely', 'have', 'been', 'that', 'has'}
@@ -26,8 +28,12 @@ ABS_CUE = re.compile(
     r'\b(?:prove[sdn]?|guarantee[sd]?|always|never|certainly|definitively|unambiguously|conclusively)\b'
     r'|证明|必然|总是|绝对|毫无疑问', re.I)
 SUBJ_RE = re.compile(
-    r'\b(\d+)\s+(?:human\s+|healthy\s+|adult\s+)?(?:adults|participants|patients|subjects|samples|'
+    r'(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d+))\s+(?:human\s+|healthy\s+|adult\s+)?(?:adults|participants|patients|subjects|samples|'
     r'individuals|students|mice|rats|volunteers)\b', re.I)
+SUBGROUP_AFTER = re.compile(
+    r'^\s*(?:per\s+(?:group|arm|site|cent(?:er|re))|each\b|respectively\b|of\s+whom\b|in\s+(?:each|the|a)\b[\w-]*\s*(?:group|arm)\b|'
+    r'were\s+analy[sz]ed|completed\b|subgroup\b)', re.I)
+SUBGROUP_BEFORE = re.compile(r'\b(?:each|per|only|among|subgroup\s+of)\s+$', re.I)
 DIR_WORDS = {
     'increase': re.compile(
         r'\b(?:increase[sd]?|increasing|higher|rise[sn]?|rose|elevat(?:e|ed|es|ion)|'
@@ -101,6 +107,8 @@ def rule_r1(parsed, design, design_cues):
         cert_cues = core.strength_cues(q, 'certain')
         caus_cues = core.strength_cues(q, 'causal')
         abs_hit = ABS_CUE.search(q)
+        if st == 'causal' and not cert_cues and core.STRENGTH['hedged'].search(q):
+            continue
         if design == 'experimental':
             if st != 'certain' or not abs_hit:
                 continue
@@ -168,8 +176,12 @@ def rule_r2(parsed, refs):
                 cite_txt, ', '.join(overlap) or '无', ', '.join(sorted(cterms))[:120])
             sug = ('核对 %s 原文：若文献未报告“%s”，删除该引用或把转述改写为文献实际报告的结论；'
                    '若文献确有报告，请在引用文本中补齐对应证据句后再复核。') % (cite_txt, q[:70])
-            out.append(finding('R2', 'citation', '证据不足', 'major',
-                               '转述强结论与所给引用文本缺少共同关键词', s, basis, sug))
+            if not overlap:
+                out.append(finding('R2', 'citation', '证据不足', 'major',
+                                   '转述强结论与所给引用文本没有共同实词，引用文本未报告该转述的核心对象', s, basis, sug))
+            else:
+                out.append(finding('R2', 'citation', '证据不足', 'needs_review',
+                                   '转述与所给引用文本仅有少量共同实词（%s），词面无法确证支持关系，需人工核对原文' % ', '.join(overlap), s, basis, sug))
     return out
 
 
@@ -183,16 +195,18 @@ def rule_r3(parsed, coverage_terms):
             continue
         missing_all = []
         delivered_all = []
-        chunk_info = []
+        hard_missing = False
         for chunk in re.split(r'\band\b|以及|并且|和|、|;|；', q, flags=re.I):
             terms = core.content_terms(chunk) - GOAL_IGNORE
             if len(terms) < 2:
                 continue
             delivered = terms & coverage_terms
-            chunk_info.append((chunk.strip(), sorted(terms), sorted(delivered)))
-            if len(delivered) / len(terms) < 0.75:
+            ratio = len(delivered) / len(terms)
+            if ratio < 0.75:
                 missing_all.extend(sorted(terms - coverage_terms))
                 delivered_all.extend(sorted(delivered))
+                if ratio < 0.5:
+                    hard_missing = True
         if not missing_all:
             continue
         missing_u = sorted(set(missing_all))
@@ -202,8 +216,12 @@ def rule_r3(parsed, coverage_terms):
         sug = ('在 Results 补充与 %s 对应的分析或结果（并同步 Methods 的变量与测量）；'
                '若未实际研究这些内容，则在 Introduction/摘要中把目标收窄为已交付的 %s。'
                '修改后核对摘要、引言与结果章节逐项对应。') % (', '.join(missing_u), ', '.join(delivered_u[:5]) or '现有结果')
-        out.append(finding('R3', 'consistency', '论证断裂', 'major',
-                           '引言/摘要承诺的研究目标未在方法、结果或讨论中交付', s, basis, sug))
+        if hard_missing:
+            out.append(finding('R3', 'consistency', '论证断裂', 'major',
+                               '引言/摘要承诺的研究目标未在方法、结果或讨论中交付', s, basis, sug))
+        else:
+            out.append(finding('R3', 'consistency', '论证断裂', 'needs_review',
+                               '目标关键词在 Methods/Results 中仅部分以字面出现，可能为同义改写，需人工核对是否已交付', s, basis, sug))
     return out
 
 
@@ -217,16 +235,34 @@ def _role_text(parsed, roles):
     return ' '.join(s['quote'] for s in parsed['sentences'] if s['section'] in roles)
 
 
+def _is_subgroup_span(q, start, end):
+    after = q[end:end + 34]
+    before = q[max(0, start - 24):start]
+    return bool(SUBGROUP_AFTER.match(after) or SUBGROUP_BEFORE.search(before))
+
+
+def _sample_vals_in(q):
+    vals = []
+    for m in core.extract_sample_sizes(q):
+        if not _is_subgroup_span(q, m['start'], m['end']):
+            vals.append(m['n'])
+    for m in SUBJ_RE.finditer(q):
+        if _is_subgroup_span(q, m.start(), m.end()):
+            continue
+        digits = m.group(1).replace(',', '')
+        if digits.isdigit():
+            vals.append(int(digits))
+    return vals
+
+
 def rule_r4(parsed):
     out = []
     role_vals = {}
     role_sents = {}
     for s in parsed['sentences']:
-        if s['section'] not in ('abstract', 'methods', 'results', 'conclusion'):
+        if s['section'] not in ('abstract', 'methods', 'results', 'conclusion') or s.get('guard'):
             continue
-        vals = [m['n'] for m in core.extract_sample_sizes(s['quote'])]
-        vals += [int(m.group(1)) for m in SUBJ_RE.finditer(s['quote'])]
-        for v in vals:
+        for v in _sample_vals_in(s['quote']):
             role_vals.setdefault(s['section'], set()).add(v)
             role_sents.setdefault(s['section'], []).append((v, s))
     all_vals = set()
@@ -237,15 +273,15 @@ def rule_r4(parsed):
     summary = '; '.join('%s=%s' % (r, ','.join(str(x) for x in sorted(role_vals[r]))) for r in sorted(role_vals))
     method_vals = role_vals.get('methods', set())
     anchor = None
-    for role in ('abstract', 'conclusion', 'results', 'methods'):
+    for role in ('abstract', 'conclusion', 'results'):
         for v, s in role_sents.get(role, []):
-            if v not in method_vals or role == 'methods' and v not in (role_vals.get('abstract', set()) | role_vals.get('results', set()) | role_vals.get('conclusion', set())):
+            if v not in method_vals:
                 anchor = s
                 break
         if anchor is not None:
             break
     if anchor is None:
-        anchor = role_sents[sorted(role_sents)[0]][0][1]
+        return out, all_vals
     basis = '同一研究样本量在不同章节取值不一致：%s；涉及原句：%s' % (summary, anchor['quote'][:100])
     sug = ('统一样本量口径（当前 %s）：以 Methods 实际纳入/分析人数为准，在 Abstract、Results 与 Conclusion 使用同一数字，并说明排除、缺失或分组人数；'
            '修改后复核摘要、方法与结果中所有 N/n 表述一致。') % summary
@@ -347,7 +383,7 @@ def rule_r8(parsed):
         if not SIGNIFICANT.search(q) or STATS_CUE.search(q):
             continue
         missing = []
-        if not re.search(r'\bp\s*[<=>]', q):
+        if not re.search(r'\bp\s*[<=>]', q, re.I):
             missing.append('p 值')
         if not re.search(r'CI|confidence interval|置信区间', q, re.I):
             missing.append('置信区间')
@@ -479,6 +515,8 @@ def _report_text(result):
     lines.append('sections=%d sentences=%d claims=%d guards=%d findings=%d (%s)' % (
         s['sections'], s['sentences'], s['claims'], s['guards'], s['findings_total'],
         ', '.join('%s=%d' % (k, s['by_severity'][k]) for k in SEVERITY_ORDER)))
+    if result.get('checklist'):
+        lines.append('checklist: ' + '; '.join('%s=%s(%d)' % (c['facet'], c['status'], c.get('count', 0)) for c in result['checklist']))
     for f in result['findings']:
         loc = f['location']
         lines.append('[%s] %s %s/%s at %s#%d: %s | basis: %s | suggestion: %s' % (
@@ -497,6 +535,7 @@ FIELD_ALIASES = {
     'evidence': 'evidence', 'sources': 'evidence', 'citations': 'evidence',
     'uncertainties': 'uncertainties', 'needs_review': 'needs_review', 'unchecked': 'unchecked',
     'case_id': 'case_id', 'verification': 'verification', 'reviewer': 'reviewer',
+    'checklist': 'checklist', 'coverage': 'checklist', 'facets': 'checklist',
 }
 
 
@@ -537,6 +576,91 @@ def _incomplete_result(case, reason):
 def Path_stem(path):
     p = str(path or '').replace('\\', '/').split('/')[-1]
     return p.rsplit('.', 1)[0] if '.' in p else (p or 'unknown')
+
+
+CANON_FACETS = [
+    ('claims', '论点与主张抽取', ('R1', 'R3', 'R6', 'R7')),
+    ('evidence_support', '证据支撑核查：结论是否超出数据', ('R1', 'R2', 'R10')),
+    ('citation_support', '引用支持核查：转述句与所引文献文本', ('R2',)),
+    ('reasoning_chain', '推理链完整性：跳跃、替代解释、相关与因果', ('R6', 'R7')),
+    ('cross_section', '章节衔接与前后一致性', ('R3', 'R4', 'R5', 'R10')),
+    ('method_design', '研究方法设计与主张强度匹配', ('R1', 'R6')),
+    ('stats_reporting', '统计报告完整性（只查报告，不重算）', ('R8',)),
+    ('academic_norms', '学术规范与局限披露', ('R9',)),
+    ('fact_check', '事实核验：文内数值与方向一致性', ('R4', 'R5', 'R10')),
+    ('severity_revision', '严重度判据与可执行修改建议', ()),
+    ('agent_review', 'Agent 逐句复核补充的稿件特定发现', ()),
+]
+CHECKLIST_STATUSES = ('checked', 'issues', 'needs_review', 'limited', 'not_checked')
+MANUAL_BASIS = {
+    'critical': '影响主结论成立或与数据方向冲突，需在修订前解决',
+    'major': '影响核心主张的证据支撑或跨章节对应，可定位并修订',
+    'minor': '报告规范或建议性补全，不改变主结论',
+    'needs_review': '文本证据不足以判定，需人工核对原始材料或外部来源',
+}
+
+
+def _derive_status(findings, unchecked, uncertainties):
+    real = [f for f in findings if isinstance(f, dict) and f.get('severity') != 'needs_review']
+    if real:
+        return 'issues'
+    material_unchecked = [u for u in (unchecked or [])
+                          if isinstance(u, dict) and str(u.get('item', '')).startswith(('section:', 'truncation', 'material:'))]
+    if findings or material_unchecked or uncertainties:
+        return 'partial'
+    return 'pass'
+
+
+def build_checklist(findings, roles, has_refs, unchecked):
+    def fstat(fs):
+        if any(f.get('severity') != 'needs_review' for f in fs):
+            return 'issues'
+        if fs:
+            return 'needs_review'
+        return None
+
+    rows = []
+    for facet, label, rules in CANON_FACETS:
+        note = ''
+        if facet == 'severity_revision':
+            fs = []
+            st = 'checked'
+            count = len(findings)
+            note = '每条 finding 均带 severity_basis 与落到具体句子的 suggestion，禁止泛化短语'
+        elif facet == 'agent_review':
+            fs = [f for f in findings if f.get('rule') not in DET_RULES and not f.get('facet')]
+            st = fstat(fs) or 'checked'
+            count = len(fs)
+            note = '脚本无法判定的稿件特定问题由 Agent 读全文复核后经 add 命令合并，引文逐字校验'
+        else:
+            fs = [f for f in findings if f.get('rule') in rules or f.get('facet') == facet]
+            st = fstat(fs)
+            count = len(fs)
+            if st is None:
+                if facet == 'citation_support' and not has_refs:
+                    st, note = 'limited', '未提供引用原文或摘要，引用支持只能标记待复核'
+                elif facet in ('cross_section', 'evidence_support') and 'results' not in roles:
+                    st, note = 'limited', '缺少 Results 章节，跨章节核对受限'
+                elif facet == 'method_design' and 'methods' not in roles:
+                    st, note = 'limited', '缺少 Methods 章节，设计判定受限'
+                else:
+                    st = 'checked'
+                    if facet == 'fact_check':
+                        note = '仅核对文内数值与方向一致性；外部事实、原始数据与文献真伪无法离线核验'
+            elif facet == 'fact_check':
+                note = '文内数值或方向存在不一致；外部事实与原始数据仍需人工核对'
+        rows.append({'facet': facet, 'label': label, 'status': st, 'count': count,
+                     'findings': [f['id'] for f in fs], 'note': note})
+    extras = {}
+    canon_ids = {row[0] for row in CANON_FACETS}
+    for f in findings:
+        if f.get('rule') not in DET_RULES and f.get('facet') and str(f['facet']) not in canon_ids:
+            extras.setdefault(str(f['facet']), []).append(f)
+    for facet in sorted(extras):
+        fs = extras[facet]
+        rows.append({'facet': facet, 'label': 'task facet: ' + facet, 'status': fstat(fs) or 'checked',
+                     'count': len(fs), 'findings': [f['id'] for f in fs], 'note': 'Agent 按 task.md 检查面补充'})
+    return rows
 
 
 def review_case(case):
@@ -584,10 +708,10 @@ def review_case(case):
     summary = {'sections': len(parsed['sections']), 'sections_roles': [s['role'] for s in parsed['sections']],
                'sentences': len(parsed['sentences']), 'claims': len(parsed['claims']), 'guards': len(parsed['guards']),
                'findings_total': len(findings), 'by_severity': by_sev, 'by_category': by_cat,
-               'needs_review': len(needs), 'unchecked': len(unchecked),
+               'needs_review': len(needs), 'unchecked': len(unchecked), 'manual_findings': 0,
                'design': meta['design'], 'design_cues': meta['design_cues']}
-    quotes_ok = all(case['text'].find(f['quote']) == f['location']['char_start'] for f in findings) and \
-        all(case['text'][f['location']['char_start']:f['location']['char_end']] == f['quote'] for f in findings)
+    quotes_ok = all(case['text'].find(f['quote']) >= 0 and
+                    case['text'][f['location']['char_start']:f['location']['char_end']] == f['quote'] for f in findings)
     result = {
         'case_id': case.get('case_id'),
         'status': status,
@@ -600,10 +724,12 @@ def review_case(case):
         'unchecked': unchecked,
         'uncertainties': uncertainties,
         'verification': {'quotes_verified': quotes_ok, 'findings_count': len(findings),
+                         'deterministic_findings': len(findings), 'agent_findings': 0,
                          'checked_rules': meta['checked_rules'], 'deterministic': True,
                          'design': meta['design'], 'has_limitations': meta['has_limitations']},
         'contract_fields': {},
     }
+    result['checklist'] = build_checklist(findings, roles, bool(refs), unchecked)
     report_text = _report_text(result)
     cf = {}
     for field in case.get('contract_fields') or []:
@@ -631,6 +757,202 @@ def review_case(case):
             result[field] = value
     result['contract_fields'] = cf
     return result
+
+
+def _locate_quote(text, quote, hint_section, parsed):
+    offsets = []
+    start = 0
+    while True:
+        pos = text.find(quote, start)
+        if pos < 0:
+            break
+        offsets.append(pos)
+        start = pos + 1
+    if not offsets:
+        return None
+    if len(offsets) > 1 and hint_section:
+        for pos in offsets:
+            for sec in parsed['sections']:
+                if sec['role'] == hint_section and sec['start'] <= pos < sec['end']:
+                    return pos
+    return offsets[0]
+
+
+def _loc_for_offset(parsed, start, end):
+    section = 'body'
+    for sec in parsed['sections']:
+        if sec['start'] <= start < sec['end']:
+            section = sec['role']
+            break
+    for s in parsed['sentences']:
+        if s['char_start'] <= start < s['char_end']:
+            return {'section': s['section'], 'sentence_index': s['section_index'],
+                    'sentence_index_global': s['index'], 'paragraph': s['paragraph'],
+                    'char_start': start, 'char_end': end}
+    return {'section': section, 'sentence_index': 0, 'sentence_index_global': 0,
+            'paragraph': 1, 'char_start': start, 'char_end': end}
+
+
+def normalize_manual_item(item, idx, text, parsed, label='added'):
+    """Validate one agent-authored finding; quotes must appear verbatim in the manuscript."""
+    if not isinstance(item, dict):
+        return None, ['%s[%d]: entry must be an object' % (label, idx)]
+    quote = item.get('quote')
+    if not isinstance(quote, str) or len(quote.strip()) < 3:
+        return None, ['%s[%d]: missing verbatim quote' % (label, idx)]
+    quote = quote.strip()
+    pos = _locate_quote(text, quote, item.get('section'), parsed)
+    if pos is None:
+        return None, ['%s[%d]: quote does not appear verbatim in manuscript: %s' % (label, idx, quote[:60])]
+    errs = []
+    sev = item.get('severity')
+    if sev not in core.VALID_SEVERITIES:
+        errs.append('%s[%d]: bad severity %r (use %s)' % (label, idx, sev, '/'.join(core.VALID_SEVERITIES)))
+    typ = item.get('type') or 'evidence_gap'
+    if typ not in MANUAL_TYPES:
+        errs.append('%s[%d]: bad type %r (use %s)' % (label, idx, typ, '/'.join(MANUAL_TYPES)))
+    cat = str(item.get('category') or '论证审查').strip()
+    basis = str(item.get('basis') or '').strip()
+    suggestion = str(item.get('suggestion') or '').strip()
+    if len(basis) < 8:
+        errs.append('%s[%d]: basis is required and must state the evidence reasoning' % (label, idx))
+    if len(suggestion) < 12 or any(g in suggestion for g in GENERIC_SUGGESTIONS):
+        errs.append('%s[%d]: suggestion is too short or generic (name the sentence change or missing evidence)' % (label, idx))
+    rule = str(item.get('rule') or 'A').strip().upper()
+    if rule in DET_RULES:
+        errs.append('%s[%d]: rule %s is reserved for deterministic rules; omit rule or use a code such as A1' % (label, idx, rule))
+    elif not re.fullmatch(r'[A-Z][A-Z0-9_-]{0,5}', rule):
+        errs.append('%s[%d]: bad rule code %r' % (label, idx, rule))
+    if errs:
+        return None, errs
+    f = {'id': None, 'rule': rule, 'type': typ, 'category': cat, 'severity': sev,
+         'severity_basis': str(item.get('severity_basis') or MANUAL_BASIS[sev]).strip(),
+         'location': _loc_for_offset(parsed, pos, pos + len(quote)), 'quote': quote,
+         'basis': basis, 'suggestion': suggestion,
+         'review_status': str(item.get('review_status') or ('needs_review' if sev == 'needs_review' else 'agent_confirmed'))}
+    if item.get('facet'):
+        f['facet'] = str(item['facet']).strip()
+    return f, []
+
+
+def finalize_result(case, result, findings, parsed):
+    """Recompute ids, summary, evidence, needs_review, status, checklist and contract fields."""
+    for i, f in enumerate(findings, 1):
+        f['id'] = 'F%02d' % i
+    result['findings'] = findings
+    by_sev, by_cat = _counts(findings)
+    s = result['summary']
+    s['sections'] = len(parsed['sections'])
+    s['sections_roles'] = [x['role'] for x in parsed['sections']]
+    s['sentences'] = len(parsed['sentences'])
+    s['claims'] = len(parsed['claims'])
+    s['guards'] = len(parsed['guards'])
+    s['findings_total'] = len(findings)
+    s['by_severity'] = by_sev
+    s['by_category'] = by_cat
+    s['manual_findings'] = sum(1 for f in findings if f.get('rule') not in DET_RULES)
+    refs = case.get('references') or []
+    evidence = []
+    for f in findings:
+        evidence.append({'finding_id': f['id'], 'rule': f['rule'],
+                         'source': 'manuscript' if f.get('rule') in DET_RULES else 'agent_review',
+                         'location': f['location'], 'quote': f['quote'], 'basis': f['basis']})
+    for r in refs:
+        evidence.append({'finding_id': None, 'rule': 'REF', 'source': 'references',
+                         'ref_id': r['id'], 'chars': len(r['text'])})
+    result['evidence'] = evidence
+    keep_needs = [n for n in result.get('needs_review') or [] if isinstance(n, dict) and n.get('finding_id') is None]
+    needs = []
+    for f in findings:
+        if f['severity'] == 'needs_review':
+            needs.append({'finding_id': f['id'], 'rule': f['rule'], 'location': f['location'], 'quote': f['quote'],
+                          'reason': f['severity_basis'], 'needed_action': f['suggestion']})
+    needs.extend(keep_needs)
+    result['needs_review'] = needs
+    s['needs_review'] = len(needs)
+    text = case['text']
+    quotes_ok = all(text.find(f['quote']) >= 0 and
+                    text[f['location']['char_start']:f['location']['char_end']] == f['quote'] for f in findings)
+    result['status'] = _derive_status(findings, result.get('unchecked') or [], result.get('uncertainties') or [])
+    roles = [x['role'] for x in parsed['sections']]
+    result['checklist'] = build_checklist(findings, roles, bool(refs), result.get('unchecked') or [])
+    ver = result.get('verification') or {}
+    det_n = sum(1 for f in findings if f.get('rule') in DET_RULES)
+    ver['quotes_verified'] = quotes_ok
+    ver['findings_count'] = len(findings)
+    ver['deterministic_findings'] = det_n
+    ver['agent_findings'] = len(findings) - det_n
+    if len(findings) > det_n:
+        rules_checked = list(ver.get('checked_rules') or [])
+        if 'agent_review' not in rules_checked:
+            rules_checked.append('agent_review')
+        ver['checked_rules'] = rules_checked
+    result['verification'] = ver
+    report_text = _report_text(result)
+    cf = result.get('contract_fields') if isinstance(result.get('contract_fields'), dict) else {}
+    cf_new = {}
+    for field in case.get('contract_fields') or []:
+        low = field.strip().lower()
+        target = FIELD_ALIASES.get(low)
+        if target == 'report_text':
+            value = report_text
+        elif target == 'reviewer':
+            value = 'review-arguments'
+        elif target and target in result:
+            value = result[target]
+        elif field in result:
+            value = result[field]
+        else:
+            value = cf.get(field)
+        cf_new[field] = value
+        if field not in result:
+            result[field] = value
+    result['contract_fields'] = cf_new
+    return result
+
+
+def add_findings(case, existing, added, extra_uncertainties=None):
+    """Merge agent-authored findings (verbatim quotes) with the deterministic baseline."""
+    if not case.get('ok'):
+        return None, ['input case is not readable: %s' % (case.get('error') or 'unknown')]
+    parsed = core.analyze_text(case['text'])
+    base = review_case(case)
+    text = case['text']
+    manual = []
+    errors = []
+    seen = set()
+    existing_items = []
+    if isinstance(existing, dict):
+        existing_items = [f for f in (existing.get('findings') or [])
+                          if isinstance(f, dict) and f.get('rule') not in DET_RULES]
+    for label, items in (('existing', existing_items), ('added', added or [])):
+        for i, item in enumerate(items, 1):
+            f, errs = normalize_manual_item(item, i, text, parsed, label)
+            if errs:
+                errors.extend(errs)
+                continue
+            key = (f['rule'], f['quote'])
+            if key in seen or any((d['rule'], d['quote']) == key for d in base['findings']):
+                continue
+            seen.add(key)
+            manual.append(f)
+    for i, item in enumerate(extra_uncertainties or [], 1):
+        if not isinstance(item, dict) or not str(item.get('item') or '').strip() or not str(item.get('reason') or '').strip():
+            errors.append('uncertainties[%d]: item and reason are required' % i)
+            continue
+        entry = {'item': str(item['item']).strip(), 'reason': str(item['reason']).strip()}
+        if item.get('needs'):
+            entry['needs'] = str(item['needs']).strip()
+        key_u = (entry['item'], entry['reason'])
+        if any((u.get('item'), u.get('reason')) == key_u for u in base['uncertainties']):
+            continue
+        base['uncertainties'].append(entry)
+        base['needs_review'].append({'finding_id': None, 'rule': 'INPUT', 'item': entry['item'],
+                                     'reason': entry['reason'], 'needed_action': entry.get('needs', 'confirm with task.md')})
+    if errors:
+        return None, errors
+    manual.sort(key=lambda f: (f['location']['char_start'], f['rule'], f['quote']))
+    return finalize_result(case, base, base['findings'] + manual, parsed), []
 
 
 def verify_result(case, result):
@@ -665,17 +987,26 @@ def verify_result(case, result):
     quote_errors = []
     order_errors = []
     for i, f in enumerate(findings, 1):
+        if not isinstance(f, dict):
+            quote_errors.append('finding %d is not an object' % i)
+            continue
         fid = 'F%02d' % i
         if f.get('id') != fid:
             order_errors.append('%s != %s' % (f.get('id'), fid))
+        rule = str(f.get('rule') or '')
+        if rule not in DET_RULES and not re.fullmatch(r'[A-Z][A-Z0-9_-]{0,5}', rule):
+            quote_errors.append('%s bad rule code %r' % (fid, rule))
         if f.get('severity') not in core.VALID_SEVERITIES:
             quote_errors.append('%s bad severity %r' % (fid, f.get('severity')))
         q = f.get('quote') or ''
         loc = f.get('location') or {}
-        if not q or text.find(q) < 0:
+        pos = text.find(q) if q else -1
+        if not q or pos < 0:
             quote_errors.append('%s quote not found verbatim in manuscript' % fid)
-        elif loc.get('char_start') != text.find(q) or loc.get('char_end') != text.find(q) + len(q):
-            quote_errors.append('%s offset mismatch (expected %d)' % (fid, text.find(q)))
+        else:
+            cs, ce = loc.get('char_start'), loc.get('char_end')
+            if not isinstance(cs, int) or not isinstance(ce, int) or text[cs:ce] != q:
+                quote_errors.append('%s offset mismatch (quote occurs at %d)' % (fid, pos))
         if 'sentence_index' not in loc or not loc.get('section'):
             quote_errors.append('%s location lacks section/sentence_index' % fid)
         sug = f.get('suggestion') or ''
@@ -683,6 +1014,8 @@ def verify_result(case, result):
             quote_errors.append('%s suggestion is generic or too short' % fid)
         if not f.get('basis') or not f.get('type') or not f.get('category'):
             quote_errors.append('%s lacks type/category/basis' % fid)
+        if rule not in DET_RULES and not f.get('severity_basis'):
+            quote_errors.append('%s lacks severity_basis' % fid)
     check('finding_ids_sequential', not order_errors, '; '.join(order_errors[:4]))
     check('quotes_locations_suggestions', not quote_errors, '; '.join(quote_errors[:4]))
     summary = result.get('summary') or {}
@@ -692,13 +1025,27 @@ def verify_result(case, result):
     check('summary_counts', counts_ok, 'summary=%s actual_total=%d actual_by_severity=%s' % (
         summary.get('findings_total'), len(findings), by_sev))
     check('status_valid', result.get('status') in STATUS_VALUES, 'status=%r' % result.get('status'))
+    checklist = result.get('checklist')
+    checklist_ok = isinstance(checklist, list) and all(isinstance(r, dict) for r in checklist)
+    facets = {r.get('facet') for r in checklist} if checklist_ok else set()
+    required_facets = {row[0] for row in CANON_FACETS}
+    missing_facets = sorted(required_facets - facets)
+    check('checklist_facets', checklist_ok and not missing_facets, 'missing facets: %s' % ', '.join(missing_facets))
+    bad_status = sorted(str(r.get('facet')) for r in (checklist or [])
+                        if isinstance(r, dict) and r.get('status') not in CHECKLIST_STATUSES)
+    check('checklist_status_valid', checklist_ok and not bad_status, 'bad status: %s' % ', '.join(bad_status))
+    known_ids = {str(f.get('id')) for f in findings if isinstance(f, dict)}
+    dangling = sorted({str(i) for r in (checklist or []) if isinstance(r, dict)
+                       for i in (r.get('findings') or []) if str(i) not in known_ids})
+    check('checklist_finding_refs', not dangling, 'unknown finding ids: %s' % ', '.join(dangling[:6]))
     expected = review_case(case)
-    sig_actual = [(f.get('id'), f.get('rule'), f.get('severity'), f.get('quote')) for f in findings]
-    sig_expected = [(f['id'], f['rule'], f['severity'], f['quote']) for f in expected['findings']]
-    check('deterministic_recompute', sig_actual == sig_expected,
-          'actual %d findings vs recomputed %d findings' % (len(sig_actual), len(sig_expected)))
-    check('status_consistent', result.get('status') == expected['status'],
-          'actual %r expected %r' % (result.get('status'), expected['status']))
+    det = [f for f in findings if isinstance(f, dict) and f.get('rule') in DET_RULES]
+    det_actual = sorted((str(f.get('rule')), f.get('severity'), f.get('quote')) for f in det)
+    det_expected = sorted((f['rule'], f['severity'], f['quote']) for f in expected['findings'])
+    check('deterministic_recompute', det_actual == det_expected,
+          'deterministic %d vs recomputed %d findings' % (len(det_actual), len(det_expected)))
+    derived = _derive_status(findings, result.get('unchecked') or [], result.get('uncertainties') or [])
+    check('status_consistent', result.get('status') == derived, 'actual %r expected %r' % (result.get('status'), derived))
     report['ok'] = not report['errors']
     report['stats'] = {'findings': len(findings), 'checks': len(report['checks']), 'errors': len(report['errors']),
                        'by_severity': by_sev}
@@ -789,6 +1136,12 @@ def report_md(result):
         out.append('')
     else:
         out += ['No rule-based findings.', '']
+    out += ['## Checklist (%d facets)' % len(result.get('checklist') or []), '']
+    for c in result.get('checklist') or []:
+        out.append('- %s (%s): %s; findings=%d%s' % (
+            c.get('facet'), c.get('label'), c.get('status'), c.get('count', 0),
+            ('; ' + c['note']) if c.get('note') else ''))
+    out.append('')
     out += ['## Needs review (%d)' % len(result['needs_review'])]
     for n in result['needs_review']:
         out.append('- %s %s: %s -> %s' % (n.get('finding_id') or n.get('rule'), n.get('rule'), _esc(n.get('reason') or '', 140), _esc(n.get('needed_action') or '', 160)))

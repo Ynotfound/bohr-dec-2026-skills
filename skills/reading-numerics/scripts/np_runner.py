@@ -37,7 +37,7 @@ def _base_record(method, run_tag):
         timeout = float(timeout)
         if not (0 < timeout <= 300):
             timeout = 60.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         timeout = 60.0
     return {
         'method_id': method.get('id', ''), 'run_tag': run_tag, 'status': 'pending',
@@ -83,7 +83,7 @@ def _sanitize_metrics(obj):
     raw = obj.get('metrics') if isinstance(obj.get('metrics'), dict) else None
     if raw is None:
         numeric_only = {k: v for k, v in obj.items() if isinstance(k, str) and k not in ('status', 'notes')}
-        if numeric_only and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in numeric_only.values()):
+        if numeric_only and all(U.as_float(v) is not None for v in numeric_only.values()):
             raw = numeric_only
     if raw is None:
         return metrics, ['missing_metrics_object']

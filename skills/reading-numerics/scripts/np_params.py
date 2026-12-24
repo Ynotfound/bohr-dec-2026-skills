@@ -146,7 +146,12 @@ def _parse_entry(entry, index, aliases, priority_override):
             record['warnings'].append('unknown_unit:' + unit)
             diags.append(U.diag('param_unit_unknown', 'parameter %s uses unknown unit; compared as raw numbers' % name, where))
         base = frac * factor
-        display = int(frac) if frac.denominator == 1 else float(frac)
+        if frac.denominator == 1:
+            display = int(frac)
+        else:
+            display = U.finite_float(frac)
+            if display is None:
+                display = U.clean_text(value_raw, 80)
         record.update({
             'kind': 'number', 'value': display, 'value_text': U.clean_text(value_raw, 80),
             'unit': shown_unit, 'base_text': str(base), 'dimension': dimension, 'unit_status': unit_status,
@@ -406,5 +411,9 @@ def alternate_value(record, alt):
         base = U.as_fraction(alt.get('base_text'))
         if base is not None:
             value = base / UNIT_TABLE[chosen_unit][1]
-            return int(value) if value.denominator == 1 else float(value)
+            if value.denominator == 1:
+                return int(value)
+            shown = U.finite_float(value)
+            if shown is not None:
+                return shown
     return alt.get('value')

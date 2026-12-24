@@ -63,8 +63,12 @@ def parse_tolerance(raw, default_direction=None):
     rel_frac = U.as_fraction(rel_raw if rel_raw is not None else 0)
     if abs_frac is None or abs_frac < 0:
         diags.append(U.diag('tolerance_invalid', 'abs tolerance must be a non-negative number'))
+    elif U.finite_float(abs_frac) is None:
+        diags.append(U.diag('tolerance_invalid', 'abs tolerance exceeds the float64 range'))
     if rel_frac is None or rel_frac < 0:
         diags.append(U.diag('tolerance_invalid', 'rel tolerance must be a non-negative number'))
+    elif U.finite_float(rel_frac) is None:
+        diags.append(U.diag('tolerance_invalid', 'rel tolerance exceeds the float64 range'))
     mode = str(raw.get('mode') or 'sum').strip().lower()
     mode = MODE_ALIASES.get(mode, mode)
     if mode not in ('sum', 'max'):
@@ -76,7 +80,7 @@ def parse_tolerance(raw, default_direction=None):
     if diags:
         return None, diags
     return {
-        'abs': float(abs_frac), 'rel': float(rel_frac), 'abs_frac': abs_frac, 'rel_frac': rel_frac,
+        'abs': U.finite_float(abs_frac), 'rel': U.finite_float(rel_frac), 'abs_frac': abs_frac, 'rel_frac': rel_frac,
         'mode': mode, 'direction': direction,
     }, []
 
@@ -123,6 +127,7 @@ def normalize_claims(raw_claims, method_ids):
                 value_frac = frac
                 display_text = str(cand).strip()
                 break
+        value_float = U.finite_float(value_frac) if value_frac is not None else None
         if display_text is None and value_text is not None:
             display_text = str(value_text).strip()
         if display_text is None and value_raw is not None:
@@ -146,9 +151,10 @@ def normalize_claims(raw_claims, method_ids):
         quote = U.pick(raw, ['quote', 'evidence_quote', 'excerpt', 'verbatim', 'source_text'], '')
         claims.append({
             'claim_id': claim_id, 'method': method, 'metric': metric,
-            'value': float(value_frac) if value_frac is not None else None,
+            'value': value_float,
             'value_fraction': value_frac, 'value_text': display_text,
-            'value_valid': value_frac is not None,
+            'value_valid': value_frac is not None and value_float is not None,
+            'value_out_of_range': value_frac is not None and value_float is None,
             'tolerance_raw': tolerance_raw, 'direction': direction,
             'required': required, 'locator': locator, 'locator_text': U.locator_label(locator),
             'quote': U.clean_text(quote or '', 300),
@@ -175,16 +181,25 @@ def evaluate_claim(claim, lookup, tol_default, default_direction=None):
         'alternative_matches': [],
     }
     if not claim.get('value_valid', False):
-        rec['cause'] = 'paper_value_not_numeric'
-        rec['attribution'] = _attr('paper_value_not_numeric', 'open', [claim.get('value_text') or ''], 'Transcribe the paper value with display digits and keep value_text; do not guess the number.')
+        if claim.get('value_out_of_range'):
+            rec['cause'] = 'paper_value_out_of_range'
+            rec['attribution'] = _attr('paper_value_out_of_range', 'open', [str(claim.get('value_text') or '')[:60]], 'Paper value is outside the float64 range; verify the transcription or rescale the unit, and keep it as text instead of forcing a float64 comparison.')
+        else:
+            rec['cause'] = 'paper_value_not_numeric'
+            rec['attribution'] = _attr('paper_value_not_numeric', 'open', [claim.get('value_text') or ''], 'Transcribe the paper value with display digits and keep value_text; do not guess the number.')
         return rec
     ref_f = claim['value_fraction']
-    rec['paper_value'] = float(ref_f)
+    rec['paper_value'] = claim.get('value')
     half_f, place = half_ulp_from_text(claim.get('value_text'))
     if place is not None:
-        rec['half_ulp'] = float(half_f)
-        rec['decimals'] = max(0, -place)
-        rec['paper_interval'] = [float(ref_f - half_f), float(ref_f + half_f)]
+        half_value = U.finite_float(half_f)
+        if half_value is not None:
+            rec['half_ulp'] = half_value
+            rec['decimals'] = max(0, -place)
+            lo_f = U.finite_float(ref_f - half_f)
+            hi_f = U.finite_float(ref_f + half_f)
+            if lo_f is not None and hi_f is not None:
+                rec['paper_interval'] = [lo_f, hi_f]
     claim_tol = claim.get('tolerance_raw')
     if claim_tol is not None:
         tol_raw, tol_source = claim_tol, 'claim'
@@ -235,9 +250,9 @@ def evaluate_claim(claim, lookup, tol_default, default_direction=None):
     meas_f = U.as_fraction(measured_float)
     err_f = meas_f - ref_f
     abs_err_f = abs(err_f)
-    rec['diff'] = float(err_f)
-    rec['abs_err'] = float(abs_err_f)
-    rec['rel_err'] = float(abs_err_f / abs(ref_f)) if ref_f != 0 else None
+    rec['diff'] = U.finite_float(err_f)
+    rec['abs_err'] = U.finite_float(abs_err_f)
+    rec['rel_err'] = U.finite_float(abs_err_f / abs(ref_f)) if ref_f != 0 else None
     if tol_raw is None:
         rec['status'] = 'tolerance_missing'
         rec['cause'] = 'tolerance_not_preregistered'
@@ -254,14 +269,14 @@ def evaluate_claim(claim, lookup, tol_default, default_direction=None):
     rec['tolerance'] = {'abs': tol['abs'], 'rel': tol['rel'], 'mode': tol['mode'], 'direction': direction}
     scaled = tol['rel_frac'] * abs(ref_f)
     allowed_f = max(tol['abs_frac'], scaled) if tol['mode'] == 'max' else tol['abs_frac'] + scaled
-    rec['allowed'] = float(allowed_f)
+    rec['allowed'] = U.finite_float(allowed_f)
     if direction == 'two_sided':
         excess_f = abs_err_f - allowed_f
     elif direction == 'upper_bound':
         excess_f = err_f - allowed_f
     else:
         excess_f = -err_f - allowed_f
-    rec['margin'] = float(-excess_f)
+    rec['margin'] = U.finite_float(-excess_f)
     if excess_f <= 0:
         rec['status'] = 'match'
         rec['cause'] = None
@@ -272,16 +287,16 @@ def evaluate_claim(claim, lookup, tol_default, default_direction=None):
         rec['status'] = 'indeterminate_within_paper_rounding'
         rec['cause'] = 'paper_rounding'
         rec['attribution'] = _attr('paper_rounding', 'confirmed', [
-            'excess_over_allowed=' + U.fmt(float(excess_f)), 'half_ulp=' + U.fmt(rec['half_ulp']),
+            'excess_over_allowed=' + U.fmt(U.finite_float(excess_f)), 'half_ulp=' + U.fmt(rec['half_ulp']),
         ], 'Paper display resolution cannot separate match from mismatch; request more digits or declare a tolerance no tighter than the rounding interval and keep the claim indeterminate.')
         return rec
     mag_f = max(Fraction(1), abs(ref_f), abs(meas_f))
     noise_f = mag_f * Fraction(1, 2 ** 47)
-    rec['noise_floor'] = float(noise_f)
+    rec['noise_floor'] = U.finite_float(noise_f)
     rec['status'] = 'mismatch'
     if abs_err_f <= noise_f:
         rec['cause'] = 'floating_point_noise'
-        rec['attribution'] = _attr('floating_point_noise', 'confirmed', ['abs_err=' + U.fmt(float(abs_err_f)), 'noise_floor=' + U.fmt(float(noise_f))], 'Declared tolerance is below float64 noise for this magnitude; widen the tolerance to at least the noise floor or use compensated arithmetic.')
+        rec['attribution'] = _attr('floating_point_noise', 'confirmed', ['abs_err=' + U.fmt(U.finite_float(abs_err_f)), 'noise_floor=' + U.fmt(U.finite_float(noise_f))], 'Declared tolerance is below float64 noise for this magnitude; widen the tolerance to at least the noise floor or use compensated arithmetic.')
     return rec
 
 

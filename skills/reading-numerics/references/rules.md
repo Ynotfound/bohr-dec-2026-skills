@@ -59,18 +59,18 @@
 - claim 字段别名：`id`/`claim_id`；`method`/`method_id`/`candidate`；`metric`/`name`/`key`/`quantity`；`value`/`paper_value`/`reported_value`/`target`/`reported`/`claimed_value`；`value_text`/`literal`/`display`/`reported_text`/`printed`/`displayed`；`tolerance`/`tol`/`pre_registered_tolerance`/`preregistered_tolerance`/`acceptance_tolerance`/`tolerance_preregistered`/`allowed_error`/`acceptance`；`locator`/`location`/`evidence`/`source`；`quote`/`evidence_quote`/`excerpt`/`verbatim`/`source_text`（原文引用，清洗并截断 300 字符，保留在逐条记录的 `quote`）；`required` 默认 true（`optional: true` 或 `required: "false"` 视为 false）。
 - `claims` 写成映射时按 `id -> 值/对象` 展开（值非对象视为 `{id, value}`），整份输入仍保留原映射；数值缺省或非法时按原规则落 `invalid_claim`。
 - 容差可按非负标量给出（记作 `{abs: 标量}`）；claim 未带容差时，可用顶层 `abs`/`rel`/`abs_tol`/`rel_tol`/`atol`/`rtol`/`mode`/`direction` 拼出容差。
-- 声称值必须是有限数值（整数、浮点或可解析的十进制字符串）。无法解析时状态 `invalid_claim`，原因 `paper_value_not_numeric`；保留原文本作证据，不猜测数字。
+- 声称值必须是有限数值（整数、浮点或可解析的十进制字符串）。无法解析时状态 `invalid_claim`，原因 `paper_value_not_numeric`；保留原文本作证据，不猜测数字。能精确解析但超出 float64 表示范围（如 `1e400`、下溢为 0 的字面量）时同为 `invalid_claim`，原因 `paper_value_out_of_range`（open），不抛异常。
 - 缺少 `id` 时自动生成 `<method>::<metric>`；重复 id 依次加后缀 `#2`、`#3`。
 - `value_text` 决定显示的十进制位数：如 `"0.1839072"` 表示 7 位小数，半 ulp = `5e-8`；科学计数法 `"1e-12"` 最后一位单位为 `1e-12`，半 ulp = `5e-13`。
 
 ### 2.2 容差解析
 
-- 非负有限标量（数字或十进制字符串）等价于 `{abs: 标量}`；负标量或不可解析标量 → `tolerance_invalid`。
-- `abs`（别名 `abs_tol`/`atol`/`absolute`/`abs_error`/`absolute_error`，默认 0）与 `rel`（别名 `rel_tol`/`rtol`/`relative`/`rel_error`/`relative_error`，默认 0）必须是非负有限数。
+- 非负有限标量（数字或十进制字符串）等价于 `{abs: 标量}`；负标量、不可解析标量或超出 float64 范围的标量 → `tolerance_invalid`。
+- `abs`（别名 `abs_tol`/`atol`/`absolute`/`abs_error`/`absolute_error`，默认 0）与 `rel`（别名 `rel_tol`/`rtol`/`relative`/`rel_error`/`relative_error`，默认 0）必须是非负有限数；绝对值超出 float64 范围（如 `1e400`）同样视为非法（诊断 `tolerance_invalid`，说明 abs/rel tolerance exceeds the float64 range）。
 - `mode`：`sum`（默认，`abs + rel*|ref|`；别名 `additive`/`combined`）或 `max`（`max(abs, rel*|ref|)`；别名 `either`/`or`）。
 - `direction`：`two_sided`（默认）、`upper_bound`、`lower_bound`；可在 claim 或其 tolerance 内给出（别名 `bound`/`relation`），或用 case 的 `tolerance_policy.direction` 作为默认。取值别名：`abs`/`absolute`/`symmetric`/`both`/`exact`/`equal`/`==` → `two_sided`；`upper`/`upper-bound`/`upperbound`/`at_most`/`le`/`<=`/`max` → `upper_bound`；`lower`/`lower-bound`/`lowerbound`/`at_least`/`ge`/`>=` → `lower_bound`。
 - 容差来源：claim 自带 → `claim`；否则用 `tolerance_policy.default` → `policy`；都没有 → `tolerance_missing`（原因 `tolerance_not_preregistered`）。
-- 非法容差（负数、非法 mode/direction、非对象）→ `tolerance_invalid`（原因 `invalid_tolerance`），并附诊断 `tolerance_invalid`。
+- 非法容差（负数、非法 mode/direction、非对象、超出 float64 范围）→ `tolerance_invalid`（原因 `invalid_tolerance`），并附诊断 `tolerance_invalid`。
 
 ### 2.3 精确比较流程
 
@@ -83,7 +83,7 @@
 5. 否则判 `mismatch`；再检查 float64 噪声下限 `noise_floor = max(1, |ref|, |meas|) * 2^-47`。若 `abs_err <= noise_floor` → 原因 `floating_point_noise`（容差设得比浮点噪声还紧）。
 6. 其余进入归因流程（见第 4 节）。
 
-实测值非有限（NaN/Inf/非数值）→ `invalid_measurement`，原因 `non_finite_metric`。
+实测值接受数值或十进制数字字符串（运行器把 `"4.0"` 这类字符串转为有限 float64；超出 float64 范围的整数/数值记 `metric_not_numeric` 并剔除）。实测值非有限（NaN/Inf/非数值）→ `invalid_measurement`，原因 `non_finite_metric`。
 
 ### 2.4 状态一览
 
@@ -94,8 +94,8 @@
 | `indeterminate_within_paper_rounding` | 超出容差但落在论文显示舍入不确定区间内 |
 | `missing_measurement` | 方法未找到/被阻塞/运行失败/未输出该指标 |
 | `tolerance_missing` | 没有预注册容差 |
-| `tolerance_invalid` | 容差对象非法 |
-| `invalid_claim` | 论文声称值不可解析为数值 |
+| `tolerance_invalid` | 容差对象非法，或容差值超出 float64 范围 |
+| `invalid_claim` | 论文声称值不可解析为数值，或超出 float64 范围 |
 | `invalid_measurement` | 实测指标非数值或非有限 |
 
 ## 3. 环境规格比对
@@ -121,7 +121,7 @@
 | 4 | `paper_under_specified` | `suspected` | 方法用到了 `self_assigned` 参数（如随机种子、未报告默认值） |
 | 5 | `unexplained` | `open` | 以上都不成立；不得断言论文有误，应升级人工复核 |
 
-非 mismatch 的固定原因：`paper_rounding`（confirmed）、`floating_point_noise`（confirmed）、`non_finite_metric`（confirmed）、`paper_value_not_numeric`（open）、`tolerance_not_preregistered`（open）、`invalid_tolerance`（open）。`missing_measurement` 的原因均为 confirmed：`method_not_found`、`execution_disabled`、`parameter_unresolved`、`missing_required_parameter`、`method_run_failed`、`missing_implementation_output`。
+非 mismatch 的固定原因：`paper_rounding`（confirmed）、`floating_point_noise`（confirmed）、`non_finite_metric`（confirmed）、`paper_value_not_numeric`（open）、`paper_value_out_of_range`（open）、`tolerance_not_preregistered`（open）、`invalid_tolerance`（open）。`missing_measurement` 的原因均为 confirmed：`method_not_found`、`execution_disabled`、`parameter_unresolved`、`missing_required_parameter`、`method_run_failed`、`missing_implementation_output`。
 
 敏感性重跑预算：整个 case 最多 6 次额外运行，每个冲突参数最多取前 3 个备选值；仅当方法未被阻塞时才运行。
 
@@ -156,20 +156,20 @@
 ### 7.2 观测阶与拟合阶
 
 - 层按「粗 → 细」排列：`refine=increase` 时参数升序，`refine=decrease` 时参数降序；相邻层参数比 `ratio = max(p_prev,p_cur) / min(p_prev,p_cur) > 1`（与细化方向无关）。
-- 相邻层观测阶 `p = ln(e_prev / e_cur) / ln(ratio)`；要求 `e_prev > 0`、`e_cur > 0`、`ratio > 1`，否则该层对无观测阶。误差比 `error_ratio = e_prev / e_cur`（`e_cur = 0` 时为空）。
+- 相邻层观测阶 `p = ln(e_prev / e_cur) / ln(ratio)`；要求 `e_prev > 0`、`e_cur > 0`、`ratio > 1`，否则该层对无观测阶。误差比 `error_ratio = e_prev / e_cur`（`e_cur = 0` 时为空）。参数比 `ratio`、误差比或其 float64 值超出可表示范围时该层对无观测阶。
 - 一个相邻层对「可用」当且仅当：有观测阶，且当前层与上一层都未 `roundoff_limited`。`observed_order` 取最后一个可用对的观测阶（最细可用层），`median_order` 为可用观测阶的中位数；`order_gap = observed_order - claimed_order`。
-- `fit_order`：在所有未 `roundoff_limited` 且 `e > 0` 的层上，对 `ln(e)` 关于 `ln(parameter)` 做最小二乘斜率；`refine=increase` 取斜率相反数、`refine=decrease` 取斜率本身，使细化方向上的收敛阶为正；有效层少于 2 个时为空。
+- `fit_order`：在所有未 `roundoff_limited` 且 `e > 0` 的层上，对 `ln(e)` 关于 `ln(parameter)` 做最小二乘斜率；`refine=increase` 取斜率相反数、`refine=decrease` 取斜率本身，使细化方向上的收敛阶为正；有效层少于 2 个、或某层参数/误差的 float64 值非有限或不为正时为空。
 - `stability.flags` 记录 `insufficient_levels`（有效误差层少于 2）、`non_monotonic_error`（细化方向上误差升高）、`roundoff_limited_fine_level`（最细层以外出现噪声受限层）、`error_exceeds_reference_scale`（某层误差大于 `max(1, |ref|)`）；`stability.monotone` 为是否无 `non_monotonic_error`。
 
 ### 7.3 研究状态与原因（按判断顺序）
 
 | 顺序 | status | cause | 触发 |
 | --- | --- | --- | --- |
-| 1 | `invalid_study` | `invalid_study_spec` | 缺 `method`/`parameter`/`metric`、`values` 少于两个互异正数、`claimed_order` 非数值 |
+| 1 | `invalid_study` | `invalid_study_spec` | 缺 `method`/`parameter`/`metric`、`values` 少于两个互异正数、`claimed_order` 非数值；或数值超出 float64 范围：层级值 `level_value_out_of_range`、`reference_out_of_range`、`claimed_order_out_of_range`（问题列表记在研究 `spec_problems` 与诊断中） |
 | 2 | `missing_measurement` | 由首个失败层决定：`method_not_found`、`execution_disabled`、`parameter_unresolved`、`missing_required_parameter`、`study_budget_exceeded`（16 次研究运行预算耗尽）、`method_run_failed`（运行非 `ok`）、`non_finite_metric`（指标非有限）、`missing_implementation_output`（方法未输出该指标） | 任一层的 `run_status` 不是 `ok` |
 | 3 | `invalid_study` | `missing_reference` | 未声明 `reference` 且没有可用实测值作参考 |
 | 4 | `informational` | — | 未声明 `claimed_order`，只报告观测阶、拟合阶与稳定性 |
-| 5 | `tolerance_invalid` | `invalid_tolerance` | `order_tolerance` 非法（负、非数值、非有限、非法对象） |
+| 5 | `tolerance_invalid` | `invalid_tolerance` | `order_tolerance` 非法（负、非数值、非有限、非法对象、超出 float64 范围） |
 | 6 | `tolerance_missing` | `tolerance_not_preregistered` | 声明了 `claimed_order` 但没有 `order_tolerance` |
 | 7 | `indeterminate_roundoff_limited` | `floating_point_noise` | 没有可用的相邻观测阶，或最细层 `roundoff_limited` |
 | 8 | `mismatch` | `non_monotonic_error` | 细化方向上误差未单调下降（且未被第 7 条截住） |

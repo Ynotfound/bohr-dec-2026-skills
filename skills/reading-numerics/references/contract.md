@@ -34,7 +34,7 @@
 | `path`（`script`、`entry`、`file`、`file_path`） | 相对 case 文件目录的脚本路径 |
 | `code` | 内联 Python 源码，运行时写入工作目录执行 |
 | `command` | 自定义命令列表（字符串会按空白切分为列表），支持占位符 `{python}` `{input}` `{output}` `{script}` `{work}`；缺省为 `[python, -B, script, input, output]`，恢复的 `cli-flags-input` 为 `[python, -B, script, input_flag, input]` |
-| `params`（`parameters`、`needs`） | 该方法需要的参数名列表，用于判断哪些 `self_assigned` 参数属于欠指定 |
+| `params`（`parameters`、`needs`） | 该方法需要的参数名列表，用于判断哪些 `self_assigned` 参数属于欠指定；若写成映射则按排序后的键名展开为参数名列表 |
 | `timeout` | 秒；仅接受 `0 < timeout <= 300`，否则回退 60 |
 | `env` | 追加到子进程的环境变量（字符串值） |
 | `cwd` | 子进程工作目录（相对 case 目录）；默认脚本所在目录 |
@@ -138,6 +138,7 @@
 - `reproduce`：复现信息块 `{case_sha256, runtime, run_command, verify_command, metric_hash, candidates}`，`candidates` 来自 base `method_runs` 与对应方法规格（`method_id, path, version, commit, script_sha256, script_bytes, output_sha256, status`）。
 - `contract`：`{fields, mapped, unmapped}`，列出题面 `output_contract` 解析出的字段及是否已映射。
 - `verdict`、`confidence`、`summary`（含 `claims_total, required_total, required_matched, match, mismatch, indeterminate_within_paper_rounding, missing_measurement, tolerance_missing, invalid, attributed_confirmed/suspected/open`，以及 `convergence_total, convergence_match, convergence_mismatch, convergence_indeterminate, convergence_missing`）、`uncertainty`（含 `kind: "convergence"` 条目）、`sources`、`limitations`、`change_log`、`diagnostics`。
+- 若流水线因未预期的内部异常中止，`report.json` 另含 `error: {stage, type, message}`，`diagnostics` 含 `internal_error`，结论为 `cannot_determine`、`confidence` 为 `low`，`claims`/`method_runs` 为空且不伪造测量值；正常完成时没有 `error` 键。
 
 ### 3.1 方法运行状态
 
@@ -152,7 +153,7 @@
 | `launch_error` | 子进程启动失败 |
 | `bad_output` | 无 JSON 输出或没有数值指标 |
 
-运行器约定：命令形如 `python -B <script> <input.json> <output.json>`（或自定义 `command`，或恢复的 `cli-flags` 旗标命令）；输入 JSON 含 `case_id, method_id, params, seed, run_tag`，并附各参数的顶层扁平同名键（如 `scale`）以兼容直接读取 `payload["name"]` 的脚本；环境仅保留最小集合 `PYTHONUTF8=1`、`PYTHONHASHSEED=0`、`PYTHONDONTWRITEBYTECODE=1`、`TMP/TEMP/TMPDIR/PUBLIC_TMP=<workdir>`、`PATH`、`SYSTEMROOT` 以及方法 `env`；报告中的路径用占位符 `<case>`、`<work>`、`<python>` 替换，保证跨目录重放一致。指标先读输出 JSON 文件，再回退扫描 stdout 中的 JSON 对象；非数值/非有限指标记入 `metric_issues`（如 `metric_not_numeric:y`）并被剔除；`output_sha256` 是规范化指标 JSON 的 SHA-256。
+运行器约定：命令形如 `python -B <script> <input.json> <output.json>`（或自定义 `command`，或恢复的 `cli-flags` 旗标命令）；输入 JSON 含 `case_id, method_id, params, seed, run_tag`，并附各参数的顶层扁平同名键（如 `scale`）以兼容直接读取 `payload["name"]` 的脚本；环境仅保留最小集合 `PYTHONUTF8=1`、`PYTHONHASHSEED=0`、`PYTHONDONTWRITEBYTECODE=1`、`TMP/TEMP/TMPDIR/PUBLIC_TMP=<workdir>`、`PATH`、`SYSTEMROOT` 以及方法 `env`；报告中的路径用占位符 `<case>`、`<work>`、`<python>` 替换，保证跨目录重放一致。指标先读输出 JSON 文件，再回退扫描 stdout 中的 JSON 对象；十进制数字字符串指标（如 `"4.0"`）按有限 float64 接受；非数值/非有限或超出 float64 范围的指标（如超大整数）记入 `metric_issues`（如 `metric_not_numeric:y`）并被剔除；`output_sha256` 是规范化指标 JSON 的 SHA-256。
 
 ## 4. 命令行与退出码
 
@@ -170,7 +171,8 @@ numrepro.py baseline CASE
 
 - 退出码 0：成功（包括运行期方法失败但报告已正常写出）。
 - 退出码 2：用法或输入错误（文件不存在、JSON 非法、`methods`/`claims`/`parameters` 形状不对、输出目录非空、`--result` 不是对象）。此时向 stdout 打印 `{error, diagnostics}` JSON，不打印堆栈。
-- 退出码 3：`verify` 未通过（输出 JSON 的 `ok: false` 与 `failure_messages`）。
+- 退出码 3：`verify` 未通过（输出 JSON 的 `ok: false` 与 `failure_messages`；重放时的未预期异常记为 `rerun failed: <Type>: <message>` 失败项）。
+- 未预期的内部异常不打印堆栈：`run`/`demo` 向 stdout 打印 `{error: "internal error", diagnostics: [internal_error]}` JSON 并以退出码 2 结束；若输出目录不存在/为空或带 `--force`，仍写出降级的 `result.json`/`report.json`/`report.md`（`status`/`run_status` 为 `cannot_determine`，`confidence` 为 `low`，含 `error` 块与 `internal_error` 诊断，保留输入字段与 `input_preserved`，`claims`/`method_runs` 为空、不编造测量；`run --publish` 同样发布降级产物）。已有非空目录且未给 `--force` 时不写入。
 - `run`/`demo` 要求 `OUT` 不存在或为空目录（非空报 `outdir_not_empty` 退出码 2）；`run --force` 允许非空目录，覆盖报告文件、保留其它文件并清理过期 `convergence.csv`。`verify` 会在临时目录重放整个流程，要求重放结果与 `report.json` 规范化后逐字节一致。
 - `run --publish DIR` 在写完输出后调用 `publish`：把 `result.json`、`report.json`、`report.md`、`convergence.csv`（存在者）复制到 `DIR`（不存在则创建，已存在则保留其中其它文件、同名覆盖）。独立的 `publish SRC DEST` 要求 `SRC/result.json` 存在，否则抛 `publish_source_missing`（退出码 2）。
 

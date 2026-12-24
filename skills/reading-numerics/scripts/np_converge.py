@@ -82,6 +82,9 @@ def normalize_studies(raw_studies, method_ids, aliases=None):
             if any(frac == existing for existing, _shown in pairs):
                 problems.append('duplicate_level_value')
                 continue
+            if U.finite_float(frac) is None:
+                problems.append('level_value_out_of_range')
+                continue
             pairs.append((frac, int(frac) if frac.denominator == 1 else float(frac)))
         refine = str(_pick(raw, ['refine', 'direction', 'order_direction'], '') or '').strip().lower()
         if refine not in ('increase', 'decrease'):
@@ -92,8 +95,10 @@ def normalize_studies(raw_studies, method_ids, aliases=None):
             pairs = pairs[-MAX_LEVELS:]
         ref_raw = _pick(raw, ['reference', 'exact', 'exact_value', 'reference_value'])
         ref_frac = U.as_fraction(ref_raw) if ref_raw is not None else None
+        ref_float = U.finite_float(ref_frac) if ref_frac is not None else None
         claimed_raw = _pick(raw, ['claimed_order', 'theoretical_order', 'expected_order', 'paper_order', 'order'])
         claimed_frac = U.as_fraction(claimed_raw) if claimed_raw is not None else None
+        claimed_float = U.finite_float(claimed_frac) if claimed_frac is not None else None
         tol_raw = _pick(raw, ['order_tolerance', 'order_tol', 'tolerance'])
         tol_frac = None
         tol_invalid = False
@@ -105,6 +110,8 @@ def normalize_studies(raw_studies, method_ids, aliases=None):
             tol_frac = U.as_fraction(tol_raw)
             tol_invalid = tol_frac is None or tol_frac < 0
         if tol_frac is not None and tol_frac < 0:
+            tol_invalid = True
+        if tol_frac is not None and not tol_invalid and U.finite_float(tol_frac) is None:
             tol_invalid = True
         required = raw.get('required', False)
         if isinstance(required, str):
@@ -121,16 +128,20 @@ def normalize_studies(raw_studies, method_ids, aliases=None):
             problems.append('need_two_distinct_positive_levels')
         if claimed_raw is not None and claimed_frac is None:
             problems.append('claimed_order_not_numeric')
+        elif claimed_frac is not None and claimed_float is None:
+            problems.append('claimed_order_out_of_range')
+        if ref_frac is not None and ref_float is None:
+            problems.append('reference_out_of_range')
         study = {
             'study_id': sid, 'method': method, 'parameter': param, 'metric': metric,
             'values': [shown for _frac, shown in pairs],
             'value_fractions': [frac for frac, _shown in pairs],
             'refine': refine,
-            'reference': float(ref_frac) if ref_frac is not None else None,
+            'reference': ref_float,
             'reference_fraction': ref_frac,
             'reference_locator': ref_locator,
-            'claimed_order': float(claimed_frac) if claimed_frac is not None else None,
-            'order_tolerance': float(tol_frac) if (tol_frac is not None and not tol_invalid) else None,
+            'claimed_order': claimed_float,
+            'order_tolerance': U.finite_float(tol_frac) if (tol_frac is not None and not tol_invalid) else None,
             'order_tolerance_invalid': bool(tol_invalid),
             'required': bool(required), 'locator': locator, 'locator_text': U.locator_label(locator),
             'note': U.clean_text(raw.get('note') or '', 300),
@@ -150,13 +161,24 @@ def _noise_floor(ref_f, value_f):
 def _order(prev_err, cur_err, ratio):
     if prev_err is None or cur_err is None or prev_err <= 0 or cur_err <= 0 or ratio <= 1:
         return None
-    return math.log(float(prev_err / cur_err)) / math.log(float(ratio))
+    err_ratio = U.finite_float(prev_err / cur_err)
+    ratio_float = U.finite_float(ratio)
+    if err_ratio is None or ratio_float is None or err_ratio <= 0 or ratio_float <= 1:
+        return None
+    return math.log(err_ratio) / math.log(ratio_float)
 
 
 def _fit_order(points, refine):
     '''Least-squares slope of log(error) vs log(parameter) over usable levels.'''
-    xs = [math.log(float(v)) for v, _e in points]
-    ys = [math.log(float(e)) for _v, e in points]
+    xs = []
+    ys = []
+    for v, e in points:
+        vf = U.finite_float(v)
+        ef = U.finite_float(e)
+        if vf is None or ef is None or vf <= 0 or ef <= 0:
+            return None
+        xs.append(math.log(vf))
+        ys.append(math.log(ef))
     if len(xs) < 2:
         return None
     mean_x = sum(xs) / len(xs)
@@ -233,8 +255,12 @@ def evaluate_study(study, levels):
     if ref_f is None:
         for lv in reversed(levels):
             if lv.get('run_status') == 'ok' and lv.get('metric_value') is not None:
-                ref_f = U.as_fraction(lv['metric_value'])
-                rec['reference_value'] = float(ref_f)
+                candidate_ref = U.as_fraction(lv['metric_value'])
+                ref_float_value = U.finite_float(candidate_ref) if candidate_ref is not None else None
+                if ref_float_value is None:
+                    continue
+                ref_f = candidate_ref
+                rec['reference_value'] = ref_float_value
                 break
     level_rows = []
     errors = []
@@ -250,17 +276,17 @@ def evaluate_study(study, levels):
             if val_f is not None:
                 err_f = abs(val_f - ref_f)
                 noise_f = _noise_floor(ref_f, val_f)
-                row['error'] = float(err_f)
-                row['noise_floor'] = float(noise_f)
+                row['error'] = U.finite_float(err_f)
+                row['noise_floor'] = U.finite_float(noise_f)
                 row['roundoff_limited'] = bool(err_f <= noise_f)
                 val_param = values_f[idx] if idx < len(values_f) else None
                 if prev_err is not None and val_param is not None and prev_val is not None and prev_val != val_param:
                     ratio = prev_val / val_param if prev_val > val_param else val_param / prev_val
-                    row['error_ratio'] = float(prev_err / err_f) if err_f > 0 else None
+                    row['error_ratio'] = U.finite_float(prev_err / err_f) if err_f > 0 else None
                     order = _order(prev_err, err_f, ratio)
                     row['observed_order'] = order
                     usable_pair = bool(order is not None and not row['roundoff_limited'] and not prev_limited)
-                    orders.append({'from_level': idx, 'to_level': idx + 1, 'parameter_ratio': float(ratio),
+                    orders.append({'from_level': idx, 'to_level': idx + 1, 'parameter_ratio': U.finite_float(ratio),
                                    'error_ratio': row['error_ratio'], 'observed_order': order,
                                    'roundoff_limited': bool(row['roundoff_limited']), 'usable': usable_pair})
                     if usable_pair:
@@ -313,7 +339,7 @@ def evaluate_study(study, levels):
     claimed = study.get('claimed_order')
     tol = study.get('order_tolerance')
     if claimed is not None and rec['observed_order'] is not None:
-        rec['order_gap'] = float(rec['observed_order'] - claimed)
+        rec['order_gap'] = U.finite_float(rec['observed_order'] - claimed)
     if claimed is None:
         rec['status'] = 'informational'
         rec['action'] = 'No claimed order to test; report the observed and fitted order as evidence.'

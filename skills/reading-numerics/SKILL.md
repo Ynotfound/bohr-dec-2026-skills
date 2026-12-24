@@ -74,7 +74,7 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 - `run` 的输出目录必须不存在或为空（非空报 `outdir_not_empty`）；确需复用目录时加 `--force`：覆盖报告文件、保留目录内其它文件并清理过期 `convergence.csv`。仍建议优先换新目录保留旧证据。
 - `--no-exec` 用于审阅参数与环境；此时所有方法记为 `blocked`（`execution_disabled`），结论只能是 `cannot_determine`。
 - 候选方法由 case 声明：`path` 指向相对 case 的脚本，或 `code` 内联源码。执行前人工看一眼这些代码，确认没有网络、删除、凭据访问等行为；运行器只设置最小环境变量并把 TMP 指向工作目录。
-- 运行器给候选脚本的输入 JSON 同时提供 `params` 对象与同名顶层扁平键（如 `payload["scale"]`）；运行记录保存解析后的 `params` 与脚本 `script_sha256`/`script_bytes`。脚本用 `params.get(name, default)` 读取 case 未提供的参数时，`implicit_defaults` 记录该默认值并给诊断 `method_default_used`，无默认值的未登记参数记 `missing_params`/`method_param_unrecorded`；脚本默认值不会被当成论文参数值。方法 `params` 声明的参数名自动进入参数台账（未提供时为 `missing_optional`）。
+- 运行器给候选脚本的输入 JSON 同时提供 `params` 对象与同名顶层扁平键（如 `payload["scale"]`）；运行记录保存解析后的 `params` 与脚本 `script_sha256`/`script_bytes`。脚本用 `params.get(name, default)` 读取 case 未提供的参数时，`implicit_defaults` 记录该默认值并给诊断 `method_default_used`，无默认值的未登记参数记 `missing_params`/`method_param_unrecorded`；脚本默认值不会被当成论文参数值。方法 `params` 声明的参数名（列表；若写成映射则取排序后的键名）自动进入参数台账（未提供时为 `missing_optional`）。候选输出 `metrics` 中的十进制数字字符串（如 `"4.0"`）按有限 float64 接受；超出 float64 范围（如 `10**400`）或非有限的指标记 `metric_not_numeric:<name>` 并跳过，不影响其它指标。
 - 有题面草稿时用 `--result draft.json`：草稿里的全部字段（含题面自定义字段）原样保留，只追加 `case_id` 与 `reproduction` 块；不要凭空删改题面字段。
 - `intake <输入目录或case.json> <输出目录>` 只做结构适配，不改写论文数值：映射常见别名（如 `reported_results→claims`、`candidate_methods→methods`、`contract→output_contract`），为输入包内文件登记 sha256/字节数，探测含 `__main__`/`json`/`sys.argv`/`metrics` 的候选脚本并嗅探其读取的参数名与 `argparse` 旗标；对已声明的脚本补全 `command`/`params`、把 `path` 改写为相对草稿目录并记录 `package_path`；补全 `environment.observed`，所有改动记在 `_intake` 块。生成的 `case.draft.json` 必须人工核对后再 `run`；非空输出目录需 `--force`。
 - `studies`（别名 `convergence`/`convergence_studies`/`grid_studies`）声明收敛研究：`method`、`parameter`、`metric`、`values`（至少两个互异正数）、`reference`（省略则用最细层作参考）、`claimed_order`、`order_tolerance`。每个 level 是独立 `method_runs` 记录（`run_tag=conv_<study>_L<k>`），全局研究运行预算 16 次；结果写入 `report.json.convergence` 与 `convergence.csv`。未声明容差、容差非法、研究规格不全分别落 `tolerance_missing`/`tolerance_invalid`/`invalid_study`，不会默认放行。
@@ -109,7 +109,9 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 
 - 只使用标准库，不做网络请求，不下载论文或数据；缺失材料如实登记。
 - 子进程超时限制 `0 < timeout <= 300` 秒，越界回退 60 秒；超时、非零退出、缺失脚本、指标非有限值都各自落状态与归因，不使整体崩溃。
+- 超出 float64 范围的数值字面量（如 `1e400`、超长整数）不会使任何子命令崩溃：声称值记 `invalid_claim` / `paper_value_out_of_range`（open），容差（标量或 `abs`/`rel`）记 `tolerance_invalid` / `invalid_tolerance`，收敛研究层级记 `level_value_out_of_range`、参考值记 `reference_out_of_range`、声称阶记 `claimed_order_out_of_range`（均为 `invalid_study` / `invalid_study_spec`），阶容差越界同样记 `tolerance_invalid`。
 - 坏输入（非法 JSON、字段类型不符、输出目录非空、非数值声称值、重复 claim id）给出可读中文/英文诊断与稳定退出码：2 为用法/输入错误，3 为 `verify` 失败，运行期问题写入报告并正常退出 0。
+- 未预期的内部异常同样不打印堆栈：`run`/`demo` 在输出目录为空或带 `--force` 时会写出诚实的降级产物（`result.json` 的 `status`/`run_status` 为 `cannot_determine`，`report.json` 含 `error` 块与 `internal_error` 诊断，`claims`/`method_runs` 为空、不编造测量值，`--publish` 一并发布），并向 stdout 打印错误 JSON、以退出码 2 结束；`verify` 遇到重放异常会记入 `failure_messages` 并返回 3。
 - 中文参数名/指标名、带空格或中文的路径在参数归一（保留 Unicode 字母数字）、CSV 输出与子进程参数传递中均可用；奇异矩阵/除零等运行期异常落为运行状态 `error` 与 `method_run_failed` 归因，CLI 本身不打印堆栈。
 - 空 case（`{}`）可 `inspect`/`run`/`verify`：结论 `cannot_determine`，无收敛研究时不写 `convergence.csv`。
 - `publish` 失败（源目录没有 `result.json`）退出码 2 并给出 `publish_source_missing` 诊断；`run --publish` 的发布目标允许非空目录。

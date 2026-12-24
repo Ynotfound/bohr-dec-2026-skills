@@ -77,7 +77,10 @@ def normalize_case(raw):
         seen.add(mid)
         entry = dict(item)
         entry['id'] = mid
-        entry['params'] = [P.norm_name(x) for x in _as_string_list(U.pick(item, ['params', 'parameters', 'needs'], []))]
+        declared_params = U.pick(item, ['params', 'parameters', 'needs'], [])
+        if isinstance(declared_params, dict):
+            declared_params = sorted(str(k) for k in declared_params)
+        entry['params'] = [P.norm_name(x) for x in _as_string_list(declared_params)]
         methods.append(entry)
     claims_raw = U.pick(raw, ['claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'reported', 'paper_values', 'claims_table'], [])
     if isinstance(claims_raw, dict):
@@ -1145,6 +1148,8 @@ def cmd_verify(args):
             checks.append('deterministic_rerun')
     except U.NumReproError as exc:
         failures.append('rerun failed: ' + exc.message)
+    except Exception as exc:
+        failures.append('rerun failed: ' + type(exc).__name__ + ': ' + U.clean_text(str(exc), 160).replace(chr(92), '/'))
     ok = not failures
     print(U.canonical_json({'ok': ok, 'checks': checks, 'failure_messages': failures, 'warnings': warnings}, pretty=True))
     return 0 if ok else 3
@@ -1309,6 +1314,130 @@ def build_parser():
     return parser
 
 
+def _fallback_case_id(raw):
+    if isinstance(raw, dict):
+        raw_id = U.pick(raw, ['case_id', 'id', 'input_id'])
+        if raw_id not in (None, ''):
+            return str(raw_id)
+    return 'unknown'
+
+
+def _write_fallback(args, exc):
+    '''Write an honest degraded result when an unexpected internal error aborts run/demo.'''
+    command = getattr(args, 'command', None)
+    if command not in ('run', 'demo'):
+        return None
+    outdir = getattr(args, 'out', None)
+    if not outdir:
+        return None
+    force = bool(getattr(args, 'force', False))
+    if os.path.exists(outdir) and os.listdir(outdir) and not force:
+        return None
+    raw = {}
+    case_path = None
+    if command == 'run':
+        try:
+            case_path = _resolve_case(args.case)
+            raw = U.load_json(case_path, 'case file')
+        except Exception:
+            raw = {}
+    else:
+        case_path = DEMO_CASE
+        try:
+            raw = U.load_json(DEMO_CASE, 'demo case')
+        except Exception:
+            raw = {}
+    base_obj = raw if isinstance(raw, dict) else {}
+    base_result_path = getattr(args, 'result', None) if command == 'run' else None
+    if base_result_path:
+        try:
+            loaded = U.load_json(base_result_path, 'base result')
+            if isinstance(loaded, dict):
+                base_obj = loaded
+        except Exception:
+            pass
+    message = U.clean_text('%s: %s' % (type(exc).__name__, exc), 300).replace(chr(92), '/')
+    case_id = _fallback_case_id(raw)
+    verdict = {
+        'label': 'cannot_determine',
+        'basis': ['pipeline aborted by an internal error; no verdict was computed'],
+        'conditions': [],
+        'counts': {'claims_total': 0, 'required_total': 0, 'match': 0, 'mismatch': 0, 'indeterminate_within_paper_rounding': 0, 'missing_measurement': 0, 'tolerance_missing': 0, 'invalid': 0},
+        'required_counts': {'match': 0, 'mismatch': 0, 'indeterminate': 0, 'missing': 0, 'tolerance': 0, 'invalid': 0},
+    }
+    summary = dict(verdict['counts'])
+    summary.update({'required_total': 0, 'required_matched': 0, 'attributed_confirmed': 0, 'attributed_suspected': 0, 'attributed_open': 0,
+                    'convergence_total': 0, 'convergence_match': 0, 'convergence_mismatch': 0, 'convergence_indeterminate': 0, 'convergence_missing': 0})
+    uncertainty = [{'kind': 'runtime', 'ref': 'pipeline', 'status': 'open', 'cause': 'internal_error', 'action': 'Inspect error and diagnostics in report.json, fix the input or tool, and rerun; no verdict was computed.'}]
+    limitations = [
+        'An unexpected internal error aborted the pipeline before any claim was evaluated; the verdict is cannot_determine and nothing was inferred.',
+        'No candidate measurement was fabricated for this degraded report; see method_runs and error for details.',
+    ]
+    reproduce = {
+        'case_sha256': None, 'runtime': R.runtime_info(),
+        'run_command': 'python3 -B scripts/numrepro.py run <case> <out> --result <draft> --publish <final-output>',
+        'verify_command': 'python3 -B scripts/numrepro.py verify <case> <out>',
+        'metric_hash': 'sha256 of canonical JSON of each method run metrics', 'candidates': [],
+    }
+    report = {
+        'tool': U.TOOL, 'version': U.VERSION, 'schema': U.SCHEMA,
+        'case_id': case_id, 'case': {'path': os.path.basename(str(case_path)) if case_path else '', 'sha256': None},
+        'executed': False, 'runtime': R.runtime_info(), 'verdict': verdict, 'confidence': 'low',
+        'summary': summary, 'claims': [],
+        'parameters': {'entries_total': 0, 'names': [], 'resolved_global': [], 'resolved_by_method': {}, 'conflicts': [], 'missing_required': [], 'diagnostics': []},
+        'environment': {'findings': []}, 'materials': [], 'method_runs': [], 'sensitivity': [], 'convergence': [],
+        'contract': {'fields': [], 'mapped': [], 'unmapped': []},
+        'sources': [], 'uncertainty': uncertainty, 'limitations': limitations,
+        'diagnostics': [U.diag('internal_error', message, 'pipeline')],
+        'attributions': [], 'reproduce': reproduce,
+        'error': {'stage': 'pipeline', 'type': type(exc).__name__, 'message': message},
+        'change_log': ['numrepro aborted by an internal error before producing a verdict; nothing was inferred'],
+    }
+    os.makedirs(outdir, exist_ok=True)
+    if force:
+        stale = os.path.join(outdir, 'convergence.csv')
+        if os.path.isfile(stale):
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    U.write_json(os.path.join(outdir, 'report.json'), report)
+    result = copy.deepcopy(base_obj)
+    preserved = dict(result['input_preserved']) if isinstance(result.get('input_preserved'), dict) else {}
+
+    def own(key, value):
+        current = result.get(key)
+        if key in result and current != value and current not in (None, '', [], {}) and key not in ('reproduction', 'change_log'):
+            preserved.setdefault(key, current)
+        result[key] = value
+
+    result['case_id'] = case_id
+    own('status', 'cannot_determine')
+    result['run_status'] = 'cannot_determine'
+    own('verdict', verdict)
+    own('reproduction', report)
+    own('uncertainty', uncertainty)
+    own('sources', [])
+    own('change_log', report['change_log'])
+    if 'convergence' not in result:
+        result['convergence'] = []
+    for extra_key, extra_value in (('confidence', 'low'), ('summary', summary), ('limitations', limitations)):
+        if extra_key not in result:
+            result[extra_key] = extra_value
+    for convenience, value in (('claim_results', []), ('attributions', []), ('reproduce', reproduce)):
+        if convenience not in result:
+            result[convenience] = value
+    result['error'] = report['error']
+    if preserved:
+        result['input_preserved'] = preserved
+    U.write_json(os.path.join(outdir, 'result.json'), result)
+    U.write_text(os.path.join(outdir, 'report.md'), render_markdown(report))
+    publish_dir = getattr(args, 'publish', None) if command == 'run' else None
+    if publish_dir:
+        publish_outputs(outdir, publish_dir)
+    return outdir
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1323,6 +1452,18 @@ def main(argv=None):
         return 2
     except OSError as exc:
         print(U.canonical_json({'error': 'os error', 'diagnostics': [U.diag('os_error', str(exc))]}, pretty=True))
+        return 2
+    except Exception as exc:
+        message = U.clean_text('%s: %s' % (type(exc).__name__, exc), 300).replace(chr(92), '/')
+        written = None
+        try:
+            written = _write_fallback(args, exc)
+        except Exception:
+            written = None
+        payload = {'error': 'internal error', 'diagnostics': [U.diag('internal_error', message, 'pipeline')]}
+        if written:
+            payload['fallback'] = 'wrote a degraded result.json with status cannot_determine to the requested output directory'
+        print(U.canonical_json(payload, pretty=True))
         return 2
 
 

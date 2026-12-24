@@ -1,5 +1,8 @@
 '''Regression tests for the reading-numerics skill (stdlib only, offline).'''
 import copy
+from contextlib import redirect_stdout
+from fractions import Fraction
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +22,7 @@ import np_compare as C
 import np_converge as V
 import np_params as P
 import np_util as U
+import numrepro as NR
 
 INLINE_SCALE = (
     'import json, sys\n'
@@ -1369,6 +1373,180 @@ class InputAdaptationTests(NumReproTestBase):
         self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
 
 
+class FinalRobustnessTests(NumReproTestBase):
+    def test_finite_float_guards_overflow_and_underflow(self):
+        self.assertIsNone(U.finite_float(Fraction(10 ** 400)))
+        self.assertIsNone(U.finite_float(Fraction(1, 10 ** 400)))
+        self.assertIsNone(U.as_float(10 ** 400))
+        self.assertIsNone(U.as_float('1e400'))
+        self.assertIsNone(U.as_float(float('nan')))
+        self.assertIsNone(U.finite_float(True))
+        self.assertEqual(U.as_float('4.0'), 4.0)
+        self.assertEqual(U.as_float(Fraction(3, 2)), 1.5)
+        self.assertEqual(U.finite_float(Fraction(0)), 0.0)
+
+    def test_out_of_range_claim_value_is_invalid_without_crashing(self):
+        claim = {'id': 'K1', 'method': 'M', 'metric': 'y', 'value': '1e400', 'value_text': '1e400',
+                 'tolerance': {'abs': 1e-6}, 'locator': 'Table 2'}
+        path = self.write_case(self.base_case(claims=[claim]))
+        out = self.tmp / 'out-big-claim'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        rec = report['claims'][0]
+        self.assertEqual((rec['status'], rec['cause']), ('invalid_claim', 'paper_value_out_of_range'))
+        self.assertIsNone(rec['paper_value'])
+        self.assertEqual(rec['paper_value_text'], '1e400')
+        self.assertEqual(rec['attribution']['confidence'], 'open')
+        self.assertEqual(report['verdict']['label'], 'cannot_determine')
+        self.assertEqual(report['confidence'], 'low')
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_out_of_range_tolerance_is_invalid_without_crashing(self):
+        for label, tol in (('abs', {'abs': '1e400'}), ('rel', {'rel': '1e400'}), ('scalar', '1e400')):
+            claim = {'id': 'K1', 'method': 'M', 'metric': 'y', 'value': 4.0, 'value_text': '4.0',
+                     'tolerance': tol, 'locator': 'Table 2'}
+            path = self.write_case(self.base_case(claims=[claim]), name='case-tol-%s.json' % label)
+            out = self.tmp / ('out-tol-' + label)
+            cp = self.run_cli('run', path, out)
+            self.assertEqual(cp.returncode, 0, label + ': ' + cp.stdout + cp.stderr)
+            report = json.loads((out / 'report.json').read_text('utf-8'))
+            rec = report['claims'][0]
+            self.assertEqual((rec['status'], rec['cause']), ('tolerance_invalid', 'invalid_tolerance'), label)
+            self.assertEqual(rec['measured'], 4.0)
+            self.assertIsNone(rec['allowed'])
+            self.assertEqual(report['verdict']['label'], 'cannot_determine')
+            cp2 = self.run_cli('verify', path, out)
+            self.assertEqual(cp2.returncode, 0, label + ': ' + cp2.stdout + cp2.stderr)
+
+    def test_numeric_string_metric_is_accepted(self):
+        source = (
+            'import json, sys\n'
+            'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+            '    json.load(fh)\n'
+            'metrics = {"y": "4.0"}\n'
+            'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+            '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+        )
+        path = self.write_case(self.base_case(methods=[{'id': 'M', 'code': source, 'params': ['scale'], 'timeout': 20}]))
+        out = self.tmp / 'out-strmetric'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual((report['claims'][0]['status'], report['claims'][0]['measured']), ('match', 4.0))
+        run = report['method_runs'][0]
+        self.assertEqual(run['metrics'], {'y': 4.0})
+        self.assertEqual(run['metric_issues'], [])
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_huge_integer_metric_is_rejected_not_crashing(self):
+        source = (
+            'import json, sys\n'
+            'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+            '    json.load(fh)\n'
+            'metrics = {"y": 10 ** 400, "other": 7.0}\n'
+            'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+            '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+        )
+        path = self.write_case(self.base_case(methods=[{'id': 'M', 'code': source, 'params': ['scale'], 'timeout': 20}]))
+        out = self.tmp / 'out-bigmetric'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        rec = report['claims'][0]
+        self.assertEqual((rec['status'], rec['cause']), ('missing_measurement', 'missing_implementation_output'))
+        run = report['method_runs'][0]
+        self.assertIn('metric_not_numeric:y', run['metric_issues'])
+        self.assertEqual(run['metrics'], {'other': 7.0})
+
+
+    def test_method_params_mapping_declares_names(self):
+        case = self.base_case(methods=[{'id': 'M', 'code': INLINE_SCALE, 'params': {'scale': {'note': 'declared via mapping'}}, 'timeout': 20}])
+        path = self.write_case(case)
+        cp_in = self.run_cli('inspect', path, '--json')
+        self.assertEqual(cp_in.returncode, 0, cp_in.stdout + cp_in.stderr)
+        self.assertEqual(json.loads(cp_in.stdout)['method_list'][0]['params'], ['scale'])
+        out = self.tmp / 'out-pdict'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        self.assertEqual(report['method_runs'][0]['params'], {'scale': 2})
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_convergence_out_of_range_values_do_not_crash(self):
+        studies, _ = V.normalize_studies([{'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': ['1e-400', '2e-400'], 'claimed_order': 2, 'order_tolerance': 0.5}], ['M'])
+        self.assertEqual(studies[0]['spec_problems'], ['level_value_out_of_range', 'need_two_distinct_positive_levels'])
+        studies, _ = V.normalize_studies([{'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.5, 0.25], 'reference': '1e400', 'claimed_order': '1e400', 'order_tolerance': '1e400'}], ['M'])
+        self.assertEqual(studies[0]['spec_problems'], ['claimed_order_out_of_range', 'reference_out_of_range'])
+        self.assertTrue(studies[0]['order_tolerance_invalid'])
+        self.assertIsNone(studies[0]['order_tolerance'])
+        self.assertIsNone(studies[0]['claimed_order'])
+        self.assertIsNone(studies[0]['reference'])
+        rec = V.evaluate_study(studies[0], [{'parameter_value': 0.5, 'run_status': 'ok', 'metric_value': 1.25}, {'parameter_value': 0.25, 'run_status': 'ok', 'metric_value': 1.0625}])
+        self.assertEqual((rec['status'], rec['cause']), ('invalid_study', 'invalid_study_spec'))
+        case = self.base_case(methods=[{'id': 'M', 'code': INLINE_STEP, 'params': [], 'timeout': 20}], claims=[], required_params=[],
+                              convergence=[{'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.5, 0.25], 'claimed_order': '1e400', 'order_tolerance': 0.5},
+                                           {'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.5, 0.25], 'claimed_order': 2, 'order_tolerance': '1e400'}])
+        path = self.write_case(case, name='case-big-conv.json')
+        out = self.tmp / 'out-big-conv'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        statuses = {rec['study_id']: (rec['status'], rec['cause']) for rec in report['convergence']}
+        self.assertEqual(statuses['study_1'], ('invalid_study', 'invalid_study_spec'))
+        self.assertEqual(statuses['study_2'], ('tolerance_invalid', 'invalid_tolerance'))
+
+    def test_internal_error_writes_degraded_result(self):
+        case = self.base_case()
+        path = self.write_case(case)
+        out = self.tmp / 'out-boom'
+        original = NR.execute_pipeline
+
+        def boom(*args, **kwargs):
+            raise RuntimeError('simulated internal failure')
+
+        NR.execute_pipeline = boom
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                rc = NR.main(['run', str(path), str(out)])
+        finally:
+            NR.execute_pipeline = original
+        self.assertEqual(rc, 2)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload['error'], 'internal error')
+        self.assertIn('fallback', payload)
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(result['case_id'], 'T-1')
+        self.assertEqual(result['status'], 'cannot_determine')
+        self.assertEqual(result['run_status'], 'cannot_determine')
+        self.assertEqual(result['verdict']['label'], 'cannot_determine')
+        self.assertEqual(result['error'], {'stage': 'pipeline', 'type': 'RuntimeError', 'message': 'RuntimeError: simulated internal failure'})
+        self.assertEqual(result['claims'], case['claims'])
+        self.assertEqual(result['claim_results'], [])
+        self.assertEqual(result['attributions'], [])
+        self.assertEqual(result['reproduction'], report)
+        self.assertEqual(report['verdict']['label'], 'cannot_determine')
+        self.assertEqual(report['confidence'], 'low')
+        self.assertEqual(report['claims'], [])
+        self.assertEqual(report['method_runs'], [])
+        self.assertEqual([d['code'] for d in report['diagnostics']], ['internal_error'])
+        self.assertEqual(report['error']['type'], 'RuntimeError')
+        self.assertEqual(report['summary']['match'], 0)
+        self.assertEqual(report['summary']['convergence_total'], 0)
+        self.assertEqual(report['uncertainty'][0]['cause'], 'internal_error')
+        self.assertIn('cannot_determine', (out / 'report.md').read_text('utf-8'))
+        verify = self.run_cli('verify', path, out)
+        self.assertEqual(verify.returncode, 3, verify.stdout + verify.stderr)
+        vdata = json.loads(verify.stdout)
+        self.assertFalse(vdata['ok'])
+        self.assertTrue(any('different report' in m for m in vdata['failure_messages']))
+
+
 if __name__ == '__main__':
-    unittest.main()
     unittest.main()

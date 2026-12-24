@@ -80,12 +80,54 @@ def as_fraction(value):
     return None
 
 
+def finite_float(value):
+    '''Float64 view of a numeric value; None when not numeric, not finite or outside the float64 range.'''
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        fraction = as_fraction(value)
+        return finite_float(fraction) if fraction is not None else None
+    if isinstance(value, Fraction):
+        if value == 0:
+            return 0.0
+        if value.numerator.bit_length() > 1100 or value.denominator.bit_length() > 1100:
+            return None
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return None
+        if number == 0.0 or not math.isfinite(number):
+            return None
+        return number
+    if isinstance(value, int):
+        if value == 0:
+            return 0.0
+        if value.bit_length() > 1100:
+            return None
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return None
+        if value == 0:
+            return 0.0
+        number = float(value)
+        if number == 0.0 or not math.isfinite(number):
+            return None
+        return number
+    return None
+
+
 def as_float(value):
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return number if math.isfinite(number) else None
+    if isinstance(value, (int, float, str, Fraction, Decimal)):
+        return finite_float(value)
     return None
 
 

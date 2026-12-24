@@ -103,7 +103,7 @@
 - D2 的 `no control group` 等严重负向线索同时含正向短语时，按“正向+高风险”记为 high_concern，而不是误判为合格。
 - 预印本通过 venue/标题/摘要线索或 `is_preprint` 识别，只写入不确定性，不单独决定等级。
 - A4 把多个报告项合并为一个检查点：只要求至少出现一项，缺项需在复核时展开说明。
-- 输入量表优先于内置量表：输入顶层/嵌套/伴随文件（`rubric`/`quality_rubric`/`checklist`/`own16` 等键或文件名，`.json` 对象/数组或编号列表 `.md`/`.txt`）会被规范化为检查点条目并记 `rubric_loaded_from_companion_file:<文件名>`，缺少 `cues`/`risk_cues` 时按条目文本派生并标 `cue_source: derived`；顶层 `rubric` 概览标明 `source: input` 与 `checkpoint_count`。
+- 输入量表优先于内置量表：输入顶层/嵌套/伴随文件（`rubric`/`quality_rubric`/`checklist`/`own16` 等键或文件名，`.json` 对象/数组或编号列表 `.md`/`.txt`）会被规范化为检查点条目并记 `rubric_loaded_from_companion_file:<文件名>`，缺少 `cues`/`risk_cues` 时按条目文本派生（英文词附词干变体，中文问题经内置双语词表展开英文线索并保留筛选后的中文二元组；显式中文关键词也会扩展对应英文线索）并标 `cue_source: derived`；顶层 `rubric` 概览标明 `source: input` 与 `checkpoint_count`。
 - 否定语境：`not randomized`、`not blinded`、`was not used` 等不会计入正向报告，D3/R2 另含 `not randomi` / `not randomly` 风险线索；`no conflict of interest` 等披露句仍判为正向。
 - 输入检查点清单支持“维度→条目列表”的字典写法（如 `{"dimensions": {"design": ["问题1", {...}], "sample": [...]}}` 或顶层 `{"design": [...], "sample": [...]}`）：条目展开后自动带上维度，ID 缺省为 `<维度>-01` 起；问题文本键还可用 `prompt`/`statement`/`check`/`indicator`/`criterion_text` 等。
 - 需新增检查点时，修改 `CHECKPOINTS` 并同步本文件；不要删除已有 ID，以保持跨运行可比。

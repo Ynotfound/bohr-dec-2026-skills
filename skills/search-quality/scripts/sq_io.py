@@ -42,7 +42,8 @@ def write_json(path, obj):
 PAGE_HEAD = re.compile(r'^[ \t]*\[{0,2}[ \t]*(?:page|pg\.?|p\.)[ \t]*[:#]?[ \t]*([0-9]+)[ \t]*\]{0,2}[ \t]*$', re.I)
 PAGE_DASH = re.compile(r'^[ \t]*-{2,}[ \t]*(?:page|p\.)[ \t]*([0-9]+)[ \t]*-{2,}[ \t]*$', re.I)
 PAGE_HASH = re.compile(r'^[ \t]*#{1,4}[ \t]*(?:page|p\.)[ \t]*([0-9]+)[^0-9]*$', re.I)
-SECTION_HASH = re.compile(r'^[ \t]*#{1,4}[ \t]*(.+?)[ \t]*$')
+SECTION_HASH = re.compile(r'^[ \t]*#{1,4}[ \t]+(.+?)[ \t]*$')
+SECTION_HASH_CJK = re.compile('^[ \\t]*#{1,4}([' + chr(0x4e00) + '-' + chr(0x9fff) + '].*?)[ \\t]*$')
 SECTION_TAG = re.compile(r'^[ \t]*\[{1,2}[ \t]*(?:section|章节|节)[ \t]*[:：][ \t]*(.+?)[ \t]*\]{1,2}[ \t]*$', re.I)
 INLINE_PAGE = re.compile(r'(?<!\[)[ \t]*\[(?:p\.?|page|pg\.)[ \t]*([0-9]+)\][ \t]*(?!\])', re.I)
 SENT_END = re.compile(r'[。！？!?]+|\.(?=[ \t\r\n]|$)')
@@ -82,7 +83,7 @@ def parse_blocks(text, doc_id, default_page=1, default_section='body'):
             flush()
             page = int(pg)
             continue
-        m = SECTION_HASH.match(stripped) or SECTION_TAG.match(stripped)
+        m = SECTION_HASH.match(stripped) or SECTION_HASH_CJK.match(stripped) or SECTION_TAG.match(stripped)
         if m:
             flush()
             section = m.group(1).strip()
@@ -468,6 +469,60 @@ def _pdf_strings(content):
         parts.append(' ')
     return ''.join(parts)
 
+def _read_sibling_text(path):
+    p = Path(path)
+    cands = [p.with_suffix(s) for s in ('.txt', '.md', '.markdown')]
+    cands.extend([p.parent / (p.stem + '.ocr.txt'), p.parent / (p.name + '.txt'), p.parent / (p.stem + '_extracted.txt')])
+    for q in cands:
+        try:
+            if q.is_file() and q.resolve() != p.resolve():
+                txt = read_text(q)
+                if txt and txt.strip():
+                    return txt, q.name
+        except Exception:
+            continue
+    return None, None
+
+def _pdf_pages_from_ff(text):
+    raw = str(text or '').replace(CR + NL, NL).replace(CR, NL)
+    parts = raw.split(chr(12))
+    out = []
+    for i, part in enumerate(parts):
+        body = part.strip()
+        if not body and i == len(parts) - 1:
+            continue
+        out.append('[[page %d]]' % (i + 1) + (NL + NL + body if body else ''))
+    res = NL.join(out).strip()
+    res = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in res)
+    res = re.sub(r'[ \t]+', ' ', res)
+    res = re.sub(r'[ ]{2,}', ' ', res).strip()
+    return res
+
+def _pdf_extract_external(path):
+    try:
+        import shutil
+        import subprocess
+    except Exception:
+        return None
+    try:
+        exe = shutil.which('pdftotext')
+    except Exception:
+        exe = None
+    if not exe:
+        return None
+    try:
+        cp = subprocess.run([exe, '-layout', '-enc', 'UTF-8', str(path), '-'], capture_output=True, timeout=25)
+    except Exception:
+        return None
+    if getattr(cp, 'returncode', 1) != 0:
+        return None
+    try:
+        txt = cp.stdout.decode('utf-8', 'ignore')
+    except Exception:
+        return None
+    res = _pdf_pages_from_ff(txt)
+    return res if _pdf_text_ok(res) else None
+
 def extract_pdf_text(path):
     raw = Path(path).read_bytes()
     try:
@@ -494,9 +549,13 @@ def extract_pdf_text(path):
     joined = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in joined)
     joined = re.sub(r'[ \t]+', ' ', joined)
     joined = re.sub(r'[ ]{2,}', ' ', joined).strip()
-    if not _pdf_text_ok(joined):
-        return None
-    return joined
+    if _pdf_text_ok(joined):
+        return joined
+    try:
+        ext = _pdf_extract_external(path)
+    except Exception:
+        ext = None
+    return ext
 
 def normalize_candidate(raw, idx, base_dir=None):
     if isinstance(raw, str):
@@ -568,7 +627,13 @@ def normalize_candidate(raw, idx, base_dir=None):
                     source_kind = 'file'
                     notes.append('pdf_text_extracted:' + p.name)
                 else:
-                    notes.append('pdf_text_extraction_failed:' + p.name)
+                    sib, sibname = _read_sibling_text(p)
+                    if sib:
+                        fulltext = _clean_markup(sib)
+                        source_kind = 'file'
+                        notes.append('pdf_text_extracted_from_sibling:%s:%s' % (p.name, sibname))
+                    else:
+                        notes.append('pdf_text_extraction_failed:' + p.name)
             else:
                 notes.append('unsupported_binary_source:' + p.name)
         else:
@@ -691,20 +756,45 @@ def _scan_input_files(base, notes):
         return []
     out = []
     root = Path(base)
-    try:
-        paths = sorted((p for p in root.iterdir() if p.is_file()), key=lambda p: p.name.lower())
-        subdirs = sorted((d for d in root.iterdir() if d.is_dir() and not d.name.startswith('.')), key=lambda d: d.name.lower())
-        for d in subdirs:
-            try:
-                paths.extend(sorted((p for p in d.iterdir() if p.is_file()), key=lambda p: p.name.lower()))
-            except OSError:
+    paths = []
+    def add_dir(d, depth):
+        if depth > 2:
+            return
+        try:
+            entries = sorted(d.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for p in entries:
+            if p.name.startswith('.'):
                 continue
+            if p.is_file():
+                paths.append(p)
+            elif p.is_dir() and depth < 2:
+                add_dir(p, depth + 1)
+    try:
+        add_dir(root, 0)
         paths = paths[:300]
     except OSError as e:
         notes.append('input_dir_unreadable:' + str(e.strerror))
         return []
     skip_names = ('task.md', 'case.json', 'readme.md', 'resources.yaml', 'environment.yaml', 'manifest.json')
     skip_stems = ('reference', 'query', 'rubric', 'import', 'state', 'criteria', 'log', 'history', 'contract', 'manifest', 'timeline', 'queries', 'workflow', 'iteration', 'round', 'rounds', 'graph', 'own16')
+    pdf_stems = set()
+    for p in paths:
+        if p.suffix.lower() == '.pdf':
+            try:
+                if p.stat().st_size <= 25 * 1024 * 1024:
+                    pdf_stems.add((p.parent, p.stem.lower()))
+            except OSError:
+                pass
+    def _dir_id(p):
+        if p.parent == root:
+            return p.stem
+        try:
+            rel = p.parent.relative_to(root)
+            return '-'.join(rel.parts) + '-' + p.stem
+        except ValueError:
+            return p.parent.name + '-' + p.stem
     for p in paths:
         low = p.name.lower()
         stem = p.stem.lower()
@@ -720,13 +810,16 @@ def _scan_input_files(base, notes):
             notes.append('skipped_large_file:' + p.name)
             continue
         if suffix in ('.txt', '.md', '.markdown', '.csv', '.tsv', '.html', '.htm', '.xml'):
+            if (p.parent, stem) in pdf_stems:
+                notes.append('skipped_text_sibling_of_pdf:' + p.name)
+                continue
             try:
                 body = _clean_markup(read_text(p))
             except ValueError:
                 notes.append('unreadable_file:' + p.name)
                 continue
             rel = p.relative_to(root).as_posix()
-            out.append({'id': p.stem if p.parent == root else p.parent.name + '-' + p.stem, 'title': p.stem, 'full_text': body, 'source': 'directory_scan', 'file': rel})
+            out.append({'id': _dir_id(p), 'title': p.stem, 'full_text': body, 'source': 'directory_scan', 'file': rel})
             continue
         if suffix == '.json':
             if any(w in stem for w in skip_stems):
@@ -754,10 +847,15 @@ def _scan_input_files(base, notes):
             except Exception:
                 body = None
             if body:
-                out.append({'id': p.stem if p.parent == root else p.parent.name + '-' + p.stem, 'title': p.stem, 'full_text': body, 'source': 'directory_pdf_scan', 'file': p.relative_to(root).as_posix()})
+                out.append({'id': _dir_id(p), 'title': p.stem, 'full_text': body, 'source': 'directory_pdf_scan', 'file': p.relative_to(root).as_posix()})
                 notes.append('pdf_text_extracted:' + p.name)
             else:
-                notes.append('skipped_unparseable_pdf:' + p.name)
+                sib, sibname = _read_sibling_text(p)
+                if sib:
+                    out.append({'id': _dir_id(p), 'title': p.stem, 'full_text': _clean_markup(sib), 'source': 'directory_pdf_scan', 'file': p.relative_to(root).as_posix()})
+                    notes.append('pdf_text_extracted_from_sibling:%s:%s' % (p.name, sibname))
+                else:
+                    notes.append('skipped_unparseable_pdf:' + p.name)
             continue
         notes.append('skipped_non_text_file:' + p.name)
     return out
@@ -972,32 +1070,115 @@ def _str_list(v):
             out.append(x)
     return out
 
+BILINGUAL_CUE_MAP = (
+    (('随机', 'random'), ('随机分配', '随机化', '随机分组', 'randomi', 'randomly assigned', 'random sequence', 'random allocation')),
+    (('分配隐藏', '分配隐匿', '隐藏分配', 'conceal'), ('分配隐藏', '分配隐匿', 'allocation conceal', 'concealed allocation', 'concealment', 'sequestered', 'opaque envelope')),
+    (('盲法', '设盲', '双盲', '单盲', '盲态', 'blind', 'mask'), ('盲法', '设盲', '双盲', '单盲', 'blind', 'masked')),
+    (('对照', '比较组', 'control', 'comparator', 'placebo'), ('对照组', '对照', 'control group', 'control arm', 'comparator', 'usual care', 'placebo')),
+    (('样本量', '样本数', '检验效能', '把握度', 'sample size', 'power'), ('样本量', '样本数', 'sample size', 'power calculation', 'power analysis', 'sample size calculation')),
+    (('抽样', '招募', '入组', '纳入', '排除', '合格', 'sampl', 'recruit', 'eligib', 'inclusion', 'exclusion'), ('纳入标准', '排除标准', '抽样', '招募', '入组', 'inclusion criteria', 'exclusion criteria', 'eligibility', 'consecutive', 'recruited', 'enrolled', 'sampling')),
+    (('失访', '脱落', '退出', '缺失', '删失', 'attrition', 'dropout', 'missing', 'lost to follow'), ('失访', '脱落', '缺失数据', 'missing data', 'lost to follow-up', 'loss to follow-up', 'dropout', 'dropped out', 'withdrew', 'attrition', 'imputation')),
+    (('结局', '终点', 'outcome', 'endpoint'), ('主要结局', '主要终点', '结局指标', 'primary outcome', 'primary endpoint', 'outcome was defined', 'outcomes were defined', 'measured with', 'measured by', 'assessed using', '量表', '问卷', 'questionnaire')),
+    (('信度', '效度', '可靠性', '一致性', '验证', '校准', 'reliab', 'valid', 'calibrat', 'consisten'), ('信度', '效度', '一致性', '可靠性', 'validated', 'validation', 'validity', 'reliability', 'intraclass', 'kappa', 'cronbach', 'calibrat')),
+    (('测量工具', '测量', '量表', '问卷', '指标', 'outcome measure', 'instrument', 'measurement'), ('测量工具', '量表', '问卷', '主要结局', '主要终点', 'primary outcome', 'measured with', 'measured by', 'assessed using', 'validated device', 'questionnaire')),
+    (('随访', '观察期', '观察时间', '研究期限', '随访时间', 'follow-up', 'follow up', 'followed'), ('随访', '观察期', '随访时间', 'follow-up', 'follow up', 'followed for', 'followed up', 'person-years')),
+    (('统计', '显著性', '回归', '统计模型', 'statistic', 'regression'), ('统计分析', '统计检验', '回归', '显著性', 'statistical analysis', 'regression', 'logistic', 'cox', 't-test', 'chi-square', 'anova', 'mixed model', 'p-value', 'p value')),
+    (('效应量', '置信区间', '不确定性', '误差', '标准差', '标准误', 'effect size', 'confidence interval', 'p-value', 'p value', 'uncertainty'), ('效应量', '置信区间', '不确定性', 'effect size', 'confidence interval', '95% ci', 'p-value', 'p value', 'standard deviation', 'standard error')),
+    (('混杂', '校正', '调整', '协变量', '多因素', '多变量', 'confound', 'adjust', 'covariat', 'multivariable', 'multivariate'), ('混杂', '校正', '调整', '协变量', 'confound', 'confounding', 'adjusted for', 'adjusting for', 'covariat', 'multivariable', 'multivariate')),
+    (('局限', 'limitation'), ('局限性', '局限', 'limitation', 'limitations')),
+    (('利益冲突', '资助', '基金', '经费', '赞助', 'conflict', 'competing interest', 'funding', 'funded', 'grant'), ('利益冲突', '资助', '基金', 'conflict of interest', 'competing interest', 'funding', 'funded by', 'grant', 'supported by')),
+    (('注册', '预注册', '研究方案', '试验方案', 'protocol', 'regist'), ('注册', '预注册', '研究方案', 'registered', 'registration', 'pre-registered', 'preregistered', 'trial registration', 'protocol')),
+    (('伦理', '知情同意', '伦理审查', 'consent', 'ethic', 'irb'), ('伦理', '知情同意', '伦理审查', 'ethics', 'ethical approval', 'informed consent', 'institutional review board', 'irb')),
+    (('研究目的', '研究问题', '研究假设', '目的', '假设', 'objective', 'hypothesis', 'research question', 'aim'), ('研究目的', '研究问题', '研究假设', 'objective', 'aim', 'hypothesis', 'research question', 'purpose of this study')),
+    (('干预', '暴露', '治疗', 'intervention', 'exposure', 'treatment'), ('干预', '干预措施', '暴露', '治疗', 'intervention', 'exposure', 'treatment')),
+    (('可重复', '可复现', '复现', '数据可用', '数据共享', '代码', 'reproduc', 'data availability', 'code availability'), ('可重复', '数据可用', '代码', 'reproduc', 'data availability', 'code availability', 'available at', 'github', 'supplementary')),
+    (('代表性', '外推', '推广', 'representative', 'generali'), ('代表性', '外推', 'representative', 'generalizability', 'generalisability', 'external validity', 'population-based')),
+    (('偏倚风险', '质量评价', '质量评估', '方法学质量', 'risk of bias', 'quality assessment', 'newcastle', 'cochrane'), ('偏倚风险', '质量评价', '方法学质量', 'risk of bias', 'quality assessment', 'newcastle-ottawa', 'cochrane', 'grade')),
+    (('报告规范', '报告完整性', '清单', 'consort', 'prisma', 'strobe', 'checklist', 'reporting guideline'), ('报告规范', '报告完整性', '清单', 'consort', 'prisma', 'strobe', 'checklist', 'reporting guideline')),
+    (('诊断', '敏感度', '特异度', '诊断准确性', 'diagnostic', 'sensitivity', 'specificity'), ('诊断', '敏感度', '特异度', 'diagnostic accuracy', 'sensitivity', 'specificity', 'gold standard', 'reference standard', 'likelihood ratio', 'roc')),
+)
+RUBRIC_CJK_RX = re.compile('[' + chr(0x4e00) + '-' + chr(0x9fff) + ']')
+RUBRIC_CJK_STOP_BG = set(('是否', '研究', '报告', '文献', '评价', '质量', '论文', '文章', '试验', '作者', '结果', '描述', '说明', '明确', '清晰', '提供', '讨论', '定义', '设置', '方法', '过程', '以及', '进行', '采用', '使用', '可以', '需要', '应该', '如何', '什么', '这些', '那些', '一个', '所有', '相关', '适当', '充分', '完整', '可靠', '有效', '数据', '分析', '内容', '情况', '存在', '具有', '对于', '关于', '通过', '根据', '比较', '主要', '其他'))
+RUBRIC_CJK_STOP_CHARS = set('的了或与及其是在为对有和无所把被将并且等之以于中可也都就而但很更最这那哪个些种吗呢吧啊请求否明确晰说明描述提供讨论定义置需要应该如何什么所有相关适当充分完整报告文献评价质量论文文章试验作者结果内容情况存在具有对于关于通过根据主要其他以及进行采用使用过程方法研究')
+
+def _alternate_cjk_latin(cues):
+    zh = [c for c in cues if RUBRIC_CJK_RX.search(c)]
+    en = [c for c in cues if not RUBRIC_CJK_RX.search(c)]
+    out = []
+    for i in range(max(len(zh), len(en))):
+        if i < len(zh):
+            out.append(zh[i])
+        if i < len(en):
+            out.append(en[i])
+    return out
+
+def _bilingual_cues(text):
+    low = str(text or '').lower()
+    lists = []
+    for triggers, cues in BILINGUAL_CUE_MAP:
+        if any(t in low for t in triggers):
+            lists.append(_alternate_cjk_latin(list(cues)))
+    out = []
+    idx = 0
+    while len(out) < 12 and any(idx < len(lst) for lst in lists):
+        for lst in lists:
+            if idx < len(lst) and lst[idx] not in out:
+                out.append(lst[idx])
+            if len(out) >= 12:
+                break
+        idx += 1
+    return out
+
+def _stem_cue(w):
+    w = str(w or '').strip('-').lower()
+    if len(w) < 6:
+        return ''
+    for suf in ('ibilities', 'ibility', 'abilities', 'ability', 'izations', 'ization', 'isations', 'isation', 'ational', 'ations', 'ation', 'ments', 'ment', 'ities', 'ity', 'ness', 'ances', 'ance', 'ences', 'ence', 'ables', 'able', 'ibles', 'ible', 'ions', 'ion', 'sis', 'ated', 'ized', 'ised', 'ings', 'ing', 'ers', 'er', 'ed', 'es', 'ly', 'e', 's'):
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[:-len(suf)]
+    return ''
+
 def _derive_cues(text):
     src = str(text or '')
     low = src.lower()
-    cues = []
+    words = []
     for m in re.finditer(r'[a-z][a-z-]{4,}', low):
         w = m.group(0).strip('-')
         if len(w) < 5 or w in RUBRIC_CUE_STOP or (w.endswith('ing') and len(w) < 7):
             continue
-        if w not in cues:
-            cues.append(w)
-        if len(cues) >= 6:
+        if w not in words:
+            words.append(w)
+        if len(words) >= 6:
             break
-    if len(cues) < 8:
+    cues = []
+    def add(x):
+        x = str(x or '').strip()
+        if x and x not in cues:
+            cues.append(x)
+    for w in words:
+        add(w)
+        st = _stem_cue(w)
+        if st:
+            add(st)
+            if st.endswith('iz'):
+                add(st[:-2] + 'is')
+            elif st.endswith('is') and len(st) > 4:
+                add(st[:-2] + 'iz')
+    if RUBRIC_CJK_RX.search(src):
+        for c in _bilingual_cues(src):
+            add(c)
         for m in re.finditer('[' + chr(0x4e00) + '-' + chr(0x9fff) + ']+', src):
             run = m.group(0)
             for j in range(max(0, len(run) - 1)):
                 bg = run[j:j + 2]
-                if bg in ('是否', '研究', '报告', '文献', '评价', '质量', '论文', '文章', '试验', '作者', '结果'):
+                if bg in RUBRIC_CJK_STOP_BG or any(ch in RUBRIC_CJK_STOP_CHARS for ch in bg):
                     continue
-                if bg not in cues:
-                    cues.append(bg)
-                if len(cues) >= 8:
+                add(bg)
+                if len(cues) >= 12:
                     break
-            if len(cues) >= 8:
+            if len(cues) >= 12:
                 break
-    return cues[:8]
+    return cues[:12]
 
 def _guess_dimension(text):
     low = str(text or '').lower()
@@ -1118,7 +1299,15 @@ def _normalize_rubric(raw):
         for k in ('risk_cues', 'risk_keywords', 'red_flags', 'risks', 'warning_signs'):
             risks.extend(_str_list(it.get(k)))
         if explicit:
-            cues = explicit[:12]
+            cues = []
+            for c in explicit:
+                if c not in cues:
+                    cues.append(c)
+                if RUBRIC_CJK_RX.search(c):
+                    for x in _bilingual_cues(c):
+                        if x not in cues:
+                            cues.append(x)
+            cues = cues[:12]
             cue_source = 'explicit'
         else:
             cues = _derive_cues(q)
@@ -1144,7 +1333,7 @@ def _find_nested_key(obj, keys, containers=None, depth=0):
     return None
 
 CONTRACT_META_KEYS = set(('version', 'schema', 'description', 'notes', 'note', 'rubric', 'type', 'title', 'name', 'id', 'format', 'purpose', 'explanation', 'hints', 'constraints', 'instructions', 'language', 'status', 'updated_at', 'author', 'source', 'case_id'))
-CONTRACT_WRAP_KEYS = ('fields', 'required_fields', 'output_fields', 'required', 'must_include', 'required_output', 'deliverables', 'items', 'outputs', 'output_contract', 'contract_fields', 'expected_fields', 'result', 'result.json', 'result_json', 'output', 'response', 'payload', 'field_names', 'columns')
+CONTRACT_WRAP_KEYS = ('fields', 'required_fields', 'output_fields', 'required', 'must_include', 'required_output', 'deliverables', 'items', 'outputs', 'output_contract', 'contract_fields', 'expected_fields', 'result', 'result.json', 'result_json', 'output', 'response', 'payload', 'field_names', 'columns', 'properties', 'schema_fields')
 
 def _contract_names(contract):
     if isinstance(contract, str):
@@ -1154,6 +1343,8 @@ def _contract_names(contract):
         for wk in CONTRACT_WRAP_KEYS:
             v = contract.get(wk)
             if isinstance(v, (list, dict)) and v:
+                if wk in ('properties', 'schema_fields') and isinstance(v, dict):
+                    return [str(k) for k in v.keys() if not str(k).startswith('_')]
                 inner = v
                 break
         if inner is not None:
@@ -1281,17 +1472,20 @@ def _load_companions(base):
     if not root.is_dir():
         return res
     files = []
-    try:
-        for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
-            if p.is_file() and not p.name.startswith('.'):
-                files.append(p)
-        for d in sorted((x for x in root.iterdir() if x.is_dir() and not x.name.startswith('.')), key=lambda x: x.name.lower()):
-            try:
-                for p in sorted(d.iterdir(), key=lambda x: x.name.lower()):
-                    if p.is_file() and not p.name.startswith('.'):
-                        files.append(p)
-            except OSError:
+    def add_files(d, depth):
+        try:
+            entries = sorted(d.iterdir(), key=lambda x: x.name.lower())
+        except OSError:
+            return
+        for p in entries:
+            if p.name.startswith('.'):
                 continue
+            if p.is_file():
+                files.append(p)
+            elif p.is_dir() and depth < 2:
+                add_files(p, depth + 1)
+    try:
+        add_files(root, 0)
     except OSError:
         return res
     for p in files[:120]:
@@ -1731,6 +1925,129 @@ def _pdf_tok_text(tok, cmap):
         return ''
     return _pdf_decode_bytes(b, cmap)
 
+PDF_SECTION_HEADINGS = {
+    'abstract': 'Abstract', 'summary': 'Abstract',
+    'introduction': 'Introduction', 'background': 'Introduction',
+    'methods': 'Methods', 'method': 'Methods', 'materials and methods': 'Methods', 'methods and materials': 'Methods',
+    'patients and methods': 'Methods', 'subjects and methods': 'Methods', 'methods and study design': 'Methods', 'methodology': 'Methods',
+    'results': 'Results', 'result': 'Results', 'findings': 'Results',
+    'discussion': 'Discussion',
+    'conclusion': 'Conclusion', 'conclusions': 'Conclusion',
+    'limitations': 'Limitations',
+    'references': 'References', 'bibliography': 'References', 'reference list': 'References',
+    'acknowledgements': 'Acknowledgements', 'acknowledgments': 'Acknowledgements', 'acknowledgement': 'Acknowledgements',
+    'appendix': 'Appendix', 'supplementary material': 'Supplementary material', 'supplementary materials': 'Supplementary material',
+}
+PDF_SECTION_RANK = {'body': -1, 'Abstract': 0, 'Introduction': 1, 'Methods': 2, 'Results': 3, 'Discussion': 4,
+                    'Conclusion': 5, 'Limitations': 6, 'References': 7, 'Acknowledgements': 8, 'Appendix': 9,
+                    'Supplementary material': 10}
+
+def _pdf_section_heading(line):
+    s = str(line or '').strip()
+    if not s or len(s) > 48:
+        return None
+    s = re.sub(r'^[ \t]*(?:[0-9]+(?:\.[0-9]+)*\.?|[IVXLC]+\.?)[ \t]+', '', s).strip()
+    s = s.strip(' :：.-–—|')
+    if not s or len(s) > 40:
+        return None
+    low = re.sub(r'[ \t]+', ' ', s.lower())
+    if low.startswith('the '):
+        low = low[4:]
+    return PDF_SECTION_HEADINGS.get(low)
+
+def _pdf_mark_sections(text, state):
+    out = []
+    for ln in str(text or '').split(NL):
+        name = _pdf_section_heading(ln)
+        if name:
+            r = PDF_SECTION_RANK.get(name, 50)
+            cur = state.get('section', 'body')
+            last_r = state.get('rank', -1)
+            seen = state.setdefault('seen', set())
+            if name != cur and (r >= last_r or name not in seen):
+                out.append('# ' + name)
+                state['section'] = name
+                state['rank'] = r
+                seen.add(name)
+            continue
+        out.append(ln)
+    return NL.join(out)
+
+def _pdf_collect_pages(objs):
+    roots = []
+    for oid, body in objs.items():
+        if re.search(rb'/Type\s*/Pages\b', body):
+            roots.append(oid)
+    if not roots:
+        return []
+    best = []
+    for oid in sorted(roots):
+        leaves = []
+        seen = set()
+        def walk(nid, depth):
+            if depth > 30 or nid in seen:
+                return
+            seen.add(nid)
+            b = objs.get(nid)
+            if b is None:
+                return
+            if re.search(rb'/Type\s*/Pages\b', b):
+                mk = re.search(rb'/Kids\s*\[(.*?)\]', b, re.S)
+                if not mk:
+                    return
+                for km in re.finditer(rb'(\d+)\s+\d+\s+R', mk.group(1)):
+                    walk(int(km.group(1)), depth + 1)
+            elif re.search(rb'/Type\s*/Page\b', b):
+                leaves.append(nid)
+        walk(oid, 0)
+        if len(leaves) > len(best):
+            best = leaves
+    return best
+
+def _pdf_page_content_ids(body):
+    m = re.search(rb'/Contents\s*(?:\[(.*?)\]|(\d+)\s+\d+\s+R)', body, re.S)
+    if not m:
+        return []
+    if m.group(1) is not None:
+        return [int(x.group(1)) for x in re.finditer(rb'(\d+)\s+\d+\s+R', m.group(1))]
+    return [int(m.group(2))]
+
+def _pdf_plan_text(objs, name_cmaps):
+    page_ids = _pdf_collect_pages(objs)
+    if not page_ids:
+        return None
+    state = {'section': 'body', 'rank': -1, 'seen': set()}
+    out = []
+    any_text = False
+    for i, pid in enumerate(page_ids):
+        body = objs.get(pid) or b''
+        parts = []
+        for cid in _pdf_page_content_ids(body):
+            cb = objs.get(cid)
+            if cb is None:
+                continue
+            data = _pdf_stream_body(cb)
+            if not data or b'begincmap' in data or len(data) > 2000000:
+                continue
+            try:
+                t = _pdf_content_text(data, name_cmaps)
+            except Exception:
+                t = ''
+            if t and t.strip():
+                parts.append(t)
+        raw = ''.join(parts)
+        raw = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in raw)
+        lines = [re.sub(r'[ \t]+', ' ', ln).strip() for ln in raw.splitlines()]
+        lines = [ln for ln in lines if ln]
+        page_text = NL.join(lines)
+        if page_text:
+            any_text = True
+            page_text = _pdf_mark_sections(page_text, state)
+        out.append('[[page %d]]' % (i + 1) + (NL + NL + page_text if page_text else ''))
+    if not any_text:
+        return None
+    return NL.join(out)
+
 def _pdf_extract_structured(raw):
     objs = _pdf_objects(raw)
     cmap_objs = {}
@@ -1784,10 +2101,19 @@ def _pdf_extract_structured(raw):
         t = _pdf_content_text(data, name_cmaps)
         if t and t.strip():
             chunks.append(t)
-    if not chunks:
-        return None
-    text = ' '.join(chunks)
-    text = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in text)
-    text = re.sub(r'[ \t]+', ' ', text)
-    text = re.sub(r'[ ]{2,}', ' ', text).strip()
-    return text or None
+    old_text = None
+    if chunks:
+        text = ' '.join(chunks)
+        text = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in text)
+        text = re.sub(r'[ \t]+', ' ', text)
+        text = re.sub(r'[ ]{2,}', ' ', text).strip()
+        old_text = text or None
+    try:
+        plan_text = _pdf_plan_text(objs, name_cmaps)
+    except Exception:
+        plan_text = None
+    if plan_text:
+        plan_text = re.sub(r'[ ]{2,}', ' ', plan_text).strip()
+    if plan_text and (not old_text or len(plan_text) >= int(0.8 * len(old_text))):
+        return plan_text
+    return old_text

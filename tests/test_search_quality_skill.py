@@ -978,5 +978,123 @@ class TestV4NegationRubricAndInputVariants(unittest.TestCase):
         self.assertIn('cross_language_low_overlap', by['far1']['reason_codes'])
         self.assertTrue(any('cjk_query' in n for n in sc['notes']))
 
+class TestV5PdfPagesBilingualCuesAndSchema(unittest.TestCase):
+    def _page_pdf(self, pages):
+        def content(lines):
+            return ('BT /F1 12 Tf 72 720 Td ' + ' T* '.join('(' + t + ') Tj' for t in lines) + ' ET').encode('latin-1')
+        nl = bytes([10])
+        n = len(pages)
+        page_ids = list(range(3, 3 + n))
+        cont_ids = list(range(3 + n, 3 + 2 * n))
+        font_id = 3 + 2 * n
+        parts = [b'%PDF-1.4' + nl,
+                 b'1 0 obj' + nl + b'<< /Type /Catalog /Pages 2 0 R >>' + nl + b'endobj' + nl,
+                 ('2 0 obj' + chr(10) + '<< /Type /Pages /Kids [' + ' '.join('%d 0 R' % x for x in page_ids) + '] /Count ' + str(n) + ' >>' + chr(10) + 'endobj' + chr(10)).encode('ascii')]
+        for i in range(n):
+            comp = zlib.compress(content(pages[i]))
+            parts.append(('%d 0 obj' % page_ids[i] + chr(10) + '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>' % (font_id, cont_ids[i]) + chr(10) + 'endobj' + chr(10)).encode('ascii'))
+            parts.append(('%d 0 obj' % cont_ids[i] + chr(10) + '<< /Length ' + str(len(comp)) + ' /Filter /FlateDecode >>' + chr(10) + 'stream' + chr(10)).encode('ascii') + comp + b'\nendstream\nendobj\n')
+        parts.append(('%d 0 obj' % font_id + chr(10) + '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' + chr(10) + 'endobj' + chr(10)).encode('ascii'))
+        parts.append(b'%%EOF\n')
+        return b''.join(parts)
+
+    def test_pdf_multipage_order_page_markers_and_sections(self):
+        pages = [
+            ['Abstract', 'We randomized 240 adults with hypertension to telemonitoring versus usual care in two clinics. The primary outcome was systolic blood pressure at twelve months. This sentence keeps the extraction above the minimum quality threshold.', 'Methods', 'Allocation concealment used a central web system and outcome assessors were blinded. Sample size was justified by a power calculation.'],
+            ['Results', '#H #A LM MNLI-m MRPC SST-2', 'The intervention group showed lower systolic blood pressure than usual care at twelve months. Adverse events were similar between groups and reported in the text.'],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'multi.pdf'
+            p.write_bytes(self._page_pdf(pages))
+            txt = sq_io.extract_pdf_text(p)
+            self.assertTrue(txt)
+            self.assertLess(txt.index('[[page 1]]'), txt.index('[[page 2]]'))
+            self.assertIn('# Abstract', txt)
+            self.assertIn('# Methods', txt)
+            self.assertIn('# Results', txt)
+            blocks = sq_io.parse_blocks(txt, 'mp')
+            self.assertEqual([b['page'] for b in blocks], [1, 1, 2])
+            self.assertEqual([b['section'] for b in blocks], ['Abstract', 'Methods', 'Results'])
+            self.assertIn('#H #A LM', blocks[-1]['text'])
+            self.assertEqual(blocks[-1]['section'], 'Results')
+
+    def test_pdf_sibling_text_fallback_and_nested_directory_scan(self):
+        body = 'We randomized 240 adults with hypertension to telemonitoring versus usual care in two clinics. ' * 3
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / 'paper.pdf').write_bytes(_tiny_pdf(body))
+            (t / 'paper.txt').write_text('sibling text should not duplicate a parseable pdf', encoding='utf8')
+            (t / 'broken.pdf').write_bytes(b'%PDF-1.4 not really a pdf')
+            (t / 'broken.txt').write_text('## Methods' + NL + 'We randomized 120 adults with hypertension to telemonitoring and usual care.' + NL, encoding='utf8')
+            deep = t / 'part1' / 'part2'
+            deep.mkdir(parents=True)
+            (deep / 'deep.txt').write_text('## Methods' + NL + 'Deep nested full text about telemonitoring and hypertension.', encoding='utf8')
+            notes = []
+            recs = sq_io._scan_input_files(t, notes)
+            joined = ' '.join(notes)
+            self.assertIn('pdf_text_extracted_from_sibling:broken.pdf:broken.txt', joined)
+            self.assertIn('skipped_text_sibling_of_pdf:paper.txt', joined)
+            by = {r['id']: r for r in recs}
+            self.assertIn('paper', by)
+            self.assertIn('broken', by)
+            self.assertIn('part1-part2-deep', by)
+            self.assertNotIn('paper.txt', [r.get('file') for r in recs])
+            case = sq_io.normalize_case({'case_id': 'sib'}, tmp)
+            docs = {c['doc_id']: c for c in case['candidates']}
+            self.assertEqual(docs['paper']['availability'], 'full_text')
+            self.assertIn('We randomized 240 adults', docs['paper']['blocks'][0]['text'])
+            self.assertIn('pdf_text_extracted_from_sibling:broken.pdf:broken.txt', docs['broken']['notes'])
+            self.assertEqual(docs['part1-part2-deep']['availability'], 'full_text')
+            direct = sq_io.normalize_candidate({'id': 'direct', 'title': 'Direct', 'pdf_path': 'broken.pdf'}, 0, tmp)
+            self.assertEqual((direct['availability'], direct['source_kind']), ('full_text', 'full_text'))
+            self.assertTrue(any('pdf_text_extracted_from_sibling:broken.pdf:broken.txt' in n for n in direct['notes']))
+
+    def test_bilingual_derived_cues_and_explicit_cjk_expansion(self):
+        rub = sq_io._normalize_rubric({'items': [
+            {'id': 'CN1', 'question': '研究是否采用随机分配和分配隐藏？'},
+            {'id': 'CN2', 'question': '测量工具的信度和效度是否报告？'},
+            {'id': 'EN1', 'question': 'Was the trial randomized and were participants blinded?'},
+            {'id': 'KW1', 'question': '随机化?', 'keywords': ['随机分配']},
+        ]})
+        by = {r['id']: r for r in rub}
+        self.assertEqual(by['CN1']['cue_source'], 'derived')
+        self.assertTrue(any('randomi' in c for c in by['CN1']['cues']))
+        self.assertTrue(any(c in by['CN1']['cues'] for c in ('allocation conceal', 'concealed allocation')))
+        self.assertTrue(any('random' in c for c in by['EN1']['cues']))
+        self.assertIn('blind', by['EN1']['cues'])
+        self.assertTrue(any(not sq_io.RUBRIC_CJK_RX.search(c) for c in by['CN2']['cues']))
+        self.assertEqual(by['KW1']['cue_source'], 'explicit')
+        self.assertIn('randomi', by['KW1']['cues'])
+        full = NL.join([
+            '## Methods',
+            'We randomized 120 adults with hypertension to telemonitoring versus usual care.',
+            'Allocation concealment used a central web system and outcome assessors were blinded.',
+            'The primary outcome was systolic blood pressure measured with a validated device.',
+            'Reliability was assessed with Cronbach alpha and validity was established in a pilot study.'])
+        cand = sq_io.normalize_candidate({'id': 'bi1', 'title': 'Bilingual trial', 'year': 2021, 'full_text': full}, 0)
+        ev = sq_eval.evaluate_candidate(cand, rub)
+        cps = {c['id']: c for c in ev['checkpoints']}
+        self.assertEqual(cps['CN1']['status'], 'reported')
+        self.assertEqual(cps['CN2']['status'], 'reported')
+        self.assertEqual(cps['EN1']['status'], 'reported')
+        self.assertEqual(cps['KW1']['status'], 'reported')
+        self.assertTrue(all(c['evidence'] for c in cps.values()))
+
+    def test_json_schema_contract_properties_and_hash_table_lines(self):
+        self.assertEqual(
+            sq_io._contract_names({'type': 'object', 'title': 'output',
+                                   'properties': {'case_id': {'type': 'string'},
+                                                  'quality_appraisals': {'type': 'array'},
+                                                  'status': {'type': 'string'}}}),
+            ['case_id', 'quality_appraisals', 'status'])
+        case = sq_io.normalize_case({'case_id': 'schema1', 'output_contract': {
+            'type': 'object', 'properties': {'case_id': {'type': 'string'}, 'ranking': {'type': 'array'}}}})
+        self.assertEqual(case['contract_fields'], ['case_id', 'ranking'])
+        blocks = sq_io.parse_blocks(NL.join(['# Abstract', 'Summary text here.', '', '#H #A LM MNLI-m MRPC SST-2', 'Body text stays in the same section.']), 'h1')
+        self.assertEqual(blocks[0]['section'], 'Abstract')
+        self.assertEqual({b['section'] for b in blocks}, {'Abstract'})
+        self.assertTrue(any('#H #A LM' in b['text'] for b in blocks))
+
+
 if __name__ == '__main__':
     unittest.main()

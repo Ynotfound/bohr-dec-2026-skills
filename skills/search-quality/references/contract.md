@@ -1,6 +1,6 @@
 # 输出契约与字段映射
 
-`run` 与 `demo` 写出 `result.json`。契约以 `/input/case.json` 的 `output_contract`（或 `contract`、`required_fields`、`output_fields`、`must_include`，可嵌套在 `input`/`task` 等容器内，也可来自输入目录的 `output_contract.json`/`*contract*.json` 伴随文件）为准：契约可为字符串列表、字段说明字典、含 `fields`/`required_fields`/`output_fields`/`required`/`must_include` 的包装对象或单键包装对象（如 `{"result.json": [...]}`、`{"result": {...}}`、`{"output": {...}}`），`version`/`schema`/`description`/`notes` 等元数据键会被忽略；原契约的每个字段名都会出现在 `result.json` 顶层，同时始终保留本 Skill 的固定字段。
+`run` 与 `demo` 写出 `result.json`。契约以 `/input/case.json` 的 `output_contract`（或 `contract`、`required_fields`、`output_fields`、`must_include`，可嵌套在 `input`/`task` 等容器内，也可来自输入目录的 `output_contract.json`/`*contract*.json` 伴随文件）为准：契约可为字符串列表、字段说明字典、含 `fields`/`required_fields`/`output_fields`/`required`/`must_include` 的包装对象、JSON Schema 的 `properties`（或 `schema_fields`）对象或单键包装对象（如 `{"result.json": [...]}`、`{"result": {...}}`、`{"output": {...}}`），`version`/`schema`/`description`/`notes` 等元数据键会被忽略；原契约的每个字段名都会出现在 `result.json` 顶层，同时始终保留本 Skill 的固定字段。
 
 ## 1. 固定顶层字段
 
@@ -49,7 +49,7 @@
 
 每个检查点：`id`、`dimension`、`dimension_label`、`question`、`status`、`status_label`、`grade`、`grade_label`、`rationale`、`evidence`、`risk_evidence`；输入检查点清单时另带 `cue_source`（`explicit` / `derived`）与 `bias_domain`。`overall` 含 `grade`、`label`、`counts`、`dimension_counts`、`concern_ratio`、`rule_trace`、`abstained`。每个偏倚领域含 `domain`、`label_zh`、`level`、`label`、`checkpoint_ids`、`worst_checkpoint_id`、`worst_status`、`worst_grade`、`finding`、`evidence_quotes`、`checkpoint_details`（逐检查点 `evidence_quotes` 与 `rationale`）。
 
-- 输入检查点清单（`rubric`、`quality_rubric`、`rubric_items`、`appraisal_items`、`quality_checklist`、`checklist`、`quality_criteria` 等）存在时，每篇文档只评输入的条目：`id` 取 `id`/`item_id`/`code`/`key`/`number`（或自动 `Q01` 起），`dimension` 取声明值或按条目文本猜测（`design`/`sample`/`measurement`/`analysis_reporting`/`other`），`cues` 取显式 `keywords`/`cues`/`evidence_cues`/`terms`/`indicators`/`markers`/`signals`，风险线索取 `risk_cues`/`risk_keywords`/`red_flags`/`risks`/`warning_signs`；两者皆无时从问题文本派生（英文词与中文二元组），标 `cue_source: derived` 并在 `rationale` 与 `uncertainty` 提示需人工确认；也支持“维度→条目列表”的字典写法（如 `{"dimensions": {"design": ["问题", {...}], "sample": [...]}}` 或顶层 `{"design": [...], "sample": [...]}`），列表中的字符串/对象会展开并自动带维度，ID 默认 `<维度>-01` 起，问题文本键还可用 `prompt`/`statement`/`check`/`indicator` 等。
+- 输入检查点清单（`rubric`、`quality_rubric`、`rubric_items`、`appraisal_items`、`quality_checklist`、`checklist`、`quality_criteria` 等）存在时，每篇文档只评输入的条目：`id` 取 `id`/`item_id`/`code`/`key`/`number`（或自动 `Q01` 起），`dimension` 取声明值或按条目文本猜测（`design`/`sample`/`measurement`/`analysis_reporting`/`other`），`cues` 取显式 `keywords`/`cues`/`evidence_cues`/`terms`/`indicators`/`markers`/`signals`，风险线索取 `risk_cues`/`risk_keywords`/`red_flags`/`risks`/`warning_signs`；两者皆无时从问题文本派生（英文词附词干变体、中文问题经内置双语词表扩展英文线索并补筛选后的中文二元组），标 `cue_source: derived` 并在 `rationale` 与 `uncertainty` 提示需人工确认；显式中文关键词也会自动扩展对应英文线索；也支持“维度→条目列表”的字典写法（如 `{"dimensions": {"design": ["问题", {...}], "sample": [...]}}` 或顶层 `{"design": [...], "sample": [...]}`），列表中的字符串/对象会展开并自动带维度，ID 默认 `<维度>-01` 起，问题文本键还可用 `prompt`/`statement`/`check`/`indicator` 等。
 - 此时 `rubric_version` 为 `input-rubric/1.0`，`eval_counts.rubric_source` 与 `run_meta.rubric_source` 为 `input`；枚举/措辞完全照输入条目，不替换成内置量表。偏倚领域归并优先使用检查点的 `bias_domain`，否则用内置映射。
 
 ## 4. 契约字段映射

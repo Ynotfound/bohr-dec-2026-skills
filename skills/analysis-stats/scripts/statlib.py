@@ -710,14 +710,16 @@ def wilcoxon_signed_rank(d):
     for v in absd:
         counts[v] = counts.get(v, 0) + 1
     ties = any(t > 1 for t in counts.values())
-    if not ties and n <= 30:
-        total_s = n * (n + 1) // 2
+    if n <= 30:
+        # exact null distribution over doubled ranks (average ranks are multiples of 0.5, so ties are handled)
+        weights = [int(round(2.0 * r)) for r in rs]
+        total_s = sum(weights)
         ways = [0] * (total_s + 1)
         ways[0] = 1
-        for r in range(1, n + 1):
-            for s in range(total_s, r - 1, -1):
-                ways[s] += ways[s - r]
-        cut = int(round(t_stat))
+        for w in weights:
+            for s in range(total_s, w - 1, -1):
+                ways[s] += ways[s - w]
+        cut = int(round(2.0 * t_stat))
         p = min(1.0, 2.0 * sum(ways[:cut + 1]) / (2 ** n))
         method = "exact"
     else:

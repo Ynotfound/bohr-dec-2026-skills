@@ -30,7 +30,7 @@ description: "对科研数据完成可复核的统计分析与结果解读：先
 | `scripts/dataclean.py` | 加载 CSV/TSV/TXT/JSON/SQLite，类型与单位推断，缺失/重复/离群/哨兵/SQLite 字段台账 |
 | `scripts/statlib.py` | 纯标准库统计库：分布函数、描述统计、Shapiro-Wilk/D'Agostino、Levene、t/Welch/ANOVA/Welch ANOVA/Kruskal-Wallis/Mann-Whitney/Wilcoxon、Pearson/Spearman/Kendall、OLS、卡方/Fisher、二项检验、Wilson/Clopper-Pearson、Cohen d/Hedges g/dz、Bootstrap、Holm/BH |
 | `scripts/charts.py` | 自包含 SVG 图表（箱线图、均值±CI 柱状图、直方图、Q-Q 图、散点+OLS、缺失比例图）与选图规则 |
-| `scripts/contract_fill.py` | 把 `case.json` 的 `output_contract` 字段名按别名表映射到规范小节，顶层复制并列出未映射字段 |
+| `scripts/contract_fill.py` | 把 `case.json` 的 `output_contract` 字段名按别名表 + 关键词规则映射到规范小节（支持 `required_fields` 等嵌套列表），顶层复制并列出未映射字段 |
 | `scripts/verify_result.py` | 复核：结构/台账恒等式/分析自洽、`--crosscheck` 由清洗表重算、`--rerun` 重跑逐字节比对 |
 | `scripts/baseline_naive.py` | 仅演示对照用的朴素做法，不参与正式结果 |
 
@@ -67,7 +67,7 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 
 | 情况 | 脚本行为 | Agent 还应做什么 |
 | --- | --- | --- |
-| 数据文件缺失/不可读/空表 | `inputs.files` 记录 `load_error`，结果仍生成，`status` 可能仍为 ok 但无该表分析 | 在解读与 manual_review 说明缺口，不补造数据 |
+| 数据文件缺失/不可读/空表 | 缺失引用记入 `inputs.files`（`missing: true` + `load_error`）并写入 caveats；若最终没有任何可读数据表，`status="partial"`、`anomalies.failed_queries_or_steps` 与 `manual_review` 均记录加载失败；其余情况结果照常生成 | 在解读中说明缺口，不补造数据 |
 | 不支持的格式（.xlsx/.parquet/.sav 等） | 不在扫描范围，不会被解析 | 转为 CSV/JSON（或另存 SQLite）后再跑并注明；无工具则如实声明 |
 | 列全空/常量/标识符 | 记入 `cleaning.constant_columns` / `identifier_columns`，不参与推断 | 说明该列被忽略的原因 |
 | 样本量不足（组内 n<2、差值对 n<3、总 n 过小） | 返回 `None` 或跳过该分析并记 caveats / failed | 在解读中写明“无法检验/样本不足”，不给虚假 p |

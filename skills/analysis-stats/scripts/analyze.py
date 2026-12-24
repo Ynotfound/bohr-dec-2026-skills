@@ -129,6 +129,7 @@ def _norm_name(s):
 
 def mentioned_columns(text, tables):
     low = (text or "").lower()
+    norm_low = _norm_name(text)
     hits = []
     for tc in tables:
         for c in tc["column_names"]:
@@ -136,22 +137,22 @@ def mentioned_columns(text, tables):
             for info in tc["columns"]:
                 if info["name"] == c:
                     base = info.get("base_name") or c
-            for cand in {c, base}:
+            for cand in (c, base):
                 cl = str(cand).lower()
-                if len(cl) >= 2 and cl in low and c not in hits:
-                    hits.append(c)
+                nc = _norm_name(str(cand))
+                if (len(cl) >= 2 and cl in low) or (len(nc) >= 4 and nc in norm_low):
+                    if c not in hits:
+                        hits.append(c)
+                    break
     return hits
 
 
 def effective_role(info):
     role = info["role"]
-    nm = _norm_name(info["name"])
-    base = _norm_name(info.get("base_name") or "")
     if role == "numeric":
-        if nm in ("id", "index", "idx", "rowid", "no", "num", "rownum", "编号", "序号") or nm.endswith("id") or base.endswith("id"):
-            return "identifier"
-        if nm.startswith("id") and len(nm) > 2 and nm[2:].isdigit():
-            return "identifier"
+        for cand in (info["name"], info.get("base_name") or ""):
+            if DC.looks_like_identifier_name(cand):
+                return "identifier"
     return role
 
 
@@ -221,7 +222,9 @@ def load_case(case_path, task_path=None, input_dir=None):
                 _collect(x, key, depth + 1)
         elif isinstance(node, dict):
             if "@file" in node and isinstance(node["@file"], str):
-                refs.append(node["@file"].strip())
+                ref = node["@file"].strip()
+                if ref.lower().endswith(DATA_SUFFIXES) and ref.lower() not in ("case.json", "task.md"):
+                    refs.append(ref)
                 return
             for k, v in node.items():
                 _collect(v, k, depth + 1)
@@ -236,7 +239,7 @@ def load_case(case_path, task_path=None, input_dir=None):
         if any(t in lk for t in ("data", "file", "dataset", "source", "database", "db", "sqlite",
                                  "table", "resource", "path", "input", "material", "attach")):
             _collect(v, k, 0)
-    files, seen = [], set()
+    files, seen, missing_refs = [], set(), []
     for r in refs:
         cand = Path(r)
         if not cand.is_absolute():
@@ -249,17 +252,30 @@ def load_case(case_path, task_path=None, input_dir=None):
             if rp not in seen:
                 seen.add(rp)
                 files.append(cand.resolve())
+        else:
+            missing_refs.append(r)
     if not files and idir.is_dir():
-        for p in sorted(idir.iterdir()):
-            if not p.is_file():
+        skip_names = {"case.json", "task.md", "readme.md", "readme.txt", "manifest.json",
+                      "metadata.json", "resources.json", "config.json", "result.json"}
+        skip_dirs = ("output", "charts", "__pycache__")
+        cands = []
+        for p in idir.rglob("*"):
+            try:
+                rel = p.relative_to(idir)
+            except ValueError:
                 continue
-            if p.suffix.lower() in DATA_SUFFIXES and p.name.lower() not in ("case.json",):
-                if p.resolve() != cpath and p.resolve() not in seen:
-                    seen.add(p.resolve())
-                    files.append(p.resolve())
+            if len(rel.parts) > 4 or any(part.startswith(".") or part in skip_dirs for part in rel.parts):
+                continue
+            if p.is_file() and p.suffix.lower() in DATA_SUFFIXES and p.name.lower() not in skip_names:
+                cands.append(p)
+        for p in sorted(cands, key=lambda q: str(q).lower()):
+            rp = p.resolve()
+            if rp != cpath and rp not in seen:
+                seen.add(rp)
+                files.append(rp)
     return {"case": case, "case_path": cpath, "case_id": str(case.get("case_id") or case.get("id") or "unknown"),
             "task_text": task_text, "task_file": task_file, "task_present": task_file.is_file(),
-            "data_files": files, "inline": inline_candidates, "base": base}
+            "data_files": files, "missing_refs": missing_refs, "inline": inline_candidates, "base": base}
 
 
 def _inline_tables(inline):
@@ -293,6 +309,9 @@ def load_all_tables(loaded, max_tables=4):
                           "n_tables": len(tabs)})
         for t in tabs[:max_tables]:
             raw_tables.append(t)
+    for r in loaded.get("missing_refs") or []:
+        file_meta.append({"name": Path(r).name, "path": str(r).replace("\\", "/"), "missing": True,
+                          "load_error": "referenced data file not found beside the case file or under --input"})
     inl = _inline_tables(loaded["inline"])
     for t in inl:
         raw_tables.append(t)
@@ -932,7 +951,7 @@ def build_corr(ctx, tc, records, xcol, ycol, meta_by_name, alpha):
     if pr and sp and (pr["r"] * (sp["rho"] or 1)) < 0:
         cav.append("Pearson 与 Spearman 符号相反，提示强离群点主导线性相关")
     row = {"id": aid, "type": "correlation", "table": tc["name"], "variables": [xcol, ycol],
-           "n_used": n, "n_excluded_missing": None, "alpha": alpha,
+           "n_used": n, "n_excluded_missing": len(records) - n, "alpha": alpha,
            "assumptions": {"normality": {xcol: {"test": nx.get("test"), "p_value": nx.get("p_value"), "n": n},
                                          ycol: {"test": ny.get("test"), "p_value": ny.get("p_value"), "n": n}},
                            "line_note": "Pearson 需要近似线性与无强离群点；Spearman 不要求正态但要求单调关系"},
@@ -1022,7 +1041,7 @@ def build_regression(ctx, tc, records, target, predictors, meta_by_name, alpha):
     f2 = (r2 / (1.0 - r2)) if (r2 is not None and r2 < 1.0) else None
     sig_terms = [c["term"] for c in coefs[1:] if c["significant"]]
     row = {"id": aid, "type": "regression", "table": tc["name"], "outcome": target, "predictors": preds,
-           "n_used": n, "n_excluded_missing": None, "alpha": alpha,
+           "n_used": n, "n_excluded_missing": len(records) - n, "alpha": alpha,
            "model": {"formula": "%s ~ %s" % (target, " + ".join(preds)), "method": "ols",
                      "r_squared": r2, "adj_r_squared": res["adj_r_squared"], "f": res["f"],
                      "f_p_value": res["f_p_value"], "df_model": len(preds), "df_resid": res["df_resid"],
@@ -1342,8 +1361,7 @@ def build_descriptives(tc, alpha):
 
 # ---------------------------------------------------------------- pipeline
 def _looks_like_id(name):
-    nm = _norm_name(name)
-    return nm in ("id", "index", "idx", "rowid", "no", "num", "rownum", "编号", "序号") or nm.endswith("id")
+    return DC.looks_like_identifier_name(name)
 
 
 def _pick_factor(cats, task_text, mentioned):
@@ -1363,16 +1381,28 @@ def _pick_factor(cats, task_text, mentioned):
     return best
 
 
+TARGET_HINTS = ("strength", "强度", "score", "score_post", "y", "target", "response", "outcome",
+                "产率", "yield", "price", "销量")
+
+
+def _target_hit(name, hint):
+    low = str(name).lower()
+    if len(hint) <= 2:
+        return re.search(r"(?:^|[^a-z])%s(?:$|[^a-z])" % re.escape(hint), low) is not None
+    return hint in low
+
+
 def _pick_target(num, task_text, mentioned, factor):
-    low = (task_text or "").lower()
+    pref_hits = [c for c in reversed(num) if any(_target_hit(c, p) for p in TARGET_HINTS)]
+    mentioned_pref = [c for c in pref_hits if c in mentioned]
+    if mentioned_pref:
+        return mentioned_pref[0]
+    if pref_hits:
+        return pref_hits[0]
     if mentioned:
         hits = [c for c in num if c in mentioned]
         if hits:
             return hits[0]
-    pref = ("strength", "强度", "score", "score_post", "y", "target", "response", "outcome", "产率", "yield", "price", "销量")
-    for c in reversed(num):
-        if any(p in str(c).lower() for p in pref):
-            return c
     return num[-1] if num else None
 
 
@@ -1567,7 +1597,9 @@ def aggregate_manual_review(tables_clean, analyses, families, contract):
         ot = cl.get("outliers") or {}
         n_ext = sum(v.get("n_extreme_3iqr", 0) for v in ot.values())
         if n_ext:
-            caveats.append("表 %s 共标记 %d 个超过 3×IQR 的极端值（主分析保留，敏感性分析剔除后复核）" % (tc["name"], n_ext))
+            has_sens = any(a.get("type") == "group_comparison" and a.get("table") == tc["name"] and a.get("sensitivity") for a in analyses)
+            sens_txt = "组间比较已附剔除后的敏感性分析" if has_sens else "该表未产生组间比较，极端值未做剔除复核，相关/回归结论需人工核查这些点"
+            caveats.append("表 %s 共标记 %d 个超过 3×IQR 的极端值（主分析保留；%s）" % (tc["name"], n_ext, sens_txt))
         if tc["kind"] == "sqlite" and dbf:
             n_txt = dbf.get("numeric_as_text_total", 0)
             if n_txt:
@@ -1672,6 +1704,11 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
     ctx["_dist_done"] = False
     raw_tables, file_meta = load_all_tables(loaded)
     errors = []
+    if not raw_tables:
+        miss = loaded.get("missing_refs") or []
+        errors.append({"stage": "load", "table": None,
+                       "error": "no readable data table loaded (missing referenced files: %s; resolved files: %d)" % (
+                           ", ".join(miss) if miss else "none referenced", len(loaded["data_files"]))})
     tables_clean = []
     for t in raw_tables:
         try:
@@ -1711,6 +1748,13 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
         descriptives = build_descriptives(tc, alpha)
         descriptive["tables"][tc["name"]] = descriptives
     manual_items, caveats = aggregate_manual_review(tables_clean, analyses, families, None)
+    for e in errors:
+        if e.get("stage") in ("load", "clean"):
+            manual_items.append({"analysis": None, "table": e.get("table"), "issue": "数据加载或清洗失败",
+                                 "detail": e.get("error"),
+                                 "action": "检查数据文件引用、编码与格式；确认后在结果中保留该说明并重跑"})
+    for r in loaded.get("missing_refs") or []:
+        caveats.append("case.json 引用的数据文件 %s 未找到（已在 inputs.files 标记 missing），结论仅基于其余已加载表" % r)
     summary_zh = build_summary_zh(analyses, families, manual_items, tables_clean)
     findings = build_findings_zh(analyses)
     # result sections

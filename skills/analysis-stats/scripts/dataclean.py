@@ -58,6 +58,24 @@ def is_missing_value(v):
     return v is None or _norm_token(v) in MISSING_TOKENS
 
 
+def _unit_ok(unit):
+    """Accept a trailing unit token unless it looks like a date/time/range or garbage.
+
+    Digits attached to letters or exponents (kg/m3, mg/m^3, cm2) are allowed; a remainder
+    starting with - / : . or standalone numbers (2024-01-05, 12:30, 5/6) is rejected."""
+    if not unit:
+        return True
+    if unit.startswith("^") or len(unit) > 16 or any(ch in ",;" for ch in unit):
+        return False
+    if re.match(r"^[\-+/.:]\s*\d", unit):
+        return False
+    parts = [p for p in re.split(r"[^0-9A-Za-z\u00b5\u03bc\u00b0%\u00b2\u00b3^]+", unit) if p]
+    for p in parts:
+        if any(ch.isdigit() for ch in p) and not any(ch.isalpha() for ch in p) and "^" not in unit:
+            return False
+    return True
+
+
 def parse_number(value):
     """Return (float_value, unit, status).  status in {ok, missing, text}."""
     if value is None:
@@ -76,7 +94,7 @@ def parse_number(value):
     if not m:
         return None, None, "text"
     unit = (m.group(2) or "").strip()
-    if len(unit) > 16 or any(ch.isdigit() for ch in unit) or any(ch in ",;" for ch in unit):
+    if not _unit_ok(unit):
         return None, None, "text"
     try:
         f = float(m.group(1))
@@ -306,6 +324,39 @@ def discover_tables(path, table=None):
     return load_csv(path)
 
 
+def name_tokens(name):
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name))
+    return [t for t in re.split(r"[^0-9a-zA-Z\u4e00-\u9fff]+", s.lower()) if t]
+
+
+_NON_ID_TAILS = ("acid", "acids", "oxid", "oxide", "lipid", "fluid", "valid", "solid",
+                 "liquid", "rapid", "humid", "arid", "void", "squid", "avoid", "mid", "grid")
+
+
+def looks_like_identifier_name(name):
+    """True only when the name's trailing token is an id marker (id, sample_id, subject_id, 编号)."""
+    raw = str(name)
+    low = raw.strip().lower()
+    if low in ("id", "index", "idx", "rowid", "rownum", "no", "num", "number", "row_id",
+               "sample_no", "case_no", "编号", "序号", "sid", "pid", "uid", "gid", "tid",
+               "eid", "cid", "fid", "oid", "qid", "xid"):
+        return True
+    if "编号" in raw or "序号" in raw:
+        return True
+    if re.fullmatch(r"id\d+", low) or low.startswith("unnamed"):
+        return True
+    toks = name_tokens(raw)
+    if not toks:
+        return False
+    if len(toks) >= 2 and toks[-1] in ("id", "idx", "index", "no", "num", "number", "rowid", "rownum"):
+        return True
+    if len(toks) == 1:
+        t = toks[0]
+        if len(t) > 4 and t.endswith("id") and not t.endswith(_NON_ID_TAILS):
+            return True
+    return False
+
+
 # ------------------------------------------------------------- inference
 def infer_column(name, raw_values):
     """Infer role/unit for a column from its raw (string or None) values."""
@@ -355,7 +406,7 @@ def infer_column(name, raw_values):
     info["values_preview"] = distinct[:12]
     if len(distinct) <= 1:
         info["role"] = "constant"
-    elif any(h in lname for h in ID_HINTS) and len(distinct) >= max(8, 0.8 * n_ok):
+    elif looks_like_identifier_name(name) and len(distinct) >= max(8, 0.8 * n_ok):
         info["role"] = "identifier"
     elif len(distinct) > 0.9 * n_ok and n_ok >= 10:
         info["role"] = "identifier"

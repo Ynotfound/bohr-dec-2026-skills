@@ -44,14 +44,14 @@ python3 -B "$S/scripts/analyze.py" demo --work /tmp/analysis-stats-demo
 
 - 案例1 酶活 CSV：naive 用 93 行（含 3 行重复、缺失按 0），组间最小 Student p=5.98e-05，0 项质量指标。Skill 去重 3 行、7 条缺失不插补，n=86；IQR 1.5× 标记离群 12 个（其中 activity 列 3×IQR 极端值 2 个），不静默删除；Shapiro+Levene 后主方法 Kruskal-Wallis p=5.19e-08（Holm 1.04e-07，BH 7.78e-08），ε²=0.395；事后 3 对 Holm/BH，control vs high_dose 的 Hedges g=-1.156、Welch 均值差 95% CI [-39.388, -14.825]；回归 `activity_U_mL ~ substrate_mM + body_weight_g` R²=0.455、p=2.82e-11；`result.json` 40 个顶层小节，`output_contract` 无未映射字段，12 张 SVG。
 - 案例2 SQLite 混合单位：naive 对文本直接 `float`，62 行只用 10 行、52 行静默丢弃，均值 10.814，0 条字段警告。Skill 把 5 个 `g/L` 换算到 `mg/L`，control=11.779、treated=15.432；Student t p=9.16e-07（Holm 1.83e-06），Hedges g=-1.430（95% CI [-1.998, -0.852]）；数据库台账记录 6 列，`conc` 为 `mixed_storage_classes`（real 9 / text 52 / null 1），`activity` 为 `declared_text_parsed_numeric`，`numeric_as_text_total=116`；`group_name × batch` 卡方 p=0.3982，V=0.175，最小期望 6.00；7 张 SVG。
-- 案例3 配对 + 偏态小样本 + 比例：naive 配对 t p=0.004153，arm 用 Student t p=0.1882，比例 11/26 无区间。Skill 差值 Shapiro p=8.75e-05 → Wilcoxon p=0.0015，dz=0.635（95% CI [0.199, 1.061]）；`biomarker ~ arm` Levene p=0.0003、Shapiro A=0.026 / B=0.3286 → Mann-Whitney p=0.1571，rank-biserial r=-0.340（bootstrap CI [-0.821, 0.192]）；responder 11/26=0.423，Wilson [0.255, 0.611]，Clopper-Pearson [0.234, 0.631]，二项检验 p=0.5572（H0: 0.5）；17 张 SVG。
+- 案例3 配对 + 偏态小样本 + 比例：naive 配对 t p=0.004153，arm 用 Student t p=0.1882，比例 11/26 无区间。Skill 差值 Shapiro p=8.75e-05 → Wilcoxon p=0.0008，dz=0.635（95% CI [0.199, 1.061]）；`biomarker ~ arm` Levene p=0.0003、Shapiro A=0.026 / B=0.3286 → Mann-Whitney p=0.1571，rank-biserial r=-0.340（bootstrap CI [-0.821, 0.192]）；responder 11/26=0.423，Wilson [0.255, 0.611]，Clopper-Pearson [0.234, 0.631]，二项检验 p=0.5572（H0: 0.5）；17 张 SVG。
 
 **可复核性与规模**
 
-- `verify_result.py --crosscheck` 对 3 个演示案例分别通过 496 / 225 / 480 项检查、0 失败，重算 7 / 4 / 12 项分析；测试里对案例1 追加 `--rerun`，结果与图表逐字节一致。
-- 自造 1030 行 × 9 列合成表（concrete 风格）：运行 4.1 s，37 项分析、8 张 SVG，`result.json` 485,459 字节；`--crosscheck` 1043 项通过、0 失败。
+- `verify_result.py --crosscheck` 对 3 个演示案例分别通过 522 / 225 / 480 项检查、0 失败，重算 7 / 4 / 12 项分析；测试里对案例1 追加 `--rerun`，结果与图表逐字节一致。
+- 自造 1030 行 × 9 列合成表（concrete 风格，`--boot 120`）：运行约 10.5 s，37 项分析、8 张 SVG，`result.json` 1,580,896 字节；`--crosscheck` 1073 项通过、0 失败、重算 37 项分析。
 - `assets/synthetic_case_example.json`：去重 1 行、缺失 1 条，Student t p=4.31015e-07，Hedges g=-7.110（95% CI [-10.497, -3.694]），3 张 SVG；`--crosscheck` 112 项通过、0 失败。
-- 回归测试 `tests/test_analysis_stats_skill.py`：21 项全部通过（约 9.0 s，纯标准库 `unittest`），覆盖统计函数对照值、清洗与 SQLite 台账、图表与契约映射、两条端到端管线（双组、偏态换秩检验、10 项多分析、边界输入）、CLI、naive 基线对照、演示重跑与篡改检出。
+- 回归测试 `tests/test_analysis_stats_skill.py`：24 项全部通过（约 12.6 s，纯标准库 `unittest`），覆盖统计函数对照值（含并列秩 Wilcoxon 精确分布）、清洗与 SQLite 台账、单位词元与标识列词元、图表与契约映射（含嵌套 `required_fields` 容器与关键词规则）、标识列不误删测量列、两条端到端管线（双组、偏态换秩检验、10 项多分析、边界输入与缺失文件诚实降级）、CLI、naive 基线对照、演示重跑与篡改检出。
 
 **已知限制**　不覆盖生存分析、重复测量 > 2 次、分层/整群抽样、加权数据与因果推断；不直接读 Excel 等二进制表格；任务文本的变量名/关键词抽取对特殊设计可能漏检，需 Agent 看 `plan` 输出后用参数修正；大样本下正态性检验对微小偏离敏感，因此同时参考图形与效应量；观察性数据只作关联解读，不作因果表述。
 

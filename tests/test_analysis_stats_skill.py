@@ -239,8 +239,33 @@ class TestStatlib(unittest.TestCase):
         self.assertEqual(S.magnitude_eta2(0.02), "small")
         self.assertEqual(S.magnitude_v(0.2, 1), "small")
 
+    def test_wilcoxon_exact_handles_ties(self):
+        r = S.wilcoxon_signed_rank([1.0, 2.0, 2.0, 3.0, 5.0, -1.0, 4.0, 2.0])
+        self.assertEqual(r["method"], "exact")
+        # exact conditional distribution over tied mid-ranks: 2 * 3 / 2^8
+        self.assertAlmostEqual(r["p_value"], 0.0234375, places=12)
+        r2 = S.wilcoxon_signed_rank([2.0, 1.0, 2.0, -2.0, 1.0, -2.0, 3.0, -2.0])
+        self.assertEqual(r2["method"], "exact")
+        self.assertAlmostEqual(r2["p_value"], 0.7265625, places=12)
+        r0 = S.wilcoxon_signed_rank([0.0, 0.0, 1.0, 2.0])
+        self.assertEqual((r0["n_nonzero"], r0["method"]), (2, "exact"))
+        self.assertAlmostEqual(r0["p_value"], 0.5, places=12)
+
 
 class TestDataClean(unittest.TestCase):
+    def test_unit_tokens_and_identifier_names(self):
+        self.assertEqual(DC.parse_number("350 kg/m3"), (350.0, "kg/m3", "ok"))
+        self.assertEqual(DC.parse_number("12 mg/m^3"), (12.0, "mg/m^3", "ok"))
+        self.assertEqual(DC.parse_number("2024-01-05")[2], "text")
+        self.assertEqual(DC.parse_number("12:30")[2], "text")
+        self.assertEqual(DC.parse_number("10^3")[2], "text")
+        for nm in ("subject_id", "sample_id", "SampleID", "sid", "id", "编号", "rowid"):
+            self.assertTrue(DC.looks_like_identifier_name(nm), nm)
+        for nm in ("malic_acid", "residual_sugar", "chlorides", "score", "mid", "validity"):
+            self.assertFalse(DC.looks_like_identifier_name(nm), nm)
+        self.assertEqual(A.effective_role({"role": "numeric", "name": "malic_acid", "base_name": "malic_acid"}), "numeric")
+        self.assertEqual(A.effective_role({"role": "numeric", "name": "subject_id", "base_name": "subject_id"}), "identifier")
+
     def test_csv_missing_duplicates_units_outliers(self):
         csv = ("sid,grp,val,conc\n"
                "1,A,10.5,1.2 mg/L\n"
@@ -431,6 +456,17 @@ class TestChartsAndContract(unittest.TestCase):
         self.assertTrue(plain["output_contract"]["all_mapped"])
         self.assertEqual(plain["status"], "ok")
         self.assertEqual(CF.normalize("Cleaned Data / Final"), "cleaned_data_final")
+        # nested container keys are traversed (not mistaken for field names); optional lists are ignored
+        box = {"output_contract": {"required_fields": ["cleaned_data", "data_quality_report", "analysis_summary"],
+                                   "optional": ["charts"], "description": "d"}}
+        self.assertEqual(CF.extract_contract_fields(box), ["cleaned_data", "data_quality_report", "analysis_summary"])
+        out2 = CF.apply_contract({"case_id": "z", "status": "ok", "cleaned_data": [], "data_quality": {"q": 1},
+                                  "interpretation_zh": {"summary": "s"}, "charts": []}, box)
+        self.assertEqual(out2["data_quality_report"], {"q": 1})
+        self.assertEqual(out2["analysis_summary"], {"summary": "s"})
+        self.assertEqual(out2["output_contract"]["mapped"]["data_quality_report"]["method"], "rule")
+        self.assertEqual(out2["output_contract"]["unmapped"], [])
+        self.assertEqual(out2["status"], "ok")
 
 
 def multi_csv():
@@ -615,15 +651,15 @@ class TestPipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             task = ("比较 group 三组在 post_score 上的差异并报告效应量与置信区间；分析 post_score 与 value 的相关；"
                     "用回归分析 value 对 post_score 的影响；比较配对前后变化；分析 group 与 sex 的关联，并估计 responder 比例。")
-            case = {"case_id": "syn-multi", "data_files": ["m.csv"], "output_contract": ["effect_sizes", "analysis_summary"]}
+            case = {"case_id": "syn-multi", "data_files": ["m.csv"], "output_contract": ["effect_sizes", "mystery_metric"]}
             res, out_json, cpath, _ = run_case(td, case, files={"m.csv": multi_csv()}, task_text=task, boot=120, name="multi")
             self.assertEqual(res["case_id"], "syn-multi")
             self.assertEqual(res["status"], "partial")  # downgraded because one contract field is unmapped
             oc = res["output_contract"]
-            self.assertEqual(oc["unmapped"], ["analysis_summary"])
+            self.assertEqual(oc["unmapped"], ["mystery_metric"])
             self.assertFalse(oc["all_mapped"])
             self.assertEqual(oc["mapped"]["effect_sizes"]["source"], "effect_sizes")
-            self.assertEqual(res["analysis_summary"]["status"], "not_auto_mapped")
+            self.assertEqual(res["mystery_metric"]["status"], "not_auto_mapped")
             self.assertTrue(res.get("effect_sizes"))
             self.assertEqual(res["anomalies"]["failed_queries_or_steps"], [])
             types = [a["type"] for a in res["analyses"]]
@@ -702,6 +738,28 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(rc["n_failed"], 0)
             self.assertEqual(rc["crosschecked_analyses"], 10)
 
+    def test_identifier_tokens_do_not_drop_measurement_columns(self):
+        with tempfile.TemporaryDirectory() as td:
+            rows = ["sample_id,group,malic_acid,residual_sugar,subject_id"]
+            rng = random.Random(3)
+            for i in range(1, 31):
+                g = "A" if i <= 15 else "B"
+                rows.append("S%02d,%s,%.2f,%.2f,%d" % (i, g, 1.0 + 0.05 * i + rng.gauss(0.0, 0.2),
+                                                     2.0 + rng.gauss(0.0, 0.3), i))
+            res, out_json, cpath, _ = run_case(td, {"case_id": "ids", "data_files": ["w.csv"]},
+                                               files={"w.csv": "\n".join(rows) + "\n"},
+                                               task_text="比较 group 两组 malic_acid 与 residual_sugar 的差异",
+                                               boot=60, name="ids")
+            dic = res["dictionary"]["w"]
+            self.assertEqual(dic["malic_acid"]["effective_role"], "numeric")
+            self.assertEqual(dic["residual_sugar"]["effective_role"], "numeric")
+            self.assertEqual(dic["sample_id"]["effective_role"], "identifier")
+            self.assertEqual(dic["subject_id"]["effective_role"], "identifier")
+            gcs = [a for a in res["analyses"] if a["type"] == "group_comparison"]
+            self.assertEqual(sorted(a["outcome"] for a in gcs), ["malic_acid", "residual_sugar"])
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+
     def test_edge_cases_do_not_crash(self):
         with tempfile.TemporaryDirectory() as td:
             # tiny groups made of full-row duplicates: after dedup only 1 observation per group remains
@@ -732,13 +790,18 @@ class TestPipeline(unittest.TestCase):
             rc_e = V.verify(str(out_e), str(Path(td) / "in_empty" / "case.json"))
             self.assertTrue(rc_e["ok"], rc_e["failed"][:3])
             # case that references a data file which is not present: still emits a result
-            res_m, out_m, _, _ = run_case(td, {"case_id": "edge-miss", "data_files": ["missing.csv"]},
+            res_m, out_m, cpath_m, _ = run_case(td, {"case_id": "edge-miss", "data_files": ["missing.csv"]},
                                           files={}, task_text="分析数据", boot=60, name="miss")
-            self.assertIn(res_m["status"], ("ok", "partial"))
+            self.assertEqual(res_m["status"], "partial")  # zero tables loaded is reported honestly, never "ok"
             self.assertEqual(res_m["case_id"], "edge-miss")
             self.assertEqual(res_m["analyses"], [])
-            self.assertEqual(res_m["inputs"]["files"], [])
+            self.assertEqual(len(res_m["inputs"]["files"]), 1)
+            self.assertTrue(res_m["inputs"]["files"][0]["missing"])
+            self.assertTrue(res_m["anomalies"]["failed_queries_or_steps"])
+            self.assertTrue(res_m["manual_review"])
             self.assertTrue(out_m.is_file())
+            rc_m = V.verify(str(out_m), str(cpath_m))
+            self.assertTrue(rc_m["ok"], rc_m["failed"][:3])
 
 
 class TestCli(unittest.TestCase):

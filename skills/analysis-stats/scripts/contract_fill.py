@@ -9,10 +9,18 @@ fields that were not auto-mapped so the Agent can fill them manually.
 import re
 
 CONTRACT_KEYS = ("output_contract", "output_fields", "required_output", "deliverables",
-                 "output_schema", "result_contract", "required_fields", "outputs")
+                 "output_schema", "result_contract", "required_fields", "outputs",
+                 "output_requirements", "required_output_fields", "result_schema")
 META_KEYS = {"description", "desc", "note", "notes", "type", "format", "required", "fields",
              "properties", "version", "schema", "must_include", "items", "title", "reason",
              "details", "explanation", "name", "key", "pointer", "target"}
+CONTAINER_KEYS = {"required", "fields", "properties", "outputs", "must_include", "items",
+                  "required_fields", "must_include_fields", "required_output_fields",
+                  "output_field_list", "schema_fields", "field_list", "selected_fields"}
+SKIP_KEYS = META_KEYS | {"optional", "optional_fields", "recommended", "hints", "hint", "examples", "example",
+                         "alias", "aliases", "mapping", "comment", "comments", "guidance",
+                         "why", "how", "constraints", "label", "display_name", "priority",
+                         "weight", "scope", "applies_to", "purpose"}
 
 ALIASES = {
     "case_id": "case_id", "id": "case_id", "status": "status", "run_status": "status",
@@ -103,9 +111,11 @@ def _walk_fields(node, out, depth=0):
     elif isinstance(node, dict):
         for k, v in node.items():
             nk = normalize(k)
-            if nk in ("required", "fields", "properties", "outputs", "must_include", "items"):
+            if nk in CONTAINER_KEYS:
                 _walk_fields(v, out, depth + 1)
-            elif nk not in META_KEYS and not nk.startswith("_"):
+            elif nk in ("field", "field_name") and isinstance(v, str) and v.strip():
+                out.append(v.strip())
+            elif nk not in SKIP_KEYS and not nk.startswith("_"):
                 out.append(str(k).strip())
                 if isinstance(v, dict) and depth < 2:
                     # nested contract groups: include leaves too (e.g. {"cleaning": {"missing": ...}})
@@ -124,6 +134,10 @@ def extract_contract_fields(case):
             node = case["contract"]
     if node is None:
         return []
+    if isinstance(node, dict) and not any(normalize(k) in CONTAINER_KEYS for k in node):
+        single = node.get("name") or node.get("field") or node.get("key")
+        if isinstance(single, str) and single.strip():
+            return [single.strip()]
     out = []
     _walk_fields(node, out, 0)
     seen, res = set(), []
@@ -136,15 +150,61 @@ def extract_contract_fields(case):
     return res
 
 
+FUZZY_RULES = [
+    (("descriptiv", "描述统计", "stat_summary", "summary_stat", "summary_metric", "statistics", "stats"), "descriptive_stats"),
+    (("dictionary", "data_dict", "字段说明", "变量说明"), "dictionary"),
+    (("accounting", "row_count", "行数核对", "数据核对"), "accounting"),
+    (("confidence", "置信", "_ci", "ci_"), "confidence_intervals"),
+    (("effect", "效应"), "effect_sizes"),
+    (("multiple", "multiplicity", "p_adjust", "correction", "多重"), "multiple_comparisons"),
+    (("contract", "契约"), "output_contract"),
+    (("clean", "清洗"), "cleaned_data"),
+    (("missing", "缺失"), "missing_report"),
+    (("duplicate", "dedup", "重复"), "duplicates_report"),
+    (("outlier", "anomal", "异常", "离群"), "outliers_report"),
+    (("assumption", "normality", "homoscedas", "variance_test", "前提"), "assumptions"),
+    (("interpret", "summar", "conclusion", "narrative", "finding", "解读", "结论", "摘要", "发现"), "interpretation_zh"),
+    (("hypothesis", "inferential", "significance", "statistical_test", "推断", "显著性"), "hypothesis_tests"),
+    (("chart_plan", "chart_select", "chart_choice", "chart_reason", "图表选择"), "chart_selection"),
+    (("chart", "figure", "plot", "visuali", "图"), "charts"),
+    (("code", "script", "reproduc", "command", "代码"), "code"),
+    (("database", "db_field", "sql", "数据库"), "database_fields"),
+    (("quality", "validation", "data_check", "质量"), "data_quality"),
+    (("manual", "human_review", "needs_review", "人工"), "manual_review"),
+    (("uncertain", "不确定"), "uncertainty"),
+    (("limitation", "caveat", "局限"), "limitations"),
+    (("provenance", "来源追溯"), "provenance"),
+    (("source", "input", "data_file", "来源"), "sources"),
+    (("change", "变更"), "change_log"),
+    (("environment", "runtime", "version"), "environment"),
+    (("exception", "error", "failed"), "anomalies"),
+    (("regress", "correlat", "ttest", "t_test", "group_compare", "comparison", "proportion",
+      "回归", "相关", "检验", "比较", "比例", "association"), "analyses"),
+    (("analysis", "analyses", "result", "分析", "结果"), "analyses"),
+]
+
+
+def resolve_field(field, available):
+    """Return (target_section, method) for a contract field name, or (None, None)."""
+    n = normalize(field)
+    key = ALIASES.get(n)
+    if key is not None and key in available:
+        return key, "alias"
+    for words, target in FUZZY_RULES:
+        if target in available and any(w in n for w in words):
+            return target, "rule"
+    return None, None
+
+
 def apply_contract(result, case):
     """Copy mapped sections to top-level contract names; record mapping honestly."""
     fields = extract_contract_fields(case)
     mapped, unmapped = {}, []
     for f in fields:
-        key = ALIASES.get(normalize(f))
-        if key is not None and key in result:
+        key, method = resolve_field(f, result)
+        if key is not None:
             result[f] = result[key]
-            mapped[f] = {"source": key, "pointer": "/" + key}
+            mapped[f] = {"source": key, "pointer": "/" + key, "method": method}
         else:
             unmapped.append(f)
             result[f] = {"status": "not_auto_mapped", "contract_field": f,

@@ -85,7 +85,12 @@ def check_structure(ck, res, case=None):
 
 def check_accounting(ck, res):
     acc = (res.get("accounting") or {}).get("tables") or {}
-    ck.check(bool(acc), "accounting.tables non-empty")
+    failed_steps = (res.get("anomalies") or {}).get("failed_queries_or_steps") or []
+    load_failed = any(isinstance(e, dict) and e.get("stage") == "load" for e in failed_steps)
+    if load_failed and res.get("status") == "partial" and not acc:
+        ck.check(not (res.get("data") or {}).get("tables"), "no data tables declared when accounting is empty")
+    else:
+        ck.check(bool(acc), "accounting.tables non-empty")
     for tname, a in acc.items():
         ck.check(a["n_rows_analyzed"] == a["n_rows_input"] - a["n_exact_duplicates_removed"],
                  "accounting identity [%s]" % tname, str(a))

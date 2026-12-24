@@ -11,17 +11,17 @@
 
 ## 2. 类型与有效角色（infer_column）
 
-- 全部非缺失值可解析为数字（支持千分位 `1,234.5`、尾部单位 `1.7 mg/L`、科学计数）→ `numeric`；仅 {0,1} 两值 → numeric 且 `binary=true`。
+- 全部非缺失值可解析为数字（支持千分位 `1,234.5`、尾部单位 `1.7 mg/L`、科学计数；单位可带数字如 `kg/m3`、`mg/m^3`、`cm2`，而 `2024-01-05`、`12:30`、`5/6`、`10^3` 仍判为文本）→ `numeric`；仅 {0,1} 两值 → numeric 且 `binary=true`。
 - 整数、2–10 个取值且列名含 group/class/species/treatment/组/类别/品种/处理 等提示且不含连续量提示 → `categorical`。
-- 非数值列：≤1 个取值 → `constant`；含 id 类词或高基数（>90% 且 n≥10）→ `identifier`；≤12 类（或 ≤30 类且 ≤n/3）→ `categorical`；否则 `text`；全为空 → `empty`。
-- `analyze.py` 中数值列名归一后为 id/index/idx/rowid/no/num/编号/序号，或以 id 结尾 → effective_role=identifier，不参与统计；constant 列只记入 `cleaning.constant_columns`。
+- 非数值列：≤1 个取值 → `constant`；列名末尾词元为 id 类（`looks_like_identifier_name`：如 `sample_id`、`subject_id`、`SampleID`、`编号`、`sid`）或高基数（>90% 且 n≥10）→ `identifier`；≤12 类（或 ≤30 类且 ≤n/3）→ `categorical`；否则 `text`；全为空 → `empty`。
+- `analyze.py` 的 `effective_role()` 对数值列同样按词元判断标识列（整名 id/index/rowid/no/num/编号/序号/sid 等，或末尾词元为 id/idx/index/no/num/number，或粘连形式如 sampleid/patientid），判为 identifier 后不参与统计；`malic_acid`、`residual_sugar`、`chlorides`、`validity` 等含 id 字母但非标识列名的变量保持 numeric。constant 列只记入 `cleaning.constant_columns`。
 - 阈值与词表集中在 `dataclean.py` 顶部常量：MISSING_TOKENS、SENTINEL_VALUES、CATEGORICAL_HINTS、CONTINUOUS_HINTS、ID_HINTS、_MASS、_VOL。
 
 ## 3. 缺失
 
 - 缺失记号（strip 后大小写不敏感）：空串、na、n/a、nan、null、none、nil、?、-、--、---、#n/a、#na、missing、unknown、未知、缺失、缺、无、空、—、/；JSON null 与 SQLite NULL 同属缺失；非有限浮点也算缺失。
 - 台账：`cleaning.missing[col] = {n, n_missing, tokens}`；原始缺失记号计数在 `tokens` 中，便于发现占位符。
-- 缺失统一转为 None，**不插补、不补 0、不整行删除**。每个分析按涉及变量做完整观测（成对/成组删除），并写出 `n_used` 与 `n_excluded_missing`。
+- 缺失统一转为 None，**不插补、不补 0、不整行删除**。每个分析按涉及变量做完整观测（成对/成组删除），并写出 `n_used` 与 `n_excluded_missing`（相关与回归同样报告因缺失被剔除的行数）。
 - 任一列有缺失时自动生成缺失比例图（超过 10% 的列标红），见 `charts` 的 `missing_bar`。
 
 ## 4. 重复记录

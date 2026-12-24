@@ -58,8 +58,8 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 
 ## 5. output_contract 回填规则（contract_fill.py）
 
-- 识别的契约键：`output_contract`、`output_fields`、`required_output`、`deliverables`、`output_schema`、`result_contract`、`required_fields`、`outputs`（或 `contract`）。字段清单支持字符串列表、`{name|field|key|id: …}` 对象列表，以及 `{fields|required|properties|outputs|must_include|items: …}` 嵌套；说明性键（description/note/type/format/required/…）不算字段。
-- 字段名归一：小写、空白与 `-/ .` 转下划线、去其余符号；再查别名表映射到规范小节。常见别名：
+- 识别的契约键：`output_contract`、`output_fields`、`required_output`、`deliverables`、`output_schema`、`result_contract`、`required_fields`、`outputs`、`output_requirements`、`required_output_fields`、`result_schema`（或 `contract`）。字段清单支持字符串列表、`{name|field|key|id: …}` 对象列表或单个对象、以及容器键嵌套（`fields|required|required_fields|properties|outputs|must_include|must_include_fields|items|field_list|…`）；`optional / optional_fields / recommended / hints / description / note / type / format` 等键本身不算字段，其列表内容也不计入必填清单。
+- 字段名归一：小写、空白与 `-/ .` 转下划线、去其余符号；先查别名表，未命中再按关键词规则（descript*/summary_stat*/missing/duplicate/outlier/assumption/interpret/summar/conclusion/hypothesis/inferential/effect/confidence/chart/code/database/quality/manual/change…）映射到规范小节，规则命中也必须在 result 里存在对应小节。常见别名：
   - `cleaned_data / cleaned_table / clean_data / cleaned_records / 清洗表 → cleaned_data`
   - `cleaning_log / cleaning_report / data_cleaning → cleaning`
   - `missing_values / missing_report / missing_data → missing_report`；`duplicates / duplicate_records / duplicate_rows → duplicates_report`；`outliers / outlier_report / outliers_detected → outliers_report`
@@ -73,14 +73,14 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
   - `quality_checks / quality_evidence → data_quality`；`inputs / data_sources → sources`
   - `results / main_results / analysis_results → analyses`；`multiple_testing / p_adjustment / multiplicity → multiple_comparisons`；`exceptions / anomaly_notes → anomalies`；`needs_manual_review / human_review → manual_review`；`runtime / versions → environment`；`changes → change_log`
   - `case_id / id → case_id`；`status / run_status → status`；`provenance`、`uncertainty`、`limitations`、`manual_review`、`change_log`、`environment` 同名映射。
-- 已映射字段：在顶层以契约原字段名复制规范小节的值；`output_contract.mapped[field] = {source, pointer}`。
+- 已映射字段：在顶层以契约原字段名复制规范小节的值；`output_contract.mapped[field] = {source, pointer, method}`，`method` 为 `alias`（别名表命中）或 `rule`（关键词规则命中），例：`required_fields: [...]` 中的 `data_quality_report → data_quality`、`analysis_summary → interpretation_zh`、`key_findings → interpretation_zh`。
 - 未映射字段：顶层写入占位 `{"status": "not_auto_mapped", "contract_field": <field>, "note": …}`，列入 `output_contract.unmapped`；若原状态为 `ok` 则降为 `partial`。
 - Agent 的责任：`unmapped` 为空时无需额外动作；非空时必须逐项阅读 case.json/task.md 的字段说明，从已算出的小节中取值改写该顶层字段（保留真实数值、不编造），并在 `change_log` 或 `manual_review` 写明补充依据。不要把 `not_auto_mapped` 占位原样交差，也不要删除 `output_contract` 台账。
 
 ## 6. 状态、不确定性与人工确认
 
-- `status`：`ok` = 所有表完成清洗与分析且契约字段全部自动映射；`partial` = 有失败步骤或未映射契约字段（具体原因见 `anomalies.failed_queries_or_steps`、`output_contract.unmapped`）。
-- `manual_review` 条目形如 `{table, column, issue, detail, action}`（分析失败时为 `{analysis, issue, detail, action}`）：覆盖单位混合不可换算、疑似哨兵值、缺失比例超过 40%、数据库字段声明类型与存储不一致、分析失败；契约未映射字段见 `output_contract.unmapped`。这些内容必须在交付说明中保留。
+- `status`：`ok` = 所有表完成清洗与分析且契约字段全部自动映射；`partial` = 有失败步骤（含没有任何可读数据表）、契约未映射字段或引用的数据文件缺失（具体原因见 `anomalies.failed_queries_or_steps`、`output_contract.unmapped`、`inputs.files` 的 `missing`/`load_error`）。
+- `manual_review` 条目形如 `{table, column, issue, detail, action}`（分析失败时为 `{analysis, issue, detail, action}`）：覆盖单位混合不可换算、疑似哨兵值、缺失比例超过 40%、数据库字段声明类型与存储不一致、分析失败、数据加载或清洗失败（此时 `table` 与 `detail` 记录来源与原因）；契约未映射字段见 `output_contract.unmapped`。这些内容必须在交付说明中保留。
 - 不伪造：缺失不补 0，离群值不擅删，无法检验正态时如实写“未证实正态”，不声称官方得分。
 
 ## 7. 图表规则

@@ -53,12 +53,12 @@
 ## 5. 相关与回归
 
 - 相关（成对完整个案 n≥3）：两变量正态性均未拒绝 → Pearson 为主；否则 Spearman 为主；两者都算，另附 Kendall tau-b。主相关给 95% CI（Pearson 用 Fisher z；Spearman 用 Fisher z 近似）。Pearson 与 Spearman 相差 >0.15 或符号相反时写入 caveats（提示离群点/非线性）。同时给 OLS 斜率与截距。
-- 回归（OLS，成对/多变量完整个案，n>预测变量数+1 且 n≥5）：可用时作为目标变量取任务提及的数值列，否则取常见响应列名或最后一个数值列；预测变量最多 10 个（任务提及列优先），多预测变量时计算 VIF。必须检查并写入 caveats：残差正态性、异方差代理（|残差| 与拟合值的 Spearman）、VIF>10、|残差|>3·sd 的观测数、n 小于参数个数 10 倍。预测变量共线导致设计矩阵奇异时返回 `status="failed"` 与原因，不伪造系数。
+- 回归（OLS，成对/多变量完整个案，n>预测变量数+1 且 n≥5）：目标变量先匹配常见响应列名（strength/score/y/target/response/outcome/产率/yield/price/销量 等，其中 `y` 按独立词元匹配），其中任务也点名的优先；其次取任务提及的数值列；再否则取最后一个数值列。预测变量最多 10 个（任务提及列优先），多预测变量时计算 VIF。必须检查并写入 caveats：残差正态性、异方差代理（|残差| 与拟合值的 Spearman）、VIF>10、|残差|>3·sd 的观测数、n 小于参数个数 10 倍。预测变量共线导致设计矩阵奇异时返回 `status="failed"` 与原因，不伪造系数。
 
 ## 6. 配对设计
 
 - 列名配对：识别 pre/before/baseline/前/基线/t0/visit1/week0/w0 与 post/after/followup/后/随访/t1/visit2/week1/w1 前缀或后缀，其余部分相同者成对（`find_pairs`）；任务含“配对/前后”或只找到唯一一对时自动做配对分析。
-- 分析单位是差值（post−pre）：差值正态或 n≥30 用配对 t 为主（附 Wilcoxon），差值非正态且 n<30 用 Wilcoxon 符号秩为主（附配对 t 对照）；Wilcoxon 剔除零差值并记数。给差值均值、中位数、t 法 CI、Bootstrap CI、dz 及其 CI 与粗分。
+- 分析单位是差值（post−pre）：差值正态或 n≥30 用配对 t 为主（附 Wilcoxon），差值非正态且 n<30 用 Wilcoxon 符号秩为主（附配对 t 对照）；Wilcoxon 剔除零差值并记数。Wilcoxon p 值：非零差值 n≤30 时用精确条件分布（把平均秩乘 2 后用动态规划枚举 2^n 个符号分配，含并列秩；已用穷举验证），n>30 用带并列校正的正态近似；注意 scipy 在含并列秩时沿用无并列秩表，数值可能略有差异。给差值均值、中位数、t 法 CI、Bootstrap CI、dz 及其 CI 与粗分。
 
 ## 7. 列联表与比例
 

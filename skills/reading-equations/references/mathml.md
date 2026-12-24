@@ -51,4 +51,4 @@
 
 ## 公式记录字段
 
-`index`、`source_id`、`label`、`latex`、`linear`、`naive`、`ast`、`symbols`、`symbol_occurrences`、`eval_ready`、`content_math`、`annotation_count`、`depth`、`truncated`、`element_counts`、`diagnostics`、`digest`（对该式来源与 LaTeX/linear/AST 的规范化结果取 sha256，不含时间戳）。文档级字段：`tool`、`version`、`source`、`count`、`equations`、`symbols`、`recovered_count`、`tolerant_parse`、`digest`。
+`index`、`source_id`、`label`、`line`（源 XML 1 起始行号：按 `id` 属性所在行推断，重复 id 按原始行顺序对应，逐行 `<math>` 数匹配时回退到 `<math>` 所在行；无法定位时省略）、`latex`、`linear`、`naive`、`ast`、`symbols`、`symbol_occurrences`、`eval_ready`、`content_math`、`annotation_count`、`depth`、`truncated`、`element_counts`、`diagnostics`、`digest`（对该式来源与 LaTeX/linear/AST 的规范化结果取 sha256，不含时间戳）。文档级字段：`tool`、`version`、`source`、`count`、`equations`、`symbols`、`recovered_count`、`tolerant_parse`、`digest`。

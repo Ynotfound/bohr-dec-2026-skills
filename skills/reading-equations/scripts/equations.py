@@ -212,7 +212,8 @@ def cmd_run(args):
         _emit({"status": result.get("status"), "status_reasons": result.get("status_reasons"),
                "summary": result.get("summary"), "formula_source": report.get("formula_source"),
                "formula_count": report.get("formula_count"), "steps": report.get("steps"),
-               "warnings": report.get("warnings"), "contract_check": result.get("contract_check"),
+               "warnings": report.get("warnings"), "auto_drafted": report.get("auto_drafted", []),
+               "contract_check": result.get("contract_check"),
                "check_ok": (report.get("check_result") or {}).get("ok"),
                "result_path": bundle["result_path"], "work_files": work_files})
         return 0

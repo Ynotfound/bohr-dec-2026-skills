@@ -8,8 +8,8 @@
 python3 -B "$S/scripts/equations.py" run "$IN" --work "$W" --out /app/output/result.json
 ```
 
-- `run` 依次完成：inspect → 按评分发现并抽取公式（`source-formulas` 优先，其次 `publisher-source` 等含 `<math>` 的 XML/`.txt`，失败自动尝试下一个；已有 `$W/formulas.json` 时复用）→ 若 `$W/symbols.json`、`$W/checks.json`、`$W/derivation.json` 存在则重算三份报告 → assemble 写 `result.json` → check-result 自查；选源、步骤与警告记入 `$W/run_report.json`。
-- 顶层 try/except 捕获任何异常并写出兜底 `result.json`（`status=error`，契约字段保留在 `contract_check`，不填任何未核实值），退出码 0。先跑一次拿到诚实结果，再按下列步骤补全 `$W` 文件并重跑同一条命令。
+- `run` 依次完成：inspect → 按评分发现并抽取公式（`source-formulas` 优先，其次 `publisher-source` 等含 `<math>` 的 XML/`.txt`，失败自动尝试下一个；已有 `$W/formulas.json` 时复用）→ 若 `$W/symbols.json`、`$W/checks.json`、`$W/derivation.json` 存在则重算三份报告，缺失且已抽到公式时自动起草诚实草稿（`auto_draft: true`，只摘录原文上下文、显式数值与公式结构，不写 `expected`）→ assemble 写 `result.json` → check-result 自查；选源、步骤、`auto_drafted` 与警告记入 `$W/run_report.json`。
+- 顶层 try/except 捕获任何异常并写出兜底 `result.json`（`status=error`，契约字段保留在 `contract_check`，不填任何未核实值），退出码 0。先跑一次拿到诚实结果（自动草稿只是起点，缺齐全数值时状态多为 `partial`），再按下列步骤核对、修订或覆盖 `$W` 文件并重跑同一条命令。
 
 ## 第 1 步：巡检材料
 
@@ -34,18 +34,18 @@ python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
    python3 -B "$S/scripts/equations.py" extract artifacts/source-formulas.xml --work "$W" --input "$IN"
    ```
    若不存在 `artifacts/source-formulas.xml`，改用 `artifacts/publisher-source.xml`；两者都没有则不要运行 extract，进入分支 B/C。XML 文本若以 `.txt` 扩展名提供（随包合成示例即如此），把上面的路径换成该 `.txt` 文件即可，识别与抽取逻辑相同。若 `source-formulas.xml` 抽取报 `E_NO_MATH`（无公式节点）或 `E_XML`（损坏且无法恢复），改用 `publisher-source.xml` 重试并核对来源 id；若抽取结果 `tolerant_parse=true`，说明 XML 被截断或损坏，已恢复 `recovered_count` 条公式（逐条带 `W_XML_RECOVERED`），把这一情况写入 `uncertainty`。
-2. 审阅 `$W/formulas.json`：逐条检查 `latex`、`linear`、`eval_ready`、`truncated` 与 `diagnostics`。`eval_ready=false` 的公式（多格矩阵、二项式标记 `E_BINOMIAL`、超深扁平化 `E_TOO_DEEP`/`truncated=true`、分段、极限/求和、重音、文本或带单位表达式、多关系式等）只做 LaTeX 解释与符号说明，不猜测数值语义；在 `uncertainty` 写明原因。
-3. 建符号表：先运行 `python3 -B "$S/scripts/equations.py" contexts "$IN" --formulas "$W/formulas.json" --work "$W"` 生成 `$W/contexts.json`（每个符号的 `file`/`locator`/`snippet`，含 `k_B`↔`k B`、`\kappa`↔`κ` 等变体），据此填 `locator` 与 `origin`；再以 `$S/assets/symbols.template.json` 为模板写 `$W/symbols.json`。定义、单位、范围、来源必须来自原文；原文未明确时 `origin` 写 `inferred` 或 `unspecified`，不得写 `stated`；`stated` 必须带可回查的 `locator`（`source_id` + `anchor`）。单位无量纲写 `"1"`。`π` 可省略或用 `common_knowledge`。然后：
+2. 审阅 `$W/formulas.json`：逐条检查 `latex`、`linear`、`eval_ready`、`truncated`、`line`（源 XML 行号）与 `diagnostics`。`eval_ready=false` 的公式（多格矩阵、二项式标记 `E_BINOMIAL`、超深扁平化 `E_TOO_DEEP`/`truncated=true`、分段、极限/求和、重音、文本或带单位表达式、多关系式等）只做 LaTeX 解释与符号说明，不猜测数值语义；在 `uncertainty` 写明原因。
+3. 建符号表：先运行 `python3 -B "$S/scripts/equations.py" contexts "$IN" --formulas "$W/formulas.json" --work "$W"` 生成 `$W/contexts.json`（每个符号的 `file`/`locator`/`snippet`，含 `k_B`↔`k B`、`\kappa`↔`κ` 等变体），据此填 `locator` 与 `origin`；再以 `$S/assets/symbols.template.json` 为模板写 `$W/symbols.json`。定义、单位、范围、来源必须来自原文；原文未明确时 `origin` 写 `inferred` 或 `unspecified`，不得写 `stated`；`stated` 必须带可回查的 `locator`（`source_id` + `anchor`）。单位无量纲写 `"1"`。`π` 可省略或用 `common_knowledge`。若 `run` 已自动起草 `symbols.json`（`auto_draft: true`），把 `origin_counts` 与每条 `locator.quote`/`example_value` 当作线索：核对 `stated` 的定义确为原文原句，`inferred` 补不到定义句就保留 `inferred`，`unspecified` 不强行改 `stated`。然后：
    ```sh
    python3 -B "$S/scripts/equations.py" symbols "$W/formulas.json" --table "$W/symbols.json" --work "$W"
    ```
    修复所有 `E_*`（如 `E_UNDEFINED`、`E_STATED_NO_LOCATOR`、`E_CONFLICT_DEFINITION`、`E_BAD_UNIT`）；`W_*` 无法消除时保留并在结果 `uncertainty`/`limitations` 说明。
-4. 写数值核验：以 `$S/assets/checks.template.json` 为模板写 `$W/checks.json`。只代入原文给出的数值与单位（可换算单位，如 `kPa`、`nm`、`mPa s`、`u`）；不要为凑齐公式而编造输入；原文未给的输入就不写，脚本会给出 `insufficient_evidence` 并列出 `missing_symbols`。期望值必须来自原文的明确数值/表格；没有期望值时省略 `expected` 只做计算。然后：
+4. 写数值核验：以 `$S/assets/checks.template.json` 为模板写 `$W/checks.json`。只代入原文给出的数值与单位（可换算单位，如 `kPa`、`nm`、`mPa s`、`u`）；不要为凑齐公式而编造输入；原文未给的输入就不写，脚本会给出 `insufficient_evidence` 并列出 `missing_symbols`。期望值必须来自原文的明确数值/表格；没有期望值时省略 `expected` 只做计算。`run` 自动起草的 `checks.json`（`auto_draft: true`，`id=auto-<source_id>`）只覆盖能从材料取到显式数值与单位的公式，附 `evidence` 定位且不写 `expected`，可作起点；其 `skipped` 列出缺值/缺单位的公式，不要为它们编造输入。然后：
    ```sh
    python3 -B "$S/scripts/equations.py" substitute "$W/formulas.json" --checks "$W/checks.json" --symbols "$W/symbols.json" --work "$W"
    ```
    逐条查看 `status` 与 `reason`：`fail` 按 `unit_mismatch`、`sign_mismatch`、`order_of_magnitude`、`value_mismatch` 解释，保留原始差异数值，不悄悄修正原文或改单位迁就结果。不等式/近似/恒等式同样可写 check：对 `<`、`<=`、`>`、`>=`、`≈`、`!=` 公式或设 `"mode": "identity"` 的等式，脚本比较两侧表达式并给出 `pass`/`relation_holds`（`=` 为 `both_sides_equal`）或 `fail`（`unit_mismatch`、`boundary_equal`、`relation_violated`、`values_equal_within_tolerance`、`value_mismatch` 等）；`∝` 仅为 `not_applicable`/`relation_not_comparable`。关系式 check 不需要 `expected`（写了会被忽略并记 `W_EXPECTED_IGNORED`）。
-5. 写推导链（可选但推荐）：以 `$S/assets/derivation.template.json` 为模板写 `$W/derivation.json`，逐步记录 `claim`、`uses_formulas`、`symbols`、`justification`、`locator`、`assumptions`、`approximations`、`boundary_conditions` 与 `approximate`；只写能从原文/公式核对的步骤，不补编原文没有的推导。然后运行：
+5. 写推导链（可选但推荐）：以 `$S/assets/derivation.template.json` 为模板写 `$W/derivation.json`，逐步记录 `claim`、`uses_formulas`、`symbols`、`justification`、`locator`、`assumptions`、`approximations`、`boundary_conditions` 与 `approximate`；只写能从原文/公式核对的步骤，不补编原文没有的推导。`run` 自动起草的 `derivation.json`（`auto_draft: true`）只复述源公式与依赖结构（`fNN`/`dNN`），可在此基础上补充真正由原文支持的推导步或直接沿用。然后运行：
    ```sh
    python3 -B "$S/scripts/equations.py" derive "$W/formulas.json" --symbols "$W/symbols.json" --steps "$W/derivation.json" --work "$W"
    ```
@@ -56,7 +56,7 @@ python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
    python3 -B "$S/scripts/equations.py" check-result /app/output/result.json --case "$IN/case.json"
    python3 -B "$S/scripts/equations.py" verify --work "$W" --input "$IN" --result /app/output/result.json
    ```
-   `assemble` 自动读取 `$W/derivation.json` 与 `$W/derivation_report.json` 并写入 `analysis.derivation`、`evidence`（含 `formula_dependency`、`derivation_step`）与变化记录；契约字段名支持 `formulas`/`variables`/`numeric_checks`/`steps`/`dependencies` 及 `parsed_formulas`、`variable_explanations`、`consistency_checks`、`verification_checks`、`check_results`、`deduction_steps`、`derivation_chain` 等自动别名。如需综合中文摘要或补充原文事实，写 `$W/analysis.json`（可覆盖 `summary`、`status`、`status_reasons`、`fields`、`evidence`、`uncertainty`、`limitations`、`change_log`）后重新 assemble。`check-result` 与 `verify` 都必须退出码 0；若 `verify` 报摘要、重抽或 `derivation_report.json` 不一致，应修正 `$W` 下输入并重新运行对应步骤与 assemble，禁止手改 `result.json`。
+   `assemble` 自动读取 `$W/derivation.json` 与 `$W/derivation_report.json` 并写入 `analysis.derivation`、`evidence`（含 `formula_dependency`、`derivation_step`）与变化记录；契约字段名支持 `formulas`/`variables`/`numeric_checks`/`steps`/`dependencies` 及 `parsed_formulas`、`variable_explanations`、`consistency_checks`、`verification_checks`、`check_results`、`deduction_steps`、`derivation_chain` 等自动别名，并对 `equation_latex_table`、`symbol_dictionary`、`substitution_results`、`change_records` 这类组合名做归一化模糊匹配（匹配不到仍为 `null` 并列入缺失）；契约字段名不同也始终附带规范顶层键 `equations`（含 `line`/`locator`）、`symbols`、`checks`、`derivation`、`derivation_steps`、`formula_dependencies`。如需综合中文摘要或补充原文事实，写 `$W/analysis.json`（可覆盖 `summary`、`status`、`status_reasons`、`fields`、`evidence`、`uncertainty`、`limitations`、`change_log`）后重新 assemble。`check-result` 与 `verify` 都必须退出码 0；若 `verify` 报摘要、重抽或 `derivation_report.json` 不一致，应修正 `$W` 下输入并重新运行对应步骤与 assemble，禁止手改 `result.json`。
 
 ## 第 3 步（分支 B）：有数值记录但无公式表示
 

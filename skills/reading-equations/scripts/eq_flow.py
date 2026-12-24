@@ -8,6 +8,7 @@ from pathlib import Path
 from eq_core import (TOOL, VERSION, STATUSES, EqError, canon, load_json, local, parse_xml, read_text,
                      sha256_file, sha256_text, write_json)
 from eq_derive import run_derive
+from eq_draft import draft_checks, draft_derivation, draft_symbols
 from eq_eval import run_checks
 from eq_mathml import extract_formulas
 from eq_symbols import check_symbols
@@ -15,7 +16,8 @@ from eq_symbols import check_symbols
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 DATA_EXT = (".csv", ".tsv")
 META_KEYS = {"description", "notes", "instructions", "note", "comment", "version", "type", "title"}
-CANDIDATE_KEYS = ("fields", "required_fields", "required", "result_fields", "output_fields", "schema", "properties")
+CANDIDATE_KEYS = ("fields", "required_fields", "required", "result_fields", "output_fields", "schema",
+                  "properties", "expected_fields", "outputs", "deliverables")
 DEFAULT_LIMITATIONS = [
     "Numeric checking uses only Presentation MathML; matrices, piecewise tables, limit operators and content MathML stay structure-only.",
     "PDF and image text layers are not parsed by these stdlib scripts; use the environment PDF/OCR tools and record uncertainty.",
@@ -32,6 +34,56 @@ FIELD_ALIASES = {"formulas": "equations", "formula_table": "equations", "formula
                  "reasoning_steps": "derivation_steps", "derivation_steps_list": "derivation_steps",
                  "dependencies": "formula_dependencies", "formula_dependency_graph": "formula_dependencies",
                  "formula_graph": "formula_dependencies"}
+FUZZY_RULES = (
+    ("checkresult", "check_results"),
+    ("derivationstep", "derivation_steps"),
+    ("deductionstep", "derivation_steps"),
+    ("reasoningstep", "derivation_steps"),
+    ("dependenc", "formula_dependencies"),
+    ("derivation", "derivation"),
+    ("formula", "equations"),
+    ("equation", "equations"),
+    ("latex", "equations"),
+    ("variable", "symbols"),
+    ("symbol", "symbols"),
+    ("numericcheck", "checks"),
+    ("substitution", "checks"),
+    ("consistencycheck", "checks"),
+    ("verification", "checks"),
+    ("recomput", "checks"),
+    ("uncertaint", "uncertainty"),
+    ("limitation", "limitations"),
+    ("evidence", "evidence"),
+    ("citation", "evidence"),
+    ("changelog", "change_log"),
+    ("changerecord", "change_log"),
+    ("revision", "change_log"),
+    ("statusreason", "status_reasons"),
+    ("summary", "summary"),
+    ("overview", "summary"),
+    ("source", "sources"),
+    ("inputfile", "sources"),
+    ("inspection", "inspection"),
+)
+_MISSING = object()
+
+
+def _norm_field_name(name):
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def fuzzy_field_target(name):
+    norm = _norm_field_name(name)
+    if not norm:
+        return None
+    for token, target in FUZZY_RULES:
+        if token in norm:
+            return target
+    return None
+
+
+def _split_names(text):
+    return [part.strip() for part in re.split(r"[,;\n]+", text) if part.strip()]
 
 
 def _count_records(path: Path) -> int:
@@ -169,15 +221,17 @@ def _dedupe(items):
 
 def _names_from(obj):
     names = []
+    if isinstance(obj, str):
+        return _split_names(obj)
     if isinstance(obj, list):
         for item in obj:
             if isinstance(item, str) and item.strip():
-                names.append(item.strip())
+                names.extend(_split_names(item))
             elif isinstance(item, dict):
                 for key in ("name", "field", "key", "id"):
                     value = item.get(key)
                     if isinstance(value, str) and value.strip():
-                        names.append(value.strip())
+                        names.extend(_split_names(value))
                         break
     elif isinstance(obj, dict):
         names = [k.strip() for k in obj if isinstance(k, str) and k.strip()]
@@ -189,12 +243,15 @@ def contract_fields(case):
         return [], "case_not_object"
     contract = None
     origin = None
-    for key in ("output_contract", "outputContract", "contract", "result_schema", "required_fields"):
+    for key in ("output_contract", "outputContract", "contract", "result_schema", "result_contract",
+                "required_fields", "expected_output", "expected_outputs"):
         if key in case and case[key] is not None:
             contract, origin = case[key], key
             break
     if contract is None:
         return [], "not_declared"
+    if isinstance(contract, str):
+        return _dedupe(_names_from(contract)), origin
     if isinstance(contract, list):
         return _dedupe(_names_from(contract)), origin
     if isinstance(contract, dict):
@@ -205,26 +262,39 @@ def contract_fields(case):
     return [], "unrecognized_contract_shape"
 
 
+def _cid_text(value):
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
 def case_id_of(case):
     if isinstance(case, dict):
         for key in ("case_id", "caseId", "caseID", "id"):
-            value = case.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip(), key
+            text = _cid_text(case.get(key))
+            if text is not None:
+                return text, key
         for nest in ("case", "input", "meta"):
             inner = case.get(nest)
             if isinstance(inner, dict):
                 for key in ("case_id", "caseId", "caseID", "id"):
-                    value = inner.get(key)
-                    if isinstance(value, str) and value.strip():
-                        return value.strip(), f"{nest}.{key}"
+                    text = _cid_text(inner.get(key))
+                    if text is not None:
+                        return text, f"{nest}.{key}"
     return None, None
 
 
 def _slim_equations(formulas):
     out = []
+    src = formulas.get("source") if isinstance(formulas.get("source"), dict) else {}
+    src_file = src.get("file")
     for eq in formulas.get("equations", []):
+        locator = {"file": src_file, "line": eq.get("line"), "source_id": eq.get("source_id"),
+                   "label": eq.get("label")}
         out.append({"index": eq.get("index"), "source_id": eq.get("source_id"), "label": eq.get("label"),
+                    "line": eq.get("line"), "locator": locator,
                     "latex": eq.get("latex"), "linear": eq.get("linear"), "symbols": eq.get("symbols", []),
                     "eval_ready": eq.get("eval_ready"), "diagnostics": eq.get("diagnostics", []),
                     "digest": eq.get("digest")})
@@ -235,6 +305,7 @@ def _auto_evidence(equations, symbols_doc, symbol_report, checks_report, derivat
     items = []
     for eq in equations:
         items.append({"kind": "formula", "source_id": eq["source_id"], "label": eq.get("label"),
+                      "line": eq.get("line"), "locator": eq.get("locator"),
                       "latex": eq.get("latex"), "eval_ready": eq.get("eval_ready")})
     if isinstance(symbols_doc, dict):
         table = symbols_doc.get("symbols")
@@ -298,9 +369,15 @@ def _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_re
     if formulas is not None:
         steps.append({"step": "extract", "detail": f"{formulas.get('count', 0)} formula(s) from {formulas.get('source', {}).get('file')}"})
     if symbols_doc is not None:
-        steps.append({"step": "symbols", "detail": f"{len(symbols_doc.get('symbols', []))} table entries checked"})
+        table = symbols_doc.get("symbols", []) if isinstance(symbols_doc, dict) else []
+        count = len(table) if isinstance(table, (list, dict)) else 0
+        suffix = " (auto-drafted from source contexts; refine before citing)" if isinstance(symbols_doc, dict) and symbols_doc.get("auto_draft") else ""
+        steps.append({"step": "symbols", "detail": f"{count} table entries checked{suffix}"})
     if checks_doc is not None:
-        steps.append({"step": "substitute", "detail": f"{len(checks_doc.get('checks', [])) if isinstance(checks_doc.get('checks'), list) else 0} numeric checks run"})
+        table = checks_doc.get("checks") if isinstance(checks_doc, dict) else None
+        count = len(table) if isinstance(table, list) else 0
+        suffix = " (auto-drafted from explicit values in the materials)" if isinstance(checks_doc, dict) and checks_doc.get("auto_draft") else ""
+        steps.append({"step": "substitute", "detail": f"{count} numeric checks run{suffix}"})
     if isinstance(derivation, dict):
         counts = derivation.get("counts") or {}
         steps_info = derivation.get("steps") or {}
@@ -436,6 +513,24 @@ def assemble(case_path, workdir, analysis_path=None):
     auto_unc = analysis.get("uncertainty") if isinstance(analysis.get("uncertainty"), list) else _auto_uncertainty(inspection, formulas, symbol_report, checks_report, derivation_report)
     auto_lim = analysis.get("limitations") if isinstance(analysis.get("limitations"), list) else list(DEFAULT_LIMITATIONS)
     auto_log = analysis.get("change_log") if isinstance(analysis.get("change_log"), list) else _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_report, derivation_report)
+    auto_symbols = isinstance(symbols_doc, dict) and symbols_doc.get("auto_draft") is True
+    auto_checks = isinstance(checks_doc, dict) and checks_doc.get("auto_draft") is True
+    auto_steps = isinstance(derivation_steps_doc, dict) and derivation_steps_doc.get("auto_draft") is True
+    if not isinstance(analysis.get("uncertainty"), list):
+        draft_notes = []
+        if auto_symbols:
+            draft_notes.append("symbol table was auto-drafted from source contexts: entries marked inferred/unspecified are not published definitions and must be verified before citing")
+        if auto_checks:
+            draft_notes.append("numeric checks were auto-drafted from explicit values stated in the materials: assignments carry locators and no expected value was invented")
+        if auto_steps:
+            draft_notes.append("derivation steps were auto-drafted from parsed formula structure: they restate source equations and symbol dependencies without new algebraic claims")
+        if draft_notes:
+            auto_unc = _dedupe(list(auto_unc) + draft_notes)
+    if not isinstance(analysis.get("change_log"), list) and auto_steps:
+        for item in auto_log:
+            if isinstance(item, dict) and item.get("step") == "derive":
+                item["detail"] = str(item.get("detail", "")) + " (steps auto-drafted from parsed formula structure)"
+                break
     auto.update({"evidence": auto_ev, "uncertainty": auto_unc, "limitations": auto_lim, "change_log": auto_log})
     provided = []
     missing = []
@@ -444,14 +539,22 @@ def assemble(case_path, workdir, analysis_path=None):
         if name in fields_override:
             result[name] = fields_override[name]
             provided.append(name)
-        elif auto_name in auto and auto[auto_name] is not None:
-            result[name] = auto[auto_name]
-            provided.append(name)
+            continue
+        value = _MISSING
+        if auto_name in auto and auto[auto_name] is not None:
+            value = auto[auto_name]
         elif name in analysis and name not in ("fields",):
-            result[name] = analysis[name]
-            provided.append(name)
+            value = analysis[name]
         elif auto_name in analysis and auto_name not in ("fields",):
-            result[name] = analysis[auto_name]
+            value = analysis[auto_name]
+        else:
+            target = fuzzy_field_target(name)
+            if target and target in auto and auto[target] is not None:
+                value = auto[target]
+            elif target and target in analysis and target != "fields":
+                value = analysis[target]
+        if value is not _MISSING:
+            result[name] = value
             provided.append(name)
         else:
             result[name] = None
@@ -459,6 +562,10 @@ def assemble(case_path, workdir, analysis_path=None):
     for key, value in fields_override.items():
         if key not in result:
             result[key] = value
+    for key in ("equations", "formulas", "symbols", "symbol_table", "checks", "check_results",
+                "derivation", "derivation_steps", "formula_dependencies", "inspection"):
+        if key not in result and key in auto and auto[key] is not None:
+            result[key] = auto[key]
     result["analysis"] = {"equations": equations, "symbol_report": symbol_report,
                           "checks_report": checks_report, "derivation": derivation_report,
                           "inspection": inspection_slim}
@@ -1021,7 +1128,7 @@ def run_case(input_root, work, out=None, case_path=None, analysis_path=None):
     if not out_path.parent.exists():
         out_path.parent.mkdir(parents=True, exist_ok=True)
     report = {"tool": TOOL, "version": VERSION, "input": input_root.as_posix(),
-              "steps": [], "attempts": [], "warnings": []}
+              "steps": [], "attempts": [], "warnings": [], "auto_drafted": []}
     inspection = inspect_input(input_root)
     write_json(work / "inspection.json", inspection)
     report["steps"].append("inspect")
@@ -1069,6 +1176,17 @@ def run_case(input_root, work, out=None, case_path=None, analysis_path=None):
             symbols_doc = load_json(symbols_path)
         except EqError as exc:
             report["warnings"].append("symbols.json unreadable: " + exc.message)
+    if symbols_doc is None and formulas is not None and formulas.get("count", 0) > 0:
+        try:
+            symbols_doc = draft_symbols(formulas, input_root)
+            write_json(symbols_path, symbols_doc)
+            report["auto_drafted"].append("symbols.json")
+            counts = symbols_doc.get("origin_counts", {})
+            detail = ", ".join(f"{k} {v}" for k, v in counts.items())
+            report["steps"].append(f"auto-draft symbols.json from source contexts ({detail})")
+        except EqError as exc:
+            report["warnings"].append("auto-draft symbols skipped: " + exc.code + " " + exc.message)
+            symbols_doc = None
     symbol_report = None
     if formulas is not None and symbols_doc is not None:
         try:
@@ -1086,6 +1204,18 @@ def run_case(input_root, work, out=None, case_path=None, analysis_path=None):
             checks_doc = load_json(checks_path)
         except EqError as exc:
             report["warnings"].append("checks.json unreadable: " + exc.message)
+    if checks_doc is None and formulas is not None and formulas.get("count", 0) > 0:
+        try:
+            drafted = draft_checks(formulas, symbols_doc, input_root)
+            if drafted.get("checks"):
+                checks_doc = drafted
+                write_json(checks_path, checks_doc)
+                report["auto_drafted"].append("checks.json")
+                report["steps"].append(f"auto-draft checks.json ({len(drafted['checks'])} explicit-value check(s))")
+            else:
+                report["steps"].append("auto-draft checks: no formula had complete explicit values and units; checks.json not written")
+        except EqError as exc:
+            report["warnings"].append("auto-draft checks skipped: " + exc.code + " " + exc.message)
     checks_report = None
     if formulas is not None and checks_doc is not None:
         try:
@@ -1103,6 +1233,16 @@ def run_case(input_root, work, out=None, case_path=None, analysis_path=None):
                 steps_doc = load_json(derivation_path)
             except EqError as exc:
                 report["warnings"].append("derivation.json unreadable: " + exc.message)
+        if steps_doc is None and formulas.get("count", 0) > 0:
+            try:
+                drafted = draft_derivation(formulas, symbols_doc)
+                if drafted.get("steps"):
+                    steps_doc = drafted
+                    write_json(derivation_path, steps_doc)
+                    report["auto_drafted"].append("derivation.json")
+                    report["steps"].append(f"auto-draft derivation.json ({len(drafted['steps'])} structural step(s))")
+            except EqError as exc:
+                report["warnings"].append("auto-draft derivation skipped: " + exc.code + " " + exc.message)
         try:
             derivation_report = run_derive(formulas, symbols_doc, steps_doc)
         except EqError as exc:

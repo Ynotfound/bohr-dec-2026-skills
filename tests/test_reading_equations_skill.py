@@ -21,6 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import eq_core  # noqa: E402
 import eq_derive  # noqa: E402
+import eq_draft  # noqa: E402
 import eq_eval  # noqa: E402
 import eq_flow  # noqa: E402
 import eq_mathml  # noqa: E402
@@ -1413,6 +1414,209 @@ class RunAndContextsTests(unittest.TestCase):
             proc2 = run_cli("contexts", inp)
             self.assertEqual(proc2.returncode, 2)
             self.assertEqual(json.loads(proc2.stdout)["error"], "E_NO_SYMBOLS")
+
+
+class DraftAndAliasTests(unittest.TestCase):
+    def _synthetic_input(self, td):
+        inp = Path(td) / "input"
+        (inp / "artifacts").mkdir(parents=True, exist_ok=True)
+        xml = "\n".join([
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            "<article>",
+            "  <p>Synthetic force note.</p>",
+            '  <disp-formula id="eq-0001"><label>(1)</label><math><mrow><mi>F</mi><mo>=</mo><mi>m</mi><mi>a</mi></mrow></math></disp-formula>',
+            "</article>",
+        ])
+        (inp / "artifacts" / "source-formulas.txt").write_text(xml + "\n", encoding="utf-8")
+        (inp / "artifacts" / "notes.txt").write_text(
+            "The net force follows equation (1), where F is the net force applied to the body.\n"
+            "Measured values: m = 2.0 kg, a = 3.0 m/s^2, F = 6.0 N.\n", encoding="utf-8")
+        write_json(inp / "case.json", {
+            "case_id": 7,
+            "output_contract": {"fields": "summary, parsed_equations_latex, symbol_dictionary, "
+                                          "substitution_results, change_records, status, sources"}})
+        return inp
+
+    def test_draft_symbols_origins_units_and_conflicts(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = td / "input"
+            (inp / "artifacts").mkdir(parents=True)
+            (inp / "artifacts" / "notes.txt").write_text(
+                "Equation (1) models the net force, where F is the net force applied to the body.\n"
+                "Measured values: m = 2.0 kg, a = 3.0 m/s^2, c = 1 m, c = 2 m, t = 4.0 s, F = 6.0 N.\n", encoding="utf-8")
+            formulas = extract_inline([("eq-1", "<mrow><mi>F</mi><mo>=</mo><mi>m</mi><mi>a</mi><mo>+</mo><mi>c</mi><mo>+</mo><mi>t</mi><mo>+</mo><mi>z</mi></mrow>")])
+            doc = eq_draft.draft_symbols(formulas, inp)
+            self.assertTrue(doc["auto_draft"])
+            table = {e["symbol"]: e for e in doc["symbols"]}
+            self.assertEqual(table["F"]["origin"], "stated")
+            self.assertIn("net force applied to the body", table["F"]["definition"])
+            self.assertEqual(table["F"]["unit"], "N")
+            self.assertEqual(table["F"]["locator"]["file"], "artifacts/notes.txt")
+            self.assertTrue(table["F"]["locator"]["quote"].startswith("Equation (1)"))
+            self.assertEqual(table["m"]["origin"], "inferred")
+            self.assertIn("not explicitly defined", table["m"]["definition"])
+            self.assertEqual(table["m"]["example_value"]["value"], "2.0")
+            self.assertEqual(table["t"]["unit"], "s")
+            self.assertEqual(table["z"]["origin"], "unspecified")
+            self.assertIn("appears in", table["z"]["definition"])
+            self.assertEqual(table["z"]["source_ids"], ["eq-1"])
+            self.assertIn("conflicting", table["c"]["value_note"])
+            self.assertEqual(doc["origin_counts"], {"stated": 1, "inferred": 4, "common_knowledge": 0, "unspecified": 1})
+            rep = eq_symbols.check_symbols(formulas, doc)
+            self.assertEqual(rep["counts"]["error"], 0)
+
+    def test_draft_checks_from_text_and_csv(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = td / "input"
+            (inp / "artifacts").mkdir(parents=True)
+            formulas = extract_inline([
+                ("eq-v", "<mrow><mi>v</mi><mo>=</mo><mfrac><mi>d</mi><mi>t</mi></mfrac></mrow>"),
+                ("eq-u", "<mrow><mi>u</mi><mo>=</mo><mn>2</mn><mi>x</mi></mrow>"),
+            ])
+            (inp / "artifacts" / "values.csv").write_text(
+                "symbol,value,unit,note\nd,12.0,m,measured distance\nt,4.0,s,measured time\n", encoding="utf-8")
+            doc = eq_draft.draft_checks(formulas, None, inp)
+            self.assertTrue(doc["auto_draft"])
+            self.assertEqual([c["id"] for c in doc["checks"]], ["auto-eq-v"])
+            check = doc["checks"][0]
+            self.assertEqual(sorted(check["assignments"]), ["d", "t"])
+            self.assertEqual(check["assignments"]["d"], {"value": "12.0", "unit": "m", "evidence": "artifacts/values.csv#row-2"})
+            self.assertEqual(check["assignments"]["t"]["evidence"], "artifacts/values.csv#row-3")
+            self.assertEqual(doc["skipped"][0]["source_id"], "eq-u")
+            self.assertIn("x", doc["skipped"][0]["reason"])
+            rep = eq_eval.run_checks(formulas, doc, None)
+            self.assertEqual(rep["counts"].get("error", 0), 0)
+            rec = rep["checks"][0]
+            self.assertEqual(rec["status"], "computed")
+            self.assertEqual(rec["computed"]["value"], "3")
+            self.assertIsNone(rec["passed"])
+
+    def test_draft_derivation_consistent_and_dependencies(self):
+        with temp_dir() as td:
+            p = save_formulas(td, [("eq-b", "<mrow><mi>b</mi><mo>=</mo><mn>2</mn><mi>a</mi></mrow>"),
+                                   ("eq-c", "<mrow><mi>c</mi><mo>=</mo><mi>b</mi><mo>+</mo><mn>1</mn></mrow>")])
+            formulas = eq_mathml.extract_formulas(p, "f.xml")
+            doc = eq_draft.draft_derivation(formulas)
+            self.assertTrue(doc["auto_draft"])
+            self.assertEqual([s["id"] for s in doc["steps"]], ["f01", "f02", "d01"])
+            dep = doc["steps"][2]
+            self.assertEqual(dep["uses_formulas"], ["eq-b", "eq-c"])
+            self.assertEqual(dep["symbols"], ["b"])
+            self.assertIn("eq-c", dep["locator"])
+            rep = eq_derive.run_derive(formulas, None, doc)
+            self.assertEqual((rep["status"], rep["steps"]["counts"]), ("consistent", {"error": 0, "warning": 0}))
+
+
+class DraftRunAndLocatorTests(unittest.TestCase):
+    def _input(self, td):
+        inp = Path(td) / "input"
+        (inp / "artifacts").mkdir(parents=True, exist_ok=True)
+        xml = "\n".join([
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            "<article>",
+            "  <p>Synthetic force note.</p>",
+            '  <disp-formula id="eq-0001"><label>(1)</label><math><mrow><mi>F</mi><mo>=</mo><mi>m</mi><mi>a</mi></mrow></math></disp-formula>',
+            "</article>",
+        ])
+        (inp / "artifacts" / "source-formulas.txt").write_text(xml + "\n", encoding="utf-8")
+        (inp / "artifacts" / "notes.txt").write_text(
+            "The net force follows equation (1), where F is the net force applied to the body.\n"
+            "Measured values: m = 2.0 kg, a = 3.0 m/s^2, F = 6.0 N.\n", encoding="utf-8")
+        write_json(inp / "case.json", {
+            "case_id": 7,
+            "output_contract": {"fields": "summary, parsed_equations_latex, symbol_dictionary, "
+                                          "substitution_results, change_records, status, sources"}})
+        return inp
+
+    def test_run_case_auto_drafts_and_fuzzy_contract(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = self._input(td)
+            work = td / "work"
+            first = eq_flow.run_case(inp, work, work / "result.json")
+            res = first["result"]
+            self.assertEqual(first["report"]["auto_drafted"], ["symbols.json", "checks.json", "derivation.json"])
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["contract_check"]["missing_fields"], [])
+            self.assertIsInstance(res["case_id"], str)
+            eqs = res["parsed_equations_latex"]
+            self.assertEqual(len(eqs), 1)
+            self.assertEqual(eqs, res["equations"])
+            self.assertEqual(eqs[0]["line"], 4)
+            self.assertEqual(eqs[0]["locator"], {"file": "artifacts/source-formulas.txt", "line": 4,
+                                                 "source_id": "eq-0001", "label": "(1)"})
+            self.assertEqual(res["evidence"][0]["line"], 4)
+            table = {e["symbol"]: e for e in res["symbol_dictionary"]["table"]}
+            self.assertEqual(table["F"]["origin"], "stated")
+            self.assertEqual(res["symbols"], res["symbol_dictionary"])
+            self.assertEqual(res["substitution_results"]["count"], 1)
+            self.assertEqual(res["substitution_results"]["checks"][0]["status"], "computed")
+            self.assertEqual(res["checks"]["count"], 1)
+            self.assertTrue(any("auto-drafted" in c["detail"] for c in res["change_records"] if c["step"] == "symbols"))
+            self.assertTrue(any("auto-drafted" in c["detail"] for c in res["change_log"] if c["step"] == "derive"))
+            joined = " ".join(res["uncertainty"])
+            for token in ("symbol table was auto-drafted", "numeric checks were auto-drafted",
+                          "derivation steps were auto-drafted"):
+                self.assertIn(token, joined)
+            self.assertTrue(first["report"]["check_result"]["ok"], first["report"]["check_result"]["problems"])
+            rep = eq_flow.verify_work(work, inp)
+            self.assertTrue(rep["ok"], rep["problems"])
+            second = eq_flow.run_case(inp, td / "work2", td / "work2" / "result.json")
+            self.assertEqual(canon(second["result"]), canon(res))
+            proc = run_cli("run", inp, "--work", td / "work3", "--out", td / "out3" / "result.json")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["auto_drafted"], ["symbols.json", "checks.json", "derivation.json"])
+
+    def test_contract_fuzzy_aliases_and_unknown_field(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = self._input(td)
+            work = td / "work"
+            eq_flow.run_case(inp, work, work / "result.json")
+            case2 = {"case_id": "fuzzy-2",
+                     "outputContract": "summary, equation_latex_table, variable_dictionary, "
+                                       "substitution_results, change_log_entries, final_verdict, status"}
+            write_json(td / "case2.json", case2)
+            res = eq_flow.assemble(td / "case2.json", work)
+            self.assertEqual(res["contract_check"]["contract_source"], "outputContract")
+            self.assertEqual(res["contract_check"]["missing_fields"], ["final_verdict"])
+            self.assertIsNone(res["final_verdict"])
+            self.assertEqual(len(res["equation_latex_table"]), 1)
+            self.assertIn("report", res["variable_dictionary"])
+            self.assertEqual(res["substitution_results"]["count"], 1)
+            self.assertTrue(any(c["step"] == "derive" for c in res["change_log_entries"]))
+            case3 = {"case_id": "fuzzy-3", "result_schema": "summary, status"}
+            write_json(td / "case3.json", case3)
+            res3 = eq_flow.assemble(td / "case3.json", work)
+            self.assertEqual(res3["contract_check"]["required_fields"], ["summary", "status"])
+            self.assertEqual(res3["contract_check"]["contract_source"], "result_schema")
+            self.assertEqual(res3["contract_check"]["missing_fields"], [])
+
+    def test_extract_line_locators(self):
+        with temp_dir() as td:
+            td = Path(td)
+            p = td / "a.xml"
+            p.write_text("\n".join([
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                "<formulas>",
+                '<formula id="f1"><label>(1)</label><math><mi>a</mi></math></formula>',
+                '<formula id="f1"><label>(2)</label><math><mi>b</mi></math></formula>',
+                '<formula id="f2">',
+                '  <label>(3)</label>',
+                '  <math><mi>c</mi></math>',
+                '</formula>',
+                '</formulas>',
+            ]) + "\n", encoding="utf-8")
+            doc = eq_mathml.extract_formulas(p, "a.xml")
+            lines = {e["source_id"]: e.get("line") for e in doc["equations"]}
+            self.assertEqual(lines, {"f1": 3, "f1-2": 4, "f2": 5})
+            single = td / "b.xml"
+            single.write_text('<formulas><formula id="x1"><math><mi>a</mi></math></formula></formulas>', encoding="utf-8")
+            doc2 = eq_mathml.extract_formulas(single, "b.xml")
+            self.assertEqual(doc2["equations"][0]["line"], 1)
 
 
 if __name__ == "__main__":

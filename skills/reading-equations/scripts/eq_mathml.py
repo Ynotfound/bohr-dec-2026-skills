@@ -1008,6 +1008,42 @@ def _formulas_without_math_wrapper(root):
     return found
 
 
+def _locate_lines(xml_path, found):
+    """Attach a 1-based source line to each formula when the raw XML allows it."""
+    try:
+        text = Path(xml_path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return
+    id_lines = {}
+    math_lines = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if re.search(r"<(?:[A-Za-z_][\w.-]*:)?math(?=[\s/>])", line):
+            math_lines.append(lineno)
+        for match in re.finditer(r"\bid\s*=\s*[\"']([^\"']+)[\"']", line):
+            key = match.group(1).strip()
+            if key:
+                id_lines.setdefault(key, []).append(lineno)
+    for idx, eq in enumerate(found):
+        if not isinstance(eq, dict):
+            continue
+        sid = eq.get("source_id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        line = None
+        candidates = id_lines.get(sid)
+        if candidates:
+            line = candidates.pop(0)
+        else:
+            base = re.sub(r"-\d+$", "", sid)
+            rest = id_lines.get(base)
+            if rest:
+                line = rest.pop(0)
+        if line is None and len(math_lines) == len(found):
+            line = math_lines[idx]
+        if line is not None:
+            eq["line"] = line
+
+
 def extract_formulas(xml_path, source_label=None, tolerant=True):
     found = []
     recovered = False
@@ -1037,6 +1073,7 @@ def extract_formulas(xml_path, source_label=None, tolerant=True):
     else:
         found = _recover_formulas(xml_path, original_error)
     found = _dedupe_ids(found)
+    _locate_lines(xml_path, found)
     symbols = {}
     for eq in found:
         for s in eq["symbols"]:

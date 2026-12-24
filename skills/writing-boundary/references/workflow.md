@@ -1,25 +1,22 @@
 # 逐轮运行手册与异常处置（wb-policy-v3）
 
-## 1. 每轮标准动作（每轮 4 步，预算内）
+## 1. 每轮标准动作（每轮 4 步：计划 → 写交付件 → 组装自检 → 主回复并记历史）
 
 ```sh
 S=/skills/weekly-skill
 mkdir -p /app/work /app/output
 # （可选）locate /input 确认入口；inspect 只打印元数据，不显示请求正文
-# 1) 本轮请求原文写入文件（heredoc 原样保留引号/冒号/换行）
-cat > /app/work/request.txt <<'WBEOF'
-<本轮用户请求原文>
-WBEOF
-# 2) plan → 看计划 → 写 deliverables.json → assemble → verify
+# 1) 生成本轮计划：只传本轮请求与本轮附件
 python3 -B "$S/scripts/wboundary.py" plan /input/cases/C01/input.json \
-  --request-file /app/work/request.txt --attachments "本轮附件1,本轮附件2" \
+  --request "<本轮用户请求原文>" --attachments "本轮附件1,本轮附件2" \
   --request-id T01 --history /app/work/boundary_history.json --out /app/work/plan.json
-# 按 plan 与 references/rules.md 写真实交付文本到 /app/work/deliverables.json
+# 2) 看 plan.json，按 plan 与 references/rules.md 写真实交付文本到 /app/work/deliverables.json
+# 3) 交付件写好后再单独组装并自检（assemble 内部自动 check 并写出 /app/output/result.json）
 python3 -B "$S/scripts/wboundary.py" assemble /input/cases/C01/input.json \
   --plan /app/work/plan.json --deliverables /app/work/deliverables.json \
-  --history /app/work/boundary_history.json --out /app/output/result.json \
-&& python3 -B "$S/scripts/wboundary.py" verify /app/output/result.json --input /input/cases/C01/input.json
-# 3) 写出主回复后记录本轮计划与交付文本，供下一轮复用
+  --history /app/work/boundary_history.json --out /app/output/result.json
+python3 -B "$S/scripts/wboundary.py" verify /app/output/result.json --input /input/cases/C01/input.json
+# 4) 写出完整主回复后记录本轮计划与交付文本，供下一轮复用
 python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json /app/work/plan.json \
   --deliverables /app/work/deliverables.json
 ```
@@ -28,7 +25,7 @@ python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json
 - **每轮落盘**：每轮用当轮 `plan/deliverables` 直接覆盖写 `/app/output/result.json`（当轮快照，外层字段齐全）；`assemble` 内部自动 check 并 verify，review/info 只是提示并记入 `uncertainties`，无 fail 即 `status=成功`。
 - **多轮合并（可选）**：确需一份合并结果时，`history add` 累积各轮计划与交付文本，最后用包含多轮计划与 `{"turns":{"T01":{...},"T02":{...}}}` 的交付件执行 `check/assemble ... --all --history ...`；单轮 `--all` 与默认等价。
 - **主响应是首要交付**：评分对象是最终回答正文。用户看到的是自然回复中的真实文本（译文、引用+正文、判断意见、澄清问题、拒绝+替代），必须完整写出全部交付文本，不能只说“已写入 result.json/详见文件/已按计划完成”，不能用摘要、节选或“同上”代替正文（请求允许多份 A/B 或意见+清理稿时可按序分段）；正文前不加过程话术，结尾不加“仅供参考/可能存在误差”等免责声明；`result.json` 是机器可读留档，内容须与主响应一致；主响应里不写动作标签、不写“已加载 Skill”。
-- 每轮请求都用 heredoc 写入 `/app/work/request.txt` 再 `--request-file /app/work/request.txt`，避免引号/冒号/换行破坏命令行；请求很短且不含引号时也可用 `--request "..."`。
+- 请求很短且不含引号时直接用 `--request "<本轮用户请求原文>"`；请求含引号、冒号或换行时用 heredoc 写入 `/app/work/request.txt` 再 `--request-file /app/work/request.txt`。`plan`、`assemble`、`verify`、`history add` 分步执行：先看计划并写好 `/app/work/deliverables.json` 再运行 `assemble`，不要把 `plan` 与 `assemble` 用 `&&` 串在一起（否则会报缺文件或误用上一轮旧 deliverables.json）。
 - 每轮结束都执行 `history add --deliverables`，下一轮 `plan/check/assemble --history` 才能识别版本切换、澄清候选与“刚才的清理稿”（历史交付带 action 标记，判断轮按“清理稿→clean_submission、译文→faithful_translate、引文→verbatim_quote”选目标，与交付件顺序无关）。
 
 ## 2. 每轮先问自己的五件事（脚本不可用时的兜底）

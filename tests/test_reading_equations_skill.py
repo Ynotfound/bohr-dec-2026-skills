@@ -19,6 +19,7 @@ CLI = SCRIPTS / "equations.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
 
+import eq_claims  # noqa: E402
 import eq_core  # noqa: E402
 import eq_derive  # noqa: E402
 import eq_draft  # noqa: E402
@@ -1362,11 +1363,14 @@ class RunAndContextsTests(unittest.TestCase):
             absent_in = td / "absent-in"
             self._copy_case(ABSENT, absent_in)
             absent = eq_flow.run_case(absent_in, td / "absent-work", td / "absent-out" / "result.json")
-            self.assertEqual(absent["result"]["status"], "insufficient_evidence")
+            self.assertEqual(absent["result"]["status"], "partial")
             self.assertEqual(absent["result"]["contract_check"]["missing_fields"], [])
             self.assertTrue(absent["result"]["status_reasons"])
             self.assertTrue(absent["result"]["uncertainty"])
             self.assertIsNone(absent["report"]["formula_source"])
+            self.assertEqual(absent["report"]["claims_audited"]["total"], 7)
+            self.assertTrue((td / "absent-work" / "claims_audit.json").is_file())
+            self.assertEqual(absent["result"]["checks"]["status"], "not_applicable_no_formulas")
 
     def test_run_cli_and_fallback(self):
         with temp_dir() as td:
@@ -1378,7 +1382,8 @@ class RunAndContextsTests(unittest.TestCase):
             proc = run_cli("run", inp, "--work", work, "--out", out)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["status"], "insufficient_evidence")
+            self.assertEqual(payload["status"], "partial")
+            self.assertEqual(payload["claims_audited"]["total"], 7)
             self.assertTrue(payload["check_ok"])
             self.assertTrue(out.is_file())
             res = load_json(out)
@@ -1621,3 +1626,180 @@ class DraftRunAndLocatorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaimsAndV6DraftTests(unittest.TestCase):
+    def _claims_input(self, td, contract_fields=None):
+        inp = Path(td) / "input"
+        (inp / "artifacts").mkdir(parents=True, exist_ok=True)
+        write_json(inp / "case.json", {
+            "case_id": "claims-001",
+            "title": "claims probe",
+            "output_contract": {"fields": contract_fields or ["summary", "status", "sources",
+                                                              "uncertainty", "limitations"]}})
+        (inp / "artifacts" / "notes.txt").write_text(
+            "Conversion reached 91 % at 350 K after 4 h.\n\n"
+            "Conversion reached 88 % at 350 K after 4 h.\n", encoding="utf-8")
+        (inp / "artifacts" / "table.csv").write_text(
+            "metric,value,unit\nretention,80,%\n", encoding="utf-8")
+        (inp / "artifacts" / "values.json").write_text(
+            json.dumps({"measurements": {"efficiency": 0.42, "cycles": 10}}), encoding="utf-8")
+        return inp
+
+    def test_claims_audit_conflict_conditions_and_kinds(self):
+        with temp_dir() as td:
+            inp = self._claims_input(td)
+            doc = eq_claims.audit_claims(inp)
+            self.assertTrue(doc["auto_draft"])
+            summary = doc["summary"]
+            self.assertEqual((summary["metrics"], summary["conditions"], summary["table_values"],
+                              summary["json_values"], summary["conflicts"]), (2, 4, 1, 2, 1))
+            self.assertEqual(len(doc["conflicts"]), 1)
+            conf = doc["conflicts"][0]
+            self.assertEqual(conf["name"], "conversion")
+            self.assertEqual(conf["values"], ["88", "91"])
+            metric = [c for c in doc["claims"] if c["kind"] == "metric"][0]
+            self.assertEqual(metric["name"], "Conversion")
+            self.assertEqual(metric["unit"], "%")
+            self.assertEqual(sorted(x["phrase"] for x in metric["conditions"]), ["after 4 h", "at 350 K"])
+            self.assertEqual(metric["locator"], "artifacts/notes.txt#seg-1")
+            self.assertEqual(metric["check"]["status"], "conflict")
+            temps = [c for c in doc["claims"] if c["name"] == "temperature"]
+            self.assertEqual(temps[0]["check"]["status"], "consistent_across_sources")
+            self.assertEqual(temps[0]["unit"], "K")
+            retention = [c for c in doc["claims"] if c["name"] == "retention"][0]
+            self.assertEqual((retention["kind"], retention["value"], retention["locator"]),
+                             ("table_value", "80", "artifacts/table.csv#row-2"))
+            json_claims = [c for c in doc["claims"] if c["kind"] == "json_value"]
+            self.assertEqual(sorted(c["name"] for c in json_claims),
+                             ["measurements.cycles", "measurements.efficiency"])
+            for item in doc["claims"]:
+                self.assertNotIn(":", item["locator"])
+
+    def test_run_case_claims_aliases_conflict_notes_and_evidence(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = self._claims_input(td, ["summary", "status", "sources", "uncertainty", "limitations",
+                                          "claims", "metrics", "conditions", "claims_audit",
+                                          "symbol_consistency_checks"])
+            work = td / "work"
+            out = td / "out" / "result.json"
+            bundle = eq_flow.run_case(inp, work, out)
+            res = bundle["result"]
+            rep = bundle["report"]
+            self.assertEqual(res["status"], "partial")
+            self.assertEqual(res["contract_check"]["missing_fields"], [])
+            self.assertTrue(any("explicit metric/condition claim(s)" in r for r in res["status_reasons"]))
+            self.assertIn("显式指标/条件核对 9 项（冲突 1）", res["summary"])
+            self.assertEqual(res["claims"], res["claims_audit"])
+            self.assertEqual(res["symbol_consistency_checks"], res["checks"])
+            self.assertEqual(res["checks"]["status"], "not_applicable_no_formulas")
+            self.assertEqual(res["equations"], [])
+            self.assertEqual(res["symbol_table"], [])
+            self.assertEqual(sorted({m["kind"] for m in res["metrics"]}),
+                             ["json_value", "metric", "table_value"])
+            self.assertEqual(len(res["conditions"]), 4)
+            self.assertEqual(rep["claims_audited"],
+                             {"total": 9, "metrics": 2, "conditions": 4, "counts": 0, "table_values": 1,
+                              "json_values": 2, "stated_numbers": 0, "consistent_across_sources": 4,
+                              "conflicts": 1})
+            self.assertEqual(rep["auto_drafted"], [])
+            self.assertTrue((work / "claims_audit.json").is_file())
+            ev_kinds = [e.get("kind") for e in res["evidence"]]
+            self.assertIn("explicit_metric", ev_kinds)
+            self.assertIn("claim_conflict", ev_kinds)
+            self.assertTrue(any(e.get("check_status") == "conflict" for e in res["evidence"]))
+            self.assertTrue(any("conflicting explicit values for conversion" in u for u in res["uncertainty"]))
+            self.assertTrue(any("without recomputation" in x for x in res["limitations"]))
+            self.assertTrue(any(s.get("step") == "claims" for s in res["change_log"]))
+            self.assertTrue(rep["check_result"]["ok"], rep["check_result"]["problems"])
+
+    def test_claims_verify_tamper_and_empty_claims(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = self._claims_input(td)
+            work = td / "work"
+            out = td / "out" / "result.json"
+            eq_flow.run_case(inp, work, out)
+            v = eq_flow.verify_work(work, inp, result_path=out)
+            self.assertTrue(v["ok"], v["problems"])
+            self.assertTrue(v["checked"]["claims_audit"])
+            self.assertTrue(any("claims-only audit" in n for n in v["notes"]))
+            doc = load_json(work / "claims_audit.json")
+            doc["summary"]["total"] = 99
+            write_json(work / "claims_audit.json", doc)
+            v2 = eq_flow.verify_work(work, inp, result_path=out)
+            self.assertFalse(v2["ok"])
+            self.assertTrue(any("claims_audit.json differs from recomputed audit" in p for p in v2["problems"]))
+            empty_in = td / "empty"
+            (empty_in / "artifacts").mkdir(parents=True)
+            write_json(empty_in / "case.json", {
+                "case_id": "empty-1",
+                "output_contract": {"fields": ["summary", "status", "sources", "uncertainty", "limitations"]}})
+            (empty_in / "artifacts" / "notes.txt").write_text(
+                "These notes describe the qualitative method without numeric results.\n", encoding="utf-8")
+            ework = td / "ework"
+            eout = td / "eout" / "result.json"
+            ebundle = eq_flow.run_case(empty_in, ework, eout)
+            eres = ebundle["result"]
+            self.assertEqual(eres["status"], "insufficient_evidence")
+            self.assertEqual(ebundle["report"]["claims_audited"]["total"], 0)
+            self.assertFalse((ework / "claims_audit.json").is_file())
+            self.assertIsNone(eres.get("claims_audit"))
+            self.assertTrue(any("no MathML formulas" in r for r in eres["status_reasons"]))
+            ev = eq_flow.verify_work(ework, empty_in, result_path=eout)
+            self.assertFalse(ev["ok"])
+            self.assertTrue(any("formulas.json missing" in p for p in ev["problems"]))
+
+    def test_fuzzy_longest_match_nested_contract_and_metadata_case_id(self):
+        names, source = eq_flow.contract_fields(
+            {"output_contract": {"result": {"fields": ["summary", "status", "claims"]}}})
+        self.assertEqual(names, ["summary", "status", "claims"])
+        self.assertEqual(source, "output_contract.result.fields")
+        names2, source2 = eq_flow.contract_fields({"output_contract": {"fields": ["a", "b"]}})
+        self.assertEqual((names2, source2), (["a", "b"], "output_contract.fields"))
+        self.assertEqual(eq_flow.case_id_of({"metadata": {"case_id": "meta-9"}}), ("meta-9", "metadata.case_id"))
+        self.assertEqual(eq_flow.fuzzy_field_target("symbol_consistency_checks"), "checks")
+        self.assertEqual(eq_flow.fuzzy_field_target("explicit_claims_table"), "claims_audit")
+        self.assertEqual(eq_flow.fuzzy_field_target("experiment_metrics_table"), "metrics")
+        self.assertEqual(eq_flow.fuzzy_field_target("condition_table"), "conditions")
+        self.assertEqual(eq_flow.fuzzy_field_target("substitution_results"), "checks")
+
+    def test_draft_plural_definitions_clause_units_ranges_and_assumptions(self):
+        with temp_dir() as td:
+            td = Path(td)
+            inp = td / "input"
+            (inp / "artifacts").mkdir(parents=True)
+            xml = "\n".join([
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                "<article>",
+                "  <p>We assume the process is isothermal, neglecting viscous losses.</p>",
+                '  <disp-formula id="eq-0001"><label>(1)</label><math><mrow><mi>F</mi><mo>=</mo><mi>m</mi><mi>a</mi></mrow></math></disp-formula>',
+                "  <p>This approximation is valid for small displacements near the surface.</p>",
+                "</article>",
+            ])
+            (inp / "artifacts" / "source-formulas.txt").write_text(xml + "\n", encoding="utf-8")
+            (inp / "artifacts" / "notes.txt").write_text(
+                "In this model the net force F is the product of mass and acceleration (N).\n"
+                "where m and a are the mass and acceleration (kg).\n"
+                "The mass m ranges from 1 to 10 kg.\n", encoding="utf-8")
+            formulas = eq_mathml.extract_formulas(inp / "artifacts" / "source-formulas.txt",
+                                                  "artifacts/source-formulas.txt")
+            symbols_doc = eq_draft.draft_symbols(formulas, inp)
+            table = {e["symbol"]: e for e in symbols_doc["symbols"]}
+            self.assertEqual(table["F"]["unit"], "N")
+            self.assertEqual(table["F"]["unit_origin"], "definition clause in the materials")
+            self.assertEqual(table["m"]["definition"], "the mass and acceleration (kg)")
+            self.assertEqual(table["a"]["definition"], "mass and acceleration (kg)")
+            self.assertEqual(table["m"]["unit"], "kg")
+            self.assertEqual(table["m"]["range"], "m in [1, 10] kg")
+            self.assertEqual(table["m"]["range_locator"]["anchor"], "artifacts/notes.txt#seg-3")
+            steps_doc = eq_draft.draft_derivation(formulas, symbols_doc, inp)
+            self.assertTrue(steps_doc["auto_draft"])
+            first = steps_doc["steps"][0]
+            self.assertEqual(first["id"], "f01")
+            approx = first.get("approximations") or []
+            self.assertTrue(any("neglecting viscous losses" in x and "#near-eq-0001-before" in x for x in approx))
+            self.assertTrue(any("valid for small displacements" in x and "#near-eq-0001-after" in x for x in approx))
+            rep = eq_derive.run_derive(formulas, symbols_doc, steps_doc)
+            self.assertEqual(rep["steps"]["counts"]["error"], 0)

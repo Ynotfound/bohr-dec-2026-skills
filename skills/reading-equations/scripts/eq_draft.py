@@ -331,29 +331,107 @@ def _unit_for(symbol, segments, assignment):
     return None
 
 
-def _definition_from_contexts(symbol, contexts):
+DEF_VERBS = (r"(?:are defined as|are denot(?:ed|ing)|is defined as|is denot(?:ed|ing)|denotes|denote|"
+             r"represents|represent|stands for|stand for|refers to|refer to|is called|are called|"
+             r"is given by|is given as|is defined by|is calculated as|is calculated from|"
+             r"is obtained from|is obtained as|is expressed as|is expressed by|is written as|"
+             r"is modeled as|is modelled as|is taken as|is treated as|is the|is a|is an|"
+             r"are the|are a|are an|are|is)")
+
+
+def _clean_clause(raw):
+    clause = norm_space(raw).strip(" ,;:…")
+    if len(clause) < 4 or not re.match(r"[A-Za-z]", clause):
+        return None
+    if BAD_CLAUSE_RE.match(clause):
+        return None
+    return clause[:220]
+
+
+def _definition_from_contexts(symbol, contexts, segments=None):
     body = _symbol_body(symbol)
     if not body:
         return None
-    verbs = (r"(?:is defined as|is denot(?:ed|ing)|denotes|represents|stands for|refers to|"
-             r"is the|is a|is an)")
+    paren = r"\s*(?:\([^)]{1,30}\)\s*)?"
+    clause = r"([^.;\n]{4,220})"
+    lead = r"(?i)\b(?:where|with|here|in which)\s+"
+    names = r"[A-Za-z0-9_\-\u0370-\u03ff\s,/]{0,60}?"
+    word = r"[A-Za-z0-9_\-\u0370-\u03ff]{1,30}"
     patterns = (
-        re.compile(r"(?i)\b(?:where|with|here|in which)\s+" + body + r"\s+" + verbs + r"\s+([^.;\n]{4,220})"),
-        re.compile(r"(?i)(?<![A-Za-z0-9_])" + body + r"\s+" + verbs + r"\s+([^.;\n]{4,220})"),
+        re.compile(lead + body + paren + DEF_VERBS + r"\s+" + clause),
+        re.compile(lead + names + r"\band\s+" + body + paren + DEF_VERBS + r"\s+" + clause),
+        re.compile(lead + body + r"\s*(?:,\s*|\s+and\s+)" + word + r"\s+(?:are|is)\s+" + clause),
+        re.compile(r"(?i)(?<![A-Za-z0-9_])" + body + paren + DEF_VERBS + r"\s+" + clause),
     )
-    for ctx in contexts:
-        snippet = ctx.get("snippet", "")
-        for rx in patterns:
-            m = rx.search(snippet)
+
+    def scan(items, order):
+        for item in items or []:
+            if isinstance(item, tuple):
+                file, locator, raw = item[0], item[1], item[2]
+            else:
+                file, locator, raw = item.get("file"), item.get("locator"), item.get("snippet", "")
+            if not isinstance(raw, str):
+                continue
+            for idx in order:
+                m = patterns[idx].search(raw)
+                if not m:
+                    continue
+                text = _clean_clause(m.group(1))
+                if not text:
+                    continue
+                quote = norm_space(raw)[:240] if isinstance(item, tuple) else raw[:240]
+                return {"text": text, "file": file, "locator": locator, "quote": quote}
+        return None
+
+    hit = scan(segments, (0, 1, 2)) if segments else None
+    if hit is None:
+        hit = scan(contexts, (0, 1, 2))
+    if hit is None:
+        hit = scan(contexts, (3,))
+    if hit is None and segments:
+        hit = scan(segments[:60], (3,))
+    return hit
+
+
+def _unit_in_clause(clause):
+    if not isinstance(clause, str):
+        return None
+    cands = []
+    for m in re.finditer(r"\(([^()]{1,30})\)", clause):
+        u = _clean_unit(m.group(1))
+        if u and u not in cands:
+            cands.append(u)
+    return cands[0] if len(cands) == 1 else None
+
+
+def _range_for(symbol, segments):
+    body = _symbol_body(symbol)
+    if not body or not segments:
+        return None
+    num = r"[+\-−]?\d+(?:\.\d+)?"
+    rxs = (
+        re.compile(r"(?<![A-Za-z0-9_])" + body + r"\s*(?:∈|\\in)\s*(\[[^\[\]]{1,40}\]|\([^()]{1,40}\))"),
+        re.compile(r"(?i)(?<![A-Za-z0-9_])" + body + r"\s+(?:ranges?\s+from|ranging\s+from|varies\s+from|"
+                   r"varies\s+between|is\s+in\s+the\s+range|lies?\s+in\s+the\s+range|in\s+the\s+range|"
+                   r"between|from)\s+(" + num + r")\s*(?:to|and|[-–—])\s*(" + num + r")"
+                   r"\s*([A-Za-zµμΩÅ°%][A-Za-z0-9µμΩÅ°%/*^·\-]{0,10})?"),
+        re.compile(r"(?<![A-Za-z0-9_])" + body + r"\s*(>=|<=|≥|≤|>|<|\\ge|\\le|\\geq|\\leq)\s*(" + num + r")"),
+    )
+    ops = {"\\ge": ">=", "\\geq": ">=", "\\le": "<=", "\\leq": "<=", "≥": ">=", "≤": "<="}
+    for idx, rx in enumerate(rxs):
+        for file, locator, plain in segments:
+            m = rx.search(plain)
             if not m:
                 continue
-            clause = norm_space(m.group(1)).strip(" ,;:…")
-            if len(clause) < 4 or not re.match(r"[A-Za-z]", clause):
-                continue
-            if BAD_CLAUSE_RE.match(clause):
-                continue
-            return {"text": clause[:220], "file": ctx["file"], "locator": ctx["locator"],
-                    "quote": snippet[:240]}
+            snippet = plain[max(0, m.start() - 60):m.end() + 60].strip()
+            if idx == 0:
+                text = f"{symbol} in {m.group(1)}"
+            elif idx == 1:
+                unit = _clean_unit(m.group(3)) if m.group(3) else None
+                text = f"{symbol} in [{m.group(1)}, {m.group(2)}]" + (f" {unit}" if unit else "")
+            else:
+                text = f"{symbol} {ops.get(m.group(1), m.group(1))} {m.group(2)}"
+            return {"text": text, "file": file, "anchor": locator, "quote": snippet[:200]}
     return None
 
 
@@ -375,11 +453,19 @@ def draft_symbols(formulas, input_root):
             continue
         contexts = _contexts_for(sym, segments)
         assignment = _assignments_for(sym, segments, rows)
-        defn = _definition_from_contexts(sym, contexts)
+        defn = _definition_from_contexts(sym, contexts, segments)
         entry = {"symbol": sym, "range": "not stated in the provided materials", "source_ids": eq_ids}
+        rng = _range_for(sym, segments)
+        if rng:
+            entry["range"] = rng["text"]
+            entry["range_locator"] = {"file": rng["file"], "anchor": rng["anchor"], "quote": rng["quote"]}
         unit = _unit_for(sym, segments, assignment)
+        if not unit and defn:
+            unit = _unit_in_clause(defn["text"])
         if unit:
             entry["unit"] = unit
+            if defn and not assignment.get("unit"):
+                entry["unit_origin"] = "definition clause in the materials"
         if defn:
             entry["definition"] = defn["text"]
             entry["origin"] = "stated"
@@ -512,7 +598,91 @@ def _eq_locator(formulas, eq):
     return loc
 
 
-def draft_derivation(formulas, symbols_doc=None):
+CUE_RE = re.compile(
+    r"(?i)\b(assum\w*|neglect\w*|approximat\w*|approx\.|in the limit|limit of|"
+    r"valid (?:for|when|if|in)|provided that|for small|for large|treat(?:ed)? as|"
+    r"steady[- ]state|equilibrium|isothermal|adiabatic|constant (?:temperature|pressure|"
+    r"volume|density|rate)|boundary conditions?|under (?:the )?(?:condition|assumption)s?|"
+    r"small[- ]angle|first[- ]order|dilute|monodisperse|incompressible|ideal gas|"
+    r"low[- ](?:density|concentration|reynolds)|non[- ]?interacting)\b")
+APPROX_CUE = re.compile(
+    r"(?i)(approximat\w*|approx\.|neglect\w*|in the limit|limit of|first[- ]order|"
+    r"small[- ]angle|dilute|low[- ]|for small|for large|treat(?:ed)? as)")
+BOUNDARY_CUE = re.compile(
+    r"(?i)(boundary conditions?|valid (?:for|when|if|in)|provided that|range of|"
+    r"applies? (?:to|for)|under (?:the )?conditions?)\b")
+
+
+def _split_sentences(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?。！？])\s+", text or "") if s and s.strip()]
+
+
+def _near_formula_sentences(formulas, input_root, eq):
+    src = formulas.get("source") if isinstance(formulas.get("source"), dict) else {}
+    rel = src.get("file")
+    sid = str(eq.get("source_id") or "")
+    label = str(eq.get("label") or "").strip().strip("()[]")
+    out = []
+    if not isinstance(rel, str) or not rel or not sid:
+        return out
+    try:
+        text = _read_lenient(Path(input_root) / rel)
+    except Exception:
+        text = ""
+    if text:
+        m = None
+        cands = [sid]
+        base = re.sub(r"-\d+$", "", sid)
+        if base and base != sid:
+            cands.append(base)
+        for cand in cands:
+            m = re.search(r"id\s*=\s*[\"']" + re.escape(cand) + r"[\"']", text)
+            if m:
+                break
+            m = None
+        if m is not None:
+            start = text.rfind("<", 0, m.start())
+            tag_m = re.match(r"<([A-Za-z_][\w:.\-]*)", text[start:start + 120]) if start >= 0 else None
+            after_start = text.find(">", m.end())
+            close = after_start + 1 if after_start >= 0 else m.end()
+            if tag_m:
+                close_m = re.search(r"</" + re.escape(tag_m.group(1)) + r"\s*>", text[close:close + 40000])
+                if close_m:
+                    close = close + close_m.end()
+            before = _strip_markup(text[max(0, start - 2500):start])
+            after = _strip_markup(text[close:close + 2500])
+            picks = [("before", s) for s in _split_sentences(before)[-2:]]
+            picks += [("after", s) for s in _split_sentences(after)[:3]]
+            for side, sent in picks:
+                s = norm_space(sent)
+                if 15 <= len(s) <= 400 and CUE_RE.search(s):
+                    out.append({"text": s[:240], "locator": f"{rel}#near-{sid}-{side}"})
+    if len(out) < 3 and label:
+        ref = re.compile(r"(?i)(?:\(|\[|\bequation\s*\(?|\beq\.?\s*\()\s*" + re.escape(label) + r"\s*\)")
+        try:
+            segments, _rows = _gather_text(formulas, input_root)
+        except Exception:
+            segments = []
+        for _rel, locator, plain in segments:
+            if len(out) >= 3:
+                break
+            for sent in _split_sentences(plain):
+                s = norm_space(sent)
+                if len(out) >= 3:
+                    break
+                if 15 <= len(s) <= 400 and ref.search(s) and CUE_RE.search(s):
+                    out.append({"text": s[:240], "locator": locator + "-context"})
+    seen = set()
+    uniq = []
+    for item in out:
+        if item["text"] in seen:
+            continue
+        seen.add(item["text"])
+        uniq.append(item)
+    return uniq[:3]
+
+
+def draft_derivation(formulas, symbols_doc=None, input_root=None):
     from eq_derive import build_dependency_graph
     if not isinstance(formulas, dict) or not isinstance(formulas.get("equations"), list):
         raise EqError("E_BAD_FORMULAS", "formulas document must come from extract (missing equations list)")
@@ -535,14 +705,27 @@ def draft_derivation(formulas, symbols_doc=None):
         claim = f"Source equation {display} states {expr}" if expr else f"Source equation {display} is used as stated"
         syms = sorted({s for s in ([node.get("defines")] if node.get("defines") else []) + list(node.get("uses") or [])
                        if s and s not in CONSTANTS})
+        assumptions, approximations, boundaries = [], [], []
+        if input_root is not None:
+            try:
+                for item in _near_formula_sentences(formulas, input_root, eq):
+                    line = f"{item['text']} [{item['locator']}]"
+                    if APPROX_CUE.search(item["text"]):
+                        approximations.append(line)
+                    elif BOUNDARY_CUE.search(item["text"]):
+                        boundaries.append(line)
+                    else:
+                        assumptions.append(line)
+            except Exception:
+                assumptions, approximations, boundaries = [], [], []
         steps.append({
             "id": f"f{pos:02d}",
             "claim": claim[:300],
             "uses_formulas": [sid],
             "symbols": syms,
-            "assumptions": [],
-            "approximations": [],
-            "boundary_conditions": [],
+            "assumptions": assumptions[:2],
+            "approximations": approximations[:2],
+            "boundary_conditions": boundaries[:2],
             "justification": ("Read directly from the source-stated equation; this auto-drafted step records "
                               "the formula as given and does not claim an algebraic derivation beyond the source."),
             "locator": _eq_locator(formulas, eq),

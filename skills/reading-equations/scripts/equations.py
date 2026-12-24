@@ -211,7 +211,8 @@ def cmd_run(args):
             work_files = []
         _emit({"status": result.get("status"), "status_reasons": result.get("status_reasons"),
                "summary": result.get("summary"), "formula_source": report.get("formula_source"),
-               "formula_count": report.get("formula_count"), "steps": report.get("steps"),
+               "formula_count": report.get("formula_count"),
+               "claims_audited": report.get("claims_audited"), "steps": report.get("steps"),
                "warnings": report.get("warnings"), "auto_drafted": report.get("auto_drafted", []),
                "contract_check": result.get("contract_check"),
                "check_ok": (report.get("check_result") or {}).get("ok"),

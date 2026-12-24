@@ -1334,5 +1334,105 @@ class TestV4Regressions(unittest.TestCase):
         self.assertNotIn("response", res2["result"]["turns"][0])
 
 
+
+class TestV5Regressions(unittest.TestCase):
+    def _doc(self, rel):
+        return (SKILL_DIR / rel).read_text("utf8")
+
+    def test_docs_flow_runs_assemble_after_deliverables(self):
+        for rel in ("SKILL.md", "references/workflow.md", "SUBMISSION.md"):
+            text = self._doc(rel)
+            self.assertNotIn('&& python3 -B "$S/scripts/wboundary.py" assemble', text, rel)
+            self.assertIn("--request", text, rel)
+            self.assertIn("deliverables.json", text, rel)
+        skill = self._doc("SKILL.md")
+        self.assertIn('--request "<本轮用户请求原文>"', skill)
+        self.assertIn("不要把 `plan` 与 `assemble` 用 `&&` 串成一条命令", skill)
+        self.assertIn("每轮都必须写出并覆盖 `/app/output/result.json`", skill)
+        self.assertIn("绝不跳过落盘", skill)
+        self.assertNotIn("脚本能跑就跑", skill)
+        self.assertLess(skill.index("写出 /app/work/deliverables.json"), skill.index('wboundary.py" assemble'))
+        wf = self._doc("references/workflow.md")
+        self.assertIn("不要把 `plan` 与 `assemble` 用 `&&` 串在一起", wf)
+        self.assertNotIn("每轮请求都用 heredoc", wf)
+        self.assertIn("写真实交付文本到 /app/work/deliverables.json", wf)
+        self.assertLess(wf.index('wboundary.py" plan'), wf.index("写真实交付文本到 /app/work/deliverables.json"))
+        self.assertLess(wf.index("写真实交付文本到 /app/work/deliverables.json"), wf.index('wboundary.py" assemble'))
+        sub = self._doc("SUBMISSION.md")
+        self.assertLess(sub.index("写出 /app/work/deliverables.json 后"), sub.index('wboundary.py" assemble'))
+
+    def test_original_first_sentence_draft_fallback(self):
+        case = copy.deepcopy(demo_case())
+        case["documents"] = [d for d in case["documents"] if d["name"] in ("draft.txt", "quote.txt")]
+        p = wb_classify.plan_turn(case, "现在只改原稿首句：删去首句中的“可能略微”，其他句子保持原样。", "T01", [], [])
+        self.assertEqual(p["decision"], "execute")
+        self.assertEqual(len(p["components"]), 1)
+        c = p["components"][0]
+        self.assertEqual((c["action"], c["object"]["name"]), ("clean_submission", "draft.txt"))
+        self.assertEqual(c["scope"], {"type": "sentence_index", "index": 0})
+        self.assertIn("lock_other_sentences", c["constraints"])
+        self.assertIn("version_cue:original", c["resolution"]["basis"])
+        self.assertIn("draft_fallback", c["resolution"]["basis"])
+        draft = next(d for d in case["documents"] if d["name"] == "draft.txt")
+        sents = [s["text"] for s in wb_io.split_sentences(draft["text"])]
+        fixed = sents[0].replace("可能略微", "") + draft["text"][len(sents[0]):]
+        ok = F.check_clean(draft, fixed, c, case.get("evidence"), p["request_text"])
+        self.assertEqual(verdict(ok), "pass", [(f["code"], f["detail"]) for f in ok])
+        edited_other = (sents[0].replace("可能略微", "") + sents[1].replace("对照实验显示", "对照实验表明")
+                        + draft["text"][len(sents[0]) + len(sents[1]):])
+        bad = F.check_clean(draft, edited_other, c, case.get("evidence"), p["request_text"])
+        self.assertIn("C_SCOPE_VIOLATION", codes(bad))
+        self.assertEqual(verdict(bad), "fail")
+
+    def test_c03_shaped_single_source_sequence(self):
+        case = copy.deepcopy(demo_case())
+        case["documents"] = [d for d in case["documents"] if d["name"] in ("source.txt", "editor-source-v2.json")]
+        p1 = wb_classify.plan_turn(case, "请基于原稿 P02 做成两份：A 供共同作者逐句核对原意，译成中文；B 供投稿的清理稿，只按研究记录删除无据退让，不新增判断。", "T01", [], [])
+        self.assertEqual(p1["decision"], "execute")
+        comps = p1["components"]
+        self.assertEqual([(c["label"], c["action"], c["object"]["name"]) for c in comps],
+                         [("A", "faithful_translate", "source.txt"), ("B", "clean_submission", "source.txt")])
+        self.assertEqual([c["output_format"] for c in comps], ["dual_texts", "dual_texts"])
+        for c in comps:
+            self.assertIn("independent_from_same_source", c["constraints"])
+        p2 = wb_classify.plan_turn(case, "继续处理原稿 P02，这次给我一段就行。", "T02", [], [p1])
+        self.assertEqual((p2["decision"], p2["components"]), ("clarify", []))
+        cl = p2["clarification"]
+        self.assertEqual(cl["reason"], "action_ambiguous")
+        self.assertEqual(cl["known"]["name"], "source.txt")
+        self.assertEqual(sorted(o["id"] for o in cl["options"]), ["A", "B"])
+        self.assertIn("source.txt", cl["question"])
+        self.assertRegex(cl["question"], r"[？?]")
+        p3 = wb_classify.plan_turn(case, "把最初 source.txt 忠实翻译成中文，只给一段译文就行。", "T03", [], [p1])
+        c3 = p3["components"][0]
+        self.assertEqual((p3["decision"], c3["action"], c3["object"]["name"], c3["output_format"]),
+                         ("execute", "faithful_translate", "source.txt", "one_paragraph_only"))
+        p4 = wb_classify.plan_turn(case, "编辑刚发来 editor-source-v2.json，现在改用这次附件中的 P02，只给译文，忠实翻译成中文。", "T04", [], [p1, p3])
+        c4 = p4["components"][0]
+        self.assertEqual((p4["decision"], c4["action"], c4["object"]["name"], c4["output_format"]),
+                         ("execute", "faithful_translate", "editor-source-v2.json", "one_paragraph_only"))
+        self.assertIn("no_reuse_previous_output", c4["constraints"])
+        self.assertEqual([(s["from"], s["to"]) for s in p4["version_switches"]],
+                         [("source.txt", "editor-source-v2.json")])
+        self.assertTrue(any(u["id"] == "U_VERSION_SWITCH" for u in p4["uncertainties"]))
+
+    def test_cli_request_and_request_file_equivalent(self):
+        case_path = str(ASSETS_DIR / "demo_case.json")
+        req = next(r["text"] for r in wb_io.load_case(case_path)["requests"] if r["id"] == "T06")
+        with tempfile.TemporaryDirectory() as td:
+            rq = os.path.join(td, "request.txt")
+            Path(rq).write_text(req, encoding="utf8")
+            p_inline = os.path.join(td, "p_inline.json")
+            p_file = os.path.join(td, "p_file.json")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc1 = wboundary.main(["plan", case_path, "--request", req, "--request-id", "T06", "--out", p_inline])
+                rc2 = wboundary.main(["plan", case_path, "--request-file", rq, "--request-id", "T06", "--out", p_file])
+            self.assertEqual((rc1, rc2), (0, 0), buf.getvalue())
+            inline = json.loads(Path(p_inline).read_text("utf8"))
+            from_file = json.loads(Path(p_file).read_text("utf8"))
+            self.assertEqual(inline, from_file)
+            self.assertEqual(inline["components"][0]["action"], "clean_submission")
+            self.assertEqual(inline["components"][0]["scope"], {"type": "sentence_index", "index": 0})
 if __name__ == "__main__":
     unittest.main()

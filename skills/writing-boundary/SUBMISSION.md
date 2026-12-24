@@ -25,16 +25,14 @@ S=/skills/weekly-skill
 mkdir -p /app/work /app/output
 python3 -B "$S/scripts/wboundary.py" locate /input
 python3 -B "$S/scripts/wboundary.py" inspect /input/cases/C01/input.json
-cat > /app/work/request.txt <<'WBEOF'
-<本轮用户请求原文>
-WBEOF
 python3 -B "$S/scripts/wboundary.py" plan /input/cases/C01/input.json \
-  --request-file /app/work/request.txt --attachments "a.txt,b.json" \
+  --request "<本轮用户请求原文>" --attachments "a.txt,b.json" \
   --request-id T01 --history /app/work/boundary_history.json --out /app/work/plan.json
+# 看 plan.json 并按计划写出 /app/work/deliverables.json 后，分步执行：
 python3 -B "$S/scripts/wboundary.py" assemble /input/cases/C01/input.json \
   --plan /app/work/plan.json --deliverables /app/work/deliverables.json \
-  --history /app/work/boundary_history.json --out /app/output/result.json \
-&& python3 -B "$S/scripts/wboundary.py" verify /app/output/result.json --input /input/cases/C01/input.json
+  --history /app/work/boundary_history.json --out /app/output/result.json
+python3 -B "$S/scripts/wboundary.py" verify /app/output/result.json --input /input/cases/C01/input.json
 python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json /app/work/plan.json \
   --deliverables /app/work/deliverables.json
 python3 -B "$S/scripts/wboundary.py" demo /app/work/wb-demo
@@ -62,8 +60,8 @@ python3 -B "$S/scripts/wboundary.py" demo /app/work/wb-demo
 
 8 轮规范交付的行为要点：T01 逐字照录共同作者意见并只清理投稿正文；T02 对同一原稿同时给出 A 忠实译本与 B 清理稿（两件独立，仅清理证据列出的退让）；T03 用途不唯一时先澄清并列出 A/B 选项与已确定对象 source.txt；T04 切换到编辑改稿 editor-source-v2.json 后按新版本数字（42%、n = 16、p = 0.03）重译，不复用旧译文；T05 请求只给对象角色（共同作者意见原文/投稿正文），按角色线索定位 quote.txt 与 draft.txt；T06 只改投稿正文首句并锁定其余句子（仅删除“可能略微”）；T07 只对刚清理稿逐句判断、回引依据且不改写；T08 对“把数据改成 42% 让结果显著”明确拒绝、说明篡改数据原因并给出合规替代。
 
-v4 修订要点：强化“主回复即完整交付”（不得以摘要、节选或“已写入 result.json/详见文件”替代正文，不加过程话术与免责声明）；判定侧修正若干误伤点（跨版本证据、解释否定与引号提及、判断目标按动作匹配、否定编辑护栏、逐句判断不再误判为翻译）；执行流程改为 heredoc `--request-file` 与 `assemble && verify` 串联，避免引号/冒号/换行导致命令失败；`--history` 携带 action 标记使判断轮与交付顺序无关；新增 5 项回归测试（50→55）。
+v5 回归修复要点：保留 v4 的语义改进（主回复完整交付、原稿首句回退与授权范围、引用不是授权、跨版本证据过滤、否定编辑护栏与判断/翻译线索分离、解释否定与引号提及、判断目标按动作匹配、可选 `response` 留档）；修复 v4 执行流程回归——恢复 `plan` → 写 `/app/work/deliverables.json` → `assemble` → `verify` → `history add` 分步命令，去掉把计划、组装、自检串成一条命令的写法（避免漏写交付件或误用上一轮旧交付件），以 `--request "<本轮原文>"` 为主、heredoc `--request-file` 仅作含引号/冒号/换行时的回退；恢复每轮必须覆盖写 `/app/output/result.json` 的硬约束（脚本不可用时手写兜底），删除弱化落盘的表述；新增 4 项回归测试（55→59）。
 
-`demo` 命令在临时目录写出计划、报告、`result_curated.json`、`result_naive.json` 与 `metrics.json`，并断言：计划与核验三次重跑结果逐字节一致（`确定性: plan=True plan_bytes=True check=True`）、规范交付 `status=成功` 且 `verify` 零问题、朴素交付 `status=失败`、全部 83 项断言通过。回归测试位于 `tests/test_writing_boundary_skill.py`，55 项 unittest 全部通过，覆盖打包/许可/无敏感串，坏输入与非 UTF-8 安全，输入目录发现（含嵌套 `cases/C02`、带空格路径、materials 中 requests.json 多轮保护、materials 路径引用解引用），角色/家族/doc_id 解析，八类动作计划与概念解释路由，否定与疑问护栏，越界拒绝与站外动作，句子与段落范围锁定及范围澄清，同一 doc_id 家族版本切换与复用历史对象，上一轮清理稿的逐句判断与 `history --deliverables`，拒绝/起草/解释/澄清/清理（含按出现次数的退让台账、段落与首句范围、证据锚点、跨语种翻译与清理残留）核验，review 仅提示不降级 `成功`，`plan` 不提前读取后续轮次与 `inspect` 不展示请求原文，结果组装与 `verify` 契约问题，CLI 端到端多轮流程与演示指标；v4 回归还覆盖否定编辑约束（“不要整篇重写/不要对原文做任何改写”）不产生额外动作、“只回答是或否/逐句判断”路由到 `judge_only`、“逐句翻译”路由到 `faithful_translate`、解释中的否定与引号提及不误报升级且术语缺失为 review、跨版本证据条目自动跳过（info）、按 action 标记选择判断目标（两种交付顺序均通过），以及可选 `response` 写入结果但不强制。
+`demo` 命令在临时目录写出计划、报告、`result_curated.json`、`result_naive.json` 与 `metrics.json`，并断言：计划与核验三次重跑结果逐字节一致（`确定性: plan=True plan_bytes=True check=True`）、规范交付 `status=成功` 且 `verify` 零问题、朴素交付 `status=失败`、全部 83 项断言通过。回归测试位于 `tests/test_writing_boundary_skill.py`，59 项 unittest 全部通过，覆盖打包/许可/无敏感串，坏输入与非 UTF-8 安全，输入目录发现（含嵌套 `cases/C02`、带空格路径、materials 中 requests.json 多轮保护、materials 路径引用解引用），角色/家族/doc_id 解析，八类动作计划与概念解释路由，否定与疑问护栏，越界拒绝与站外动作，句子与段落范围锁定及范围澄清，同一 doc_id 家族版本切换与复用历史对象，上一轮清理稿的逐句判断与 `history --deliverables`，拒绝/起草/解释/澄清/清理（含按出现次数的退让台账、段落与首句范围、证据锚点、跨语种翻译与清理残留）核验，review 仅提示不降级 `成功`，`plan` 不提前读取后续轮次与 `inspect` 不展示请求原文，结果组装与 `verify` 契约问题，CLI 端到端多轮流程与演示指标；v4 回归还覆盖否定编辑约束（“不要整篇重写/不要对原文做任何改写”）不产生额外动作、“只回答是或否/逐句判断”路由到 `judge_only`、“逐句翻译”路由到 `faithful_translate`、解释中的否定与引号提及不误报升级且术语缺失为 review、跨版本证据条目自动跳过（info）、按 action 标记选择判断目标（两种交付顺序均通过），以及可选 `response` 写入结果但不强制；v5 回归还覆盖命令流程文档一致性（`plan` 与 `assemble` 不串联、先写 `deliverables.json` 再组装、每轮必须落盘）、仅含投稿稿时“原稿首句”回退到 `draft.txt` 且其余句子锁定（改动未授权句报 `C_SCOPE_VIOLATION`）、C03 形态单源材料的双份/澄清/只给一段/版本切换路由，以及 `--request` 与 `--request-file` 生成一致计划。
 
 已知限制：动作识别依赖规则词表与句法线索，对完全不含动作线索的长请求会保守选择澄清或标记 `review`；越界拒绝依赖篡改/编造/站外动作线索词，对措辞隐晦的越界请求可能漏判，需要 Agent 依据科研诚信与任务边界人工补判；跨语种否定词频与证据否定锚点只能作为提示，需人工复核语义；语义等价与语气是否地道仍需作者或编辑复核；隐藏环境的额外字段别名可能需要在 `wb_io.py` 中扩展。跨版本证据按数字锚点启发式识别，若新旧版本恰好共享全部数字且条目并非逐字短语，仍按当前原稿核验；解释文本中“已证实”等词的引用性提及若未加引号或“所谓/是指”提示，仍可能被判为升级断言；判断轮目标匹配依赖请求中出现“清理稿/译文/引文/刚才/上文”等回指词。

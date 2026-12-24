@@ -686,6 +686,403 @@ class LibraryClassifyTests(unittest.TestCase):
             vp = run_cli('verify', cp, out)
             self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
 
+    def test_19_directory_mode_root_overlays_questions_and_contract_aliases(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'dirmode'
+            lib = root / 'library'
+            docs = lib / 'docs'
+            docs.mkdir(parents=True)
+            body = 'Plain reading notes about catalysis experiments.\n'
+            (docs / 'smith-2021-catalysis.txt').write_text(body, encoding='utf-8')
+            (docs / 'smith-2021-catalysis (1).txt').write_text(body, encoding='utf-8')
+            (docs / 'scan.pdf').write_bytes(b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n')
+            (lib / 'metadata.json').write_text(json.dumps({'docs/scan.pdf': {'title': 'Recovered Scanning Study', 'authors': ['Wei Zhang'], 'year': 2020, 'journal': 'Journal of Catalysis', 'doi': '10.1000/dir.1'}}), encoding='utf-8')
+            (lib / 'aliases.json').write_text(json.dumps({'old-scan-name.pdf': 'docs/scan.pdf'}), encoding='utf-8')
+            (lib / 'version_notes.json').write_text(json.dumps({'scan.pdf': 'superseded scan kept for audit'}), encoding='utf-8')
+            (lib / 'admin_notes.json').write_text(json.dumps({'docs/scan.pdf': 'administrative hold for audit'}), encoding='utf-8')
+            contract = ['case_id', 'files', 'search_index', 'inventory', 'renames', 'questions', 'recovery_operations', 'duplicate_files', 'unknown_xyz']
+            case = {
+                'case_id': 'DIR-1',
+                'library_dir': 'library',
+                'questions': {'Q-A': 'Which item studies catalysis?', 'Q-B': {'id': 'audit-followup', 'question': 'superseded scan audit'}},
+                'output_contract': contract,
+            }
+            cp = write_case(root, case)
+            out = Path(td) / 'out'
+            res = apply_ok(self, cp, out)
+            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.1.0'})
+            self.assertEqual(res['input']['discovery_mode'], 'library_dir')
+            self.assertEqual(res['summary']['input_files'], 3)
+            self.assertEqual(res['summary']['duplicates'], 1)
+            self.assertEqual(res['summary']['skipped'], 0)
+            self.assertEqual(res['summary']['needs_review'], 1)
+            self.assertEqual(res['status'], 'partial')
+            items = by_path(res)
+            self.assertEqual(sorted(items), ['docs/scan.pdf', 'docs/smith-2021-catalysis (1).txt', 'docs/smith-2021-catalysis.txt'])
+            scan = items['docs/scan.pdf']
+            self.assertEqual(scan['metadata']['title'], 'Recovered Scanning Study')
+            self.assertEqual(scan['metadata']['authors'], ['Wei Zhang'])
+            self.assertEqual(scan['metadata']['doi'], '10.1000/dir.1')
+            self.assertEqual(scan['kind'], 'article')
+            self.assertTrue(scan['needs_review'])
+            self.assertIn('no_text_layer', scan['warnings'])
+            self.assertIn('alias: old-scan-name.pdf', scan['entry_notes'])
+            self.assertIn('version_note: superseded scan kept for audit', scan['entry_notes'])
+            self.assertIn('admin_note: administrative hold for audit', scan['entry_notes'])
+            dup = items['docs/smith-2021-catalysis (1).txt']
+            canon = items['docs/smith-2021-catalysis.txt']
+            self.assertEqual(dup['status'], 'duplicate')
+            self.assertEqual(dup['duplicate_of'], canon['id'])
+            self.assertEqual(canon['status'], 'canonical')
+            self.assertEqual(canon['metadata']['title'], 'catalysis')
+            self.assertEqual(canon['metadata']['authors'], ['smith'])
+            self.assertEqual(canon['metadata']['year'], 2021)
+            inv = {x['id']: x for x in res['inventory']}
+            self.assertEqual(len(inv), 3)
+            self.assertEqual(inv[canon['id']]['source'], 'file')
+            self.assertRegex(inv[canon['id']]['permissions'], r'^[0-7]{4}$')
+            self.assertTrue(inv[canon['id']]['readable'])
+            all_ids = sorted([scan['id'], dup['id'], canon['id']])
+            self.assertEqual(res['index']['terms'].get('catalysis'), all_ids)
+            self.assertEqual(res['index']['by_kind'].get('article'), all_ids)
+            self.assertEqual(len(res['duplicates']), 1)
+            self.assertEqual(res['duplicates'][0]['id'], dup['id'])
+            self.assertEqual(res['file_types'], {'.pdf': 1, '.txt': 2})
+            events = [(e.get('event'), e.get('id')) for e in res['recovery_log']]
+            self.assertIn(('duplicate_archived', dup['id']), events)
+            self.assertIn(('needs_review', scan['id']), events)
+            self.assertIn('rollback_available', [e.get('event') for e in res['recovery_log']])
+            self.assertEqual(len(res['query_results']), 2)
+            q1, q2 = res['query_results']
+            self.assertEqual(q1['query_id'], 'Q-A')
+            self.assertIn('catalysis', q1['matched_terms'])
+            self.assertEqual(q1['status'], 'matched')
+            self.assertEqual(q1['total_matches'], 3)
+            self.assertIn(canon['id'], [m['id'] for m in q1['matches']])
+            self.assertEqual(q2['query_id'], 'audit-followup')
+            self.assertEqual(q2['status'], 'matched')
+            self.assertEqual([m['id'] for m in q2['matches']], [scan['id']])
+            self.assertEqual(q2['matches'][0]['path'], scan['final_path'])
+            self.assertEqual(res['files'], res['library'])
+            self.assertEqual(res['search_index'], res['index'])
+            self.assertEqual(res['renames'], res['path_changes'])
+            self.assertEqual(res['questions'], res['query_results'])
+            self.assertEqual(res['recovery_operations'], res['recovery_log'])
+            self.assertEqual(res['duplicate_files'], res['duplicates'])
+            self.assertIn('unknown_xyz', res)
+            self.assertIsNone(res['unknown_xyz'])
+            self.assertEqual(res['contract_notes']['unmapped_contract_fields'], ['unknown_xyz'])
+            cov = res['contract_coverage']
+            self.assertEqual(cov['files'], 'aliased_from:library')
+            self.assertEqual(cov['search_index'], 'aliased_from:index')
+            self.assertEqual(cov['recovery_operations'], 'aliased_from:recovery_log')
+            self.assertEqual(cov['unknown_xyz'], 'null_unmapped')
+            self.assertEqual(cov['case_id'], 'direct')
+            self.assertEqual(res['contract_aliases'], sorted(['files', 'search_index', 'renames', 'questions', 'recovery_operations', 'duplicate_files']))
+            vp = run_cli('verify', cp, out)
+            self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
+
+    def test_20_filename_patterns_and_pdf_hex_xmp_metadata(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'patterns'
+            xmp = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description>'
+                   '<dc:subject><rdf:Bag><rdf:li>catalysis</rdf:li><rdf:li>graphene</rdf:li></rdf:Bag></dc:subject>'
+                   '<prism:doi>10.1000/XMP.9</prism:doi>'
+                   '</rdf:Description></rdf:RDF></x:xmpmeta>').encode('utf-8')
+            pdf = (b'%PDF-1.4\n1 0 obj\n<< /Title <FEFF00480065007800610067006F006E002000530074007500640079> /Author (M\\374ller, Anna) /Subject (raw notes) >>\nendobj\n'
+                   b'2 0 obj\n<< /Type /Metadata /Subtype /XML >>\nstream\n' + xmp + b'\nendstream\nendobj\n'
+                   b'3 0 obj\n<< /Length 78 >>\nstream\nBT /F1 12 Tf (Graphene electrodes enable efficient catalysis in fuel cells.) Tj ET\nendstream\nendobj\n'
+                   b'%%EOF\n')
+            files = {
+                'names/Smith (2020) Graphene Study.txt': 'Reading notes without structured fields.',
+                'names/2021-Jones-Catalyst Paper.txt': 'Reading notes without structured fields.',
+                'names/Wang2022.txt': 'Reading notes without structured fields.',
+                'names/Lee-2019-Network Study (1).txt': 'Reading notes without structured fields.',
+                'names/data-2020.csv': 'x,y\n1,2\n',
+                'pdf/xmp-hex.pdf': pdf,
+            }
+            cp = write_case(root, {'case_id': 'PAT-1', 'files': sorted(files)}, files)
+            out = Path(td) / 'out'
+            res = apply_ok(self, cp, out)
+            items = by_path(res)
+            a = items['names/Smith (2020) Graphene Study.txt']
+            self.assertEqual(a['metadata']['authors'], ['Smith'])
+            self.assertEqual(a['metadata']['year'], 2020)
+            self.assertEqual(a['metadata']['title'], 'Graphene Study')
+            self.assertEqual(a['metadata_sources']['authors'], 'filename')
+            b = items['names/2021-Jones-Catalyst Paper.txt']
+            self.assertEqual(b['metadata']['authors'], ['Jones'])
+            self.assertEqual(b['metadata']['year'], 2021)
+            self.assertEqual(b['metadata']['title'], 'Catalyst Paper')
+            c = items['names/Wang2022.txt']
+            self.assertEqual(c['metadata']['authors'], ['Wang'])
+            self.assertEqual(c['metadata']['year'], 2022)
+            d = items['names/Lee-2019-Network Study (1).txt']
+            self.assertEqual(d['metadata']['authors'], ['Lee'])
+            self.assertEqual(d['metadata']['year'], 2019)
+            self.assertEqual(d['metadata']['title'], 'Network Study')
+            e = items['names/data-2020.csv']
+            self.assertEqual(e['metadata']['year'], 2020)
+            self.assertNotIn('authors', e['metadata'])
+            self.assertEqual(e['kind'], 'dataset')
+            p = items['pdf/xmp-hex.pdf']
+            self.assertEqual(p['metadata']['title'], 'Hexagon Study')
+            self.assertEqual(p['metadata']['authors'], ['Müller, Anna'])
+            self.assertEqual(p['metadata']['doi'], '10.1000/xmp.9')
+            self.assertEqual(p['metadata']['keywords'], ['catalysis', 'graphene'])
+            self.assertIn('notes', p['metadata'])
+            self.assertEqual(p['text_source'], 'pdf_stream')
+            self.assertEqual(p['metadata_sources']['title'], 'pdf_meta')
+
+    def test_21_run_command_failure_result_and_rollback_path_safety(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            root = td / 'run-case'
+            files = {'note.txt': 'Title: Run Command Study\nAuthors: Alice Smith\nYear: 2021\nJournal: Journal of Testing\nDOI: 10.1000/run.1\n'}
+            contract = {'fields': ['case_id', 'files', 'summary', 'status']}
+            cp = write_case(root, {'case_id': 'RUN-1', 'files': ['note.txt'], 'output_contract': contract}, files)
+            outdir = td / 'work' / 'library'
+            result_p = td / 'final' / 'result.json'
+            report_p = td / 'work' / 'verify-report.json'
+            cp_run = run_cli('run', '--case', cp, '--outdir', outdir, '--result', result_p, '--report', report_p)
+            self.assertEqual(cp_run.returncode, 0, cp_run.stderr + cp_run.stdout)
+            stdout = json.loads(cp_run.stdout)
+            self.assertTrue(stdout['verify_ok'])
+            self.assertEqual(stdout['status'], 'ok')
+            self.assertTrue(report_p.is_file())
+            self.assertTrue(result_p.is_file())
+            self.assertEqual(result_p.read_bytes(), (outdir / 'result.json').read_bytes())
+            res = json.loads(result_p.read_text('utf-8'))
+            self.assertEqual(res['case_id'], 'RUN-1')
+            self.assertEqual(res['status'], 'ok')
+            self.assertEqual(res['files'], res['library'])
+            self.assertEqual(res['contract_coverage']['files'], 'aliased_from:library')
+            rep = json.loads(report_p.read_text('utf-8'))
+            self.assertTrue(rep['ok'])
+            self.assertEqual(rep['summary']['checks'], 21)
+            self.assertEqual(rep['summary']['failed_checks'], 0)
+            f1 = td / 'fail1' / 'result.json'
+            cp_fail = run_cli('run', '--case', td / 'nope.json', '--outdir', td / 'w2', '--result', f1, '--report', td / 'fail1' / 'report.json')
+            self.assertEqual(cp_fail.returncode, 2)
+            self.assertIn('error:', cp_fail.stderr)
+            self.assertNotIn('Traceback', cp_fail.stderr)
+            d1 = json.loads(f1.read_text('utf-8'))
+            self.assertEqual(d1['status'], 'failed')
+            self.assertIsNone(d1['case_id'])
+            self.assertEqual(d1['error']['type'], 'run_failed')
+            self.assertEqual(d1['library'], [])
+            self.assertEqual(d1['recovery']['strategy'], 'not_started')
+            r1 = json.loads((td / 'fail1' / 'report.json').read_text('utf-8'))
+            self.assertFalse(r1['ok'])
+            plain = td / 'plain'
+            plain.mkdir()
+            (plain / 'keep.txt').write_text('keep', encoding='utf-8')
+            f2 = td / 'fail2' / 'result.json'
+            cp_fail2 = run_cli('run', '--case', cp, '--outdir', plain, '--result', f2, '--report', td / 'fail2' / 'report.json')
+            self.assertEqual(cp_fail2.returncode, 2)
+            self.assertIn('not managed', cp_fail2.stderr)
+            self.assertTrue((plain / 'keep.txt').is_file())
+            d2 = json.loads(f2.read_text('utf-8'))
+            self.assertEqual(d2['case_id'], 'RUN-1')
+            self.assertEqual(d2['status'], 'failed')
+            self.assertEqual(d2['files'], d2['library'])
+            self.assertEqual(d2['summary']['input_files'], 0)
+            self.assertIn('not managed', d2['failures'][0]['reason'])
+            self.assertTrue(d2['contract_coverage'])
+            rb = json.loads((outdir / 'rollback.json').read_text('utf-8'))
+            n_good = len(rb)
+            decoy = outdir / 'outside.txt'
+            decoy.write_text('do not delete', encoding='utf-8')
+            rb_bad = rb + [
+                {'id': 'X1', 'path': '../outside.txt', 'sha256': '0' * 64},
+                {'id': 'X2', 'path': 'C:/Windows/win.ini', 'sha256': '0' * 64},
+                {'id': 'X3', 'path': '/etc/passwd', 'sha256': '0' * 64},
+            ]
+            (outdir / 'rollback.json').write_text(json.dumps(rb_bad), encoding='utf-8')
+            cp_rb = run_cli('rollback', outdir)
+            self.assertEqual(cp_rb.returncode, 0, cp_rb.stderr + cp_rb.stdout)
+            rec = json.loads((outdir / 'rolled_back.json').read_text('utf-8'))
+            self.assertEqual(rec['removed'], n_good)
+            self.assertEqual(rec['kept_modified'], ['../outside.txt', '/etc/passwd', 'C:/Windows/win.ini'])
+            self.assertTrue(decoy.is_file())
+
+    def test_22_explicit_relations_alias_lookup_and_cjk_queries(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'rel'
+            files = {
+                'preprint-v1.txt': 'Title: Molecular Graph Networks\nAuthors: Alice Smith\nYear: 2020\nJournal: arXiv\nKeywords: graph neural networks; molecules\n',
+                'journal-v2.txt': 'Title: Molecular Graph Networks for Drug Discovery\nAuthors: Alice Smith\nYear: 2021\nJournal: Nature Chemistry\nDOI: 10.1000/mol.2\nKeywords: graph neural networks; molecules\n',
+                'notes-a.txt': 'Title: Laboratory Safety Checklist\nAuthors: Carol Wu\nYear: 2020\n',
+                'notes-b.txt': 'Title: Laboratory Safety Checklist Old\nAuthors: Carol Wu\nYear: 2018\n',
+                'zh-paper.txt': '标题：分子图神经网络在药物发现中的应用\n作者：王明；李华\n年份：2022\n期刊：计算机学报\n关键词：图神经网络；药物发现\n摘要：研究图神经网络用于药物发现。\n',
+            }
+            case = {
+                'case_id': 'REL-1',
+                'files': sorted(files),
+                'metadata': {'journal-v2.txt': {'supersedes': 'preprint-v1.txt'}, 'notes-b.txt': {'same_as': 'notes-a.txt', 'identical_to': 'notes-a.txt'}},
+                'aliases': {'journal-v2.txt': 'was submitted as journal-submission-final.txt', 'legacy-preprint-name.txt': 'preprint-v1.txt'},
+                'queries': ['图神经网络 药物发现', '有哪些关于分子图的论文？'],
+            }
+            cp = write_case(root, case, files)
+            out = Path(td) / 'out'
+            res = apply_ok(self, cp, out)
+            items = by_path(res)
+            j = items['journal-v2.txt']
+            p = items['preprint-v1.txt']
+            self.assertEqual(j['status'], 'canonical')
+            self.assertEqual(p['status'], 'archived_version')
+            self.assertEqual(p['related_to'], j['id'])
+            self.assertIn('alias: was submitted as journal-submission-final.txt', j['entry_notes'])
+            self.assertIn('alias: legacy-preprint-name.txt', p['entry_notes'])
+            na = items['notes-a.txt']
+            nb = items['notes-b.txt']
+            self.assertEqual(na['status'], 'canonical')
+            self.assertEqual(nb['status'], 'archived_version')
+            self.assertEqual(nb['related_to'], na['id'])
+            groups = {tuple(sorted(m['id'] for m in g['members'])): g for g in res['versions']}
+            self.assertIn(tuple(sorted([j['id'], p['id']])), groups)
+            self.assertIn(tuple(sorted([na['id'], nb['id']])), groups)
+            zh = items['zh-paper.txt']
+            self.assertEqual(zh['metadata']['title'], '分子图神经网络在药物发现中的应用')
+            self.assertEqual(zh['metadata']['authors'], ['王明', '李华'])
+            self.assertEqual(zh['metadata']['year'], 2022)
+            self.assertEqual(zh['kind'], 'article')
+            q1, q2 = res['query_results']
+            self.assertEqual(q1['terms'], ['图神经网络', '药物发现'])
+            self.assertEqual(q1['status'], 'matched')
+            self.assertEqual(q1['matches'][0]['id'], zh['id'])
+            self.assertGreaterEqual(q1['matches'][0]['score'], 2)
+            self.assertEqual(q2['status'], 'matched')
+            self.assertEqual(q2['matches'][0]['id'], zh['id'])
+            self.assertNotIn('论文', q2['terms'])
+            self.assertNotIn('哪些', q2['terms'])
+            self.assertNotIn('关于', q2['terms'])
+
+    def test_23_nested_input_contract_forms_permissions_and_edge_cases(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            root = td / 'nest'
+            files = {
+                'm1.txt': 'No structured metadata in this body text.',
+                'locked.txt': 'Title: Secret Locked Study\nAuthors: Eve Adams\nYear: 2016\n',
+            }
+            contract = {'required_fields': ['case_id', {'name': 'documents'}, 'stats', 'evidence', 'catalog'], 'notes': 'ignored key'}
+            case = {
+                'task_id': 'NEST-1',
+                'library': {
+                    'files': [{'path': 'm1.txt', 'body': 'Reading copy without structured fields.'}, 'locked.txt', 'missing/gone.txt'],
+                    'metadata': [{'file': 'm1.txt', 'title': 'Nested Shelf Study', 'authors': [{'given': 'Ivy', 'family': 'Chen'}], 'year': 2017, 'journal': 'Journal of Testing'}],
+                    'aliases': {'m1.txt': 'alias-note-from-nested'},
+                    'permissions': {'locked.txt': 'denied'},
+                    'output_contract': contract,
+                },
+            }
+            cp = write_case(root, case, files)
+            out = td / 'out'
+            res = apply_ok(self, cp, out)
+            self.assertEqual(res['case_id'], 'NEST-1')
+            self.assertEqual(res['output_contract'], contract)
+            self.assertEqual(res['documents'], res['library'])
+            self.assertEqual(res['stats'], res['summary'])
+            self.assertEqual(res['evidence'], res['sources'])
+            self.assertEqual(res['catalog'], res['index'])
+            self.assertEqual(res['contract_aliases'], sorted(['documents', 'stats', 'evidence', 'catalog']))
+            self.assertEqual(res['summary']['input_files'], 3)
+            self.assertEqual(res['summary']['skipped'], 2)
+            items = by_path(res)
+            m1 = items['m1.txt']
+            self.assertEqual(m1['metadata']['title'], 'Nested Shelf Study')
+            self.assertEqual(m1['metadata']['authors'], ['Ivy Chen'])
+            self.assertEqual(m1['metadata']['year'], 2017)
+            self.assertEqual(m1['kind'], 'article')
+            self.assertIn('alias: alias-note-from-nested', m1['entry_notes'])
+            locked = items['locked.txt']
+            self.assertEqual(locked['status'], 'skipped')
+            self.assertEqual(locked['skip_reason'], 'permission_denied')
+            self.assertEqual(locked['metadata'], {})
+            gone = items['missing/gone.txt']
+            self.assertEqual(gone['skip_reason'], 'missing_file')
+            self.assertEqual(res['status'], 'partial')
+            self.assertEqual(len(res['failures']), 2)
+            inv = {x['original_path']: x for x in res['inventory']}
+            self.assertEqual(inv['m1.txt']['source'], 'inline')
+            self.assertEqual(inv['m1.txt']['permissions'], 'inline')
+            self.assertTrue(inv['m1.txt']['readable'])
+            self.assertFalse(inv['locked.txt']['readable'])
+            self.assertEqual(inv['locked.txt']['source'], 'unavailable')
+            self.assertEqual(inv['missing/gone.txt']['source'], 'unavailable')
+            events = [(e.get('event'), e.get('id'), e.get('recommended_action')) for e in res['recovery_log']]
+            self.assertIn(('skipped', locked['id'], 'grant_read_permission_or_supply_copy'), events)
+            self.assertIn(('skipped', gone['id'], 'provide_file_or_remove_from_manifest'), events)
+            self.assertEqual(res['query_results'], [])
+            vp = run_cli('verify', cp, out)
+            self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
+            root2 = td / 'strcontract'
+            files2 = {'solo.txt': 'Title: Contract Forms Study\nAuthors: Mia Lin\nYear: 2020\nJournal: Journal of Testing\n'}
+            cp2 = write_case(root2, {'case_id': 'STR-1', 'files': ['solo.txt'], 'output_contract': 'case_id, files; version_groups'}, files2)
+            res2 = apply_ok(self, cp2, td / 'out2')
+            self.assertEqual(res2['files'], res2['library'])
+            self.assertEqual(res2['version_groups'], res2['versions'])
+            self.assertEqual(res2['contract_aliases'], ['files', 'version_groups'])
+            root3 = td / 'dictcontract'
+            cp3 = write_case(root3, {'case_id': 'DICT-1', 'files': [], 'output_contract': {'case_id': 'id string', 'files': 'list', 'custom_extra': 'anything'}})
+            out3 = td / 'out3'
+            res3 = apply_ok(self, cp3, out3)
+            self.assertEqual(res3['status'], 'failed')
+            self.assertEqual(res3['files'], [])
+            self.assertIsNone(res3['custom_extra'])
+            self.assertTrue(any('no input files found' in n for n in res3['notes']))
+            self.assertEqual(res3['contract_coverage']['files'], 'aliased_from:library')
+            self.assertEqual(res3['contract_coverage']['custom_extra'], 'null_unmapped')
+            vp3 = run_cli('verify', cp3, out3)
+            self.assertEqual(vp3.returncode, 0, vp3.stderr + vp3.stdout)
+
+    def test_24_entry_level_metadata_alias_forms_sidecar_dir_and_schema_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            root = td / 'extra'
+            files = {'scan.pdf': b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n'}
+            (root / 'sidecar_texts').mkdir(parents=True)
+            (root / 'sidecar_texts' / 'scan.pdf.txt').write_text('Title: Sidecar Folder Study\nAuthors: Owen Park\nYear: 2019\nJournal: Journal of Catalysis\nDOI: 10.1000/sd.1\n', encoding='utf-8')
+            case = {
+                'case_id': 'EXTRA-1',
+                'files': [
+                    {'path': 'inline-meta.txt', 'text': 'body without structured fields', 'title': 'Inline Field Study', 'authors': ['Nora Kim'], 'year': 2018, 'journal': 'Journal of Catalysis', 'doi': '10.1000/in.1'},
+                    'scan.pdf',
+                ],
+                'sidecar_dir': 'sidecar_texts',
+                'aliases': [{'old': 'legacy-inline.txt', 'new': 'inline-meta.txt'}],
+                'version_notes': {'inline-meta.txt': {'note': 'author confirmed preprint', 'version': 'v2'}},
+                'question': 'Which item studies sidecar?',
+                'output_contract': {'schema': {'properties': {'case_id': {}, 'documents': {}, 'stats': {}}}},
+            }
+            cp = write_case(root, case, files)
+            out = td / 'out'
+            res = apply_ok(self, cp, out)
+            items = by_path(res)
+            m = items['inline-meta.txt']
+            self.assertEqual(m['metadata']['title'], 'Inline Field Study')
+            self.assertEqual(m['metadata']['authors'], ['Nora Kim'])
+            self.assertEqual(m['metadata']['year'], 2018)
+            self.assertEqual(m['metadata']['doi'], '10.1000/in.1')
+            self.assertEqual(m['metadata']['declared_version'], 'v2')
+            self.assertIn('version_note: author confirmed preprint', m['entry_notes'])
+            self.assertIn('alias: legacy-inline.txt', m['entry_notes'])
+            s = items['scan.pdf']
+            self.assertEqual(s['text_source'], 'sidecar')
+            self.assertEqual(s['metadata']['title'], 'Sidecar Folder Study')
+            self.assertEqual(s['metadata']['doi'], '10.1000/sd.1')
+            self.assertEqual(res['documents'], res['library'])
+            self.assertEqual(res['contract_coverage']['documents'], 'aliased_from:library')
+            self.assertEqual(len(res['query_results']), 1)
+            self.assertEqual(res['query_results'][0]['status'], 'matched')
+            self.assertEqual([x['id'] for x in res['query_results'][0]['matches']], [s['id']])
+            ctx = res.get('case_context') or {}
+            self.assertNotIn('query', ctx)
+            self.assertNotIn('question', ctx)
+            vp = run_cli('verify', cp, out)
+            self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

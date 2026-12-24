@@ -1,6 +1,6 @@
 # library-classify 规则与数据契约
 
-本文档说明 `library-classify` 的输入输出契约、分类/命名/去重规则、降级策略和限制。所有判断只使用输入文件内容、文件名、同目录同名 sidecar 与 `case.json` 中显式给出的元数据，不调用网络模型，不补造缺失字段。
+本文档说明 `library-classify` 的输入输出契约、分类/命名/去重规则、降级策略和限制。所有判断只使用输入文件内容、文件名、同目录同名 sidecar、资料根目录覆盖层文件与 `case.json` 中显式给出的元数据/别名/备注，不调用网络模型，不补造缺失字段。
 
 ## 1. 输入契约
 
@@ -8,50 +8,57 @@
 
 | 字段 | 说明 |
 |-|-|
-| `case_id`（或 `id`） | 输入标识，原样写入 `result.json.case_id`。缺失时回退为文件名并写入 `notes`。 |
-| `files` / `library` / `items` / `materials` / `entries` | 文件清单，元素可为相对路径字符串或对象（见 1.2）。 |
-| `library_dir` / `input_dir` / `materials_dir` / `root_dir` / `input_path` / `library_path` / `root` | 若未提供清单，则递归扫描该目录。均缺省时按 `case.json` 所在目录及其 `library/`、`files/`、`materials/`、`data/`、`input/` 子目录查找。 |
+| `case_id`（或 `id`/`caseId`/`caseID`/`task_id`） | 输入标识，原样写入 `result.json.case_id`。缺失时回退为文件名并写入 `notes`。 |
+| `files` / `library` / `items` / `materials` / `entries` / `documents` / `docs` / `records` / `corpus` / `resources` / `papers` / `file_list` / `filelist` / `library_files` / `manuscripts` | 文件清单，元素可为相对路径字符串或对象（见 1.2）。取值也可以是 `{路径: 条目或文本}` 映射，或含 `files`/`items`/`entries`/`documents`/`docs` 的嵌套对象（嵌套对象中的 `rules`/`metadata`/`aliases`/`questions`/`output_contract` 等同级键会被提升到顶层视图）。 |
+| `library_dir` / `input_dir` / `materials_dir` / `root_dir` / `input_path` / `library_path` / `root` / `library_root` / `materials_root` / `corpus_dir` / `corpus_root` / `files_dir` / `documents_dir` / `docs_dir` / `source_dir` / `data_dir` / `base_dir` / `workspace` / `library_dir_path` / `library`（字符串路径） | 若未提供清单，则递归扫描该目录；值也可以是 JSON 清单文件或单个文件（取其父目录）。均缺省时按 `case.json` 所在目录下的 `library/`、`files/`、`materials/`、`data/`、`input/`、`documents/`、`docs/`、`corpus/` 子目录查找；否则若只有唯一可见子目录则扫描该子目录，最后回退到 `case.json` 所在目录。 |
 | `rules` | 规则对象或相对本文件的规则 JSON 路径（见第 4 节）。 |
-| `sidecars` | `{相对路径或文件名: 文本或文本文件路径}`，为扫描件/无法解析文件提供外部文本层；也可用命令行 `--sidecars` 指向 `<相对路径>.txt` 目录。 |
-| `output_contract` | 官方输出契约，支持对象（`fields`/`required`/`properties` 或直接键名）与列表。所有键都会出现在 `result.json` 中，缺失字段以 `null` 占位并在 `contract_notes` 说明。 |
-| `aliases` | `{路径或文件名: 别名说明或元数据对象}`。字符串写入条目 `notes`，对象合并进元数据。 |
-| `metadata` / `metadata_overrides` | `{路径或文件名: 元数据对象}`，优先级低于条目自带 `metadata`。 |
-| `version_notes` | `{路径或文件名: 说明或元数据对象}`，说明写入 `notes` 作为证据。 |
-| `administrative_notes` / `admin_notes` | `{路径或文件名: 管理备注}`，写入条目 `notes`。 |
-| `queries` / `questions` / `searches` | 可选检索问题列表。存在时输出 `query_results`。 |
+| `sidecars` / `sidecar_texts` / `text_sidecars` / `sidecar_dir` / `text_dir` | `{相对路径或文件名: 文本或文本文件路径}`，或直接给出 sidecar 目录路径（同 `--sidecars`），为扫描件/无法解析文件提供外部文本层；也可用命令行 `--sidecars` 指向 `<相对路径>.txt` 目录。 |
+| `output_contract` / `contract` / `output_schema` | 官方输出契约，支持对象（`fields`/`required_fields`/`required`/`properties`/`output_fields`/`expected_fields`/`keys` 或嵌套的 `schema`/`output_schema`/`contract`，也支持直接键名）、字符串列表、对象列表（`name`/`field`/`key`）或逗号/分号/换行分隔的字符串。所有键都会出现在 `result.json` 中，缺失字段以 `null` 占位并在 `contract_notes` 说明，来源与映射方式记录在 `contract_coverage`。 |
+| `aliases` / `alias_map` / `duplicate_aliases` | `{路径或文件名: 别名说明或元数据对象}` 或列表（元素含 `path`/`file`/`name`/`target`/`new` 定位目标，`alias`/`aliases`/`old`/`previous_name` 等给出旧名或说明）。字符串写入条目 `entry_notes`（`alias: ...`），对象合并进元数据；键不是实际文件时按值反查目标条目（如 `{"旧名.pdf": "docs/scan.pdf"}` 会记到 `docs/scan.pdf` 的 `alias: 旧名.pdf`）。 |
+| `metadata` / `metadata_overrides` / `meta` / `file_metadata` / `metadata_table` / `metadata_catalog` / `catalog` / `catalog_metadata` / `extra_metadata` | `{路径或文件名: 元数据对象}`，或 `[{"file"/"path": ..., 字段...}]` 列表，或 JSON 文件路径。优先级低于条目自带 `metadata`，高于正文抽取。 |
+| `version_notes` / `admin_version_notes` / `version_relations` / `version_history` | `{路径或文件名: 说明、说明列表或元数据对象}`；对象中的 `note`/`notes`/`text`/`comment` 写入 `entry_notes`（`version_note: ...`），其余字段（如 `version`、`doi`）合并进元数据。 |
+| `administrative_notes` / `admin_notes` | `{路径或文件名: 管理备注、列表或 {note, ...元数据}}`，备注写入 `entry_notes`（`admin_note: ...`）。 |
+| `permissions` / `access` / `restricted_files` / `denied_files` / `unreadable_files` / `inaccessible_files` / `blocked_files` / `restrictions` | 权限限制：映射（值 `false`/`denied`/`restricted`/`none` 等，或 `{readable: false}`）或路径列表；命中的条目按 `permission_denied` 跳过且不读取内容。 |
+| `queries` / `questions` / `searches` / `search_requests` / `asks` / `prompts` / `qa`（及单数 `query`/`question`/`search` 字符串） | 可选检索问题：字符串、字符串列表、`{id, question/query/text}` 列表或 `{id: 问题文本或对象}` 映射；也支持指向 JSON 文件；缺省时还会探测资料目录下的 `questions.json`/`queries.json`。存在时输出 `query_results`（始终存在，无问题时为 `[]`）。 |
 | 其他键 | 保留在 `result.json.case_context`，不丢弃原始上下文。 |
+
+目录扫描模式还会读取资料根目录下的 `metadata.json`、`aliases.json`、`alias_map.json`、`version_notes.json`、`admin_notes.json`、`administrative_notes.json` 作为覆盖层，并跳过 `case.json`/`task.md` 及这些清单文件本身（以及隐藏文件、任一上级目录以 `.` 开头的文件）。这些覆盖层与顶层同名字段合并，顶层优先。
 
 ### 1.2 文件条目格式
 
 - 字符串：相对 `case.json` 所在目录的路径。
-- 对象：`path`/`name`/`relpath`/`file` 指定相对路径；`metadata` 提供显式元数据；`text`/`content`/`text_content`/`ocr_text` 提供内联文本；`render` 可选 `pdf`、`pdf_no_text`、`pdf_corrupt`、`pdf_encrypted`、`docx`，用于把内联文本合成为真实可解析文件（自测与示例使用）；`readable: false` 或 `permission` 为 `denied`/`none` 表示无读取权限。
-- 若相对路径文件不存在，会尝试条目对象中的 `source_path`/`file_path`/`abs_path`/`local_path`/`src_path`。
-- 目录扫描模式忽略隐藏文件（任一上级目录以 `.` 开头）以及根目录下的 `case.json`、`task.md`。
-- 绝对路径、`..`、空路径、符号链接、无权限、文件缺失分别产生 `unsafe_or_empty_path`、`symlink_not_followed`、`permission_denied`、`missing_file`，进入 `skipped` 与 `failures`，不会被当成已完成。
+- 对象：`path`/`name`/`relpath`/`rel_path`/`file`/`filename`/`file_name`/`relative_path`/`original_path`/`source`/`location` 指定相对路径；`metadata`/`meta` 提供显式元数据，条目对象顶层的已知元数据字段（如 `title`/`authors`/`year`/`journal`/`doi` 及其别名）也会被收集且优先级低于 `metadata`；`text`/`content`/`text_content`/`ocr_text`/`sidecar_text`/`body` 提供内联文本；`render`/`format` 可选 `pdf`、`pdf_no_text`、`pdf_corrupt`、`pdf_encrypted`、`docx`，用于把内联文本合成为真实可解析文件（自测与示例使用）；`readable: false` 或 `permission` 为 `denied`/`none`/`restricted`/`blocked`/`unreadable` 表示无读取权限；`permission: true/false` 作为布尔权限标记保留。
+- 若相对路径文件不存在，会尝试条目对象中的 `source_path`/`file_path`/`abs_path`/`absolute_path`/`local_path`/`src_path`/`url_path`。
+- 映射形式 `{路径: 文本}`：路径存在真实文件时按文件处理，否则把文本作为内联条目；`{路径: {字段...}}` 自动补上 `path`。
+- 绝对路径、`..`、空路径、符号链接、无权限、文件缺失分别产生 `unsafe_or_empty_path`、`symlink_not_followed`、`permission_denied`、`missing_file`，进入 `skipped`、`failures` 与 `recovery_log`，不会被当成已完成。
 
 ## 2. 文本与元数据提取
 
 ### 2.1 文本来源优先级
 
-1. 条目内联 `text` 或 `sidecars` / `--sidecars` 外部文本层（`text_source` 记为 `sidecar` 或 `entry_text`）；
+1. 条目内联文本，或 `sidecars` / `--sidecars` 外部文本层（命中 sidecar 时 `text_source=sidecar`，否则内联文本经文件字节路径记为 `file`）；
 2. 文件字节：UTF-8 BOM → UTF-16 BOM → 含 NUL 视为二进制 → UTF-8 → GB18030 → Big5 → Latin-1（降级时记录 `legacy_encoding` 警告）；
-3. PDF：内置保守解析器读取未加密、未压缩或 Flate 压缩内容流中的 `Tj`/`TJ` 等文本操作符，并读取文档信息字典的 `/Title`、`/Author`、`/Subject`；`/Encrypt` 标记加密，正文少于 30 字符标记 `text_layer_missing`（扫描件）；
-4. DOCX：读取 `word/document.xml` 段落文本；
-5. 其余类型无文本流时仅依据文件名与显式元数据。
+3. PDF：内置保守解析器读取未加密、未压缩或 Flate 压缩内容流中的 `Tj`/`TJ` 等文本操作符（`text_source=pdf_stream`），并读取文档信息字典的 `/Title`、`/Author`、`/Subject`、`/Keywords`（支持字面量转义与十六进制 UTF-16BE 字符串）及 XMP 包中的 `dc:title`、`dc:creator`、`dc:subject` 与 `prism:doi`/`pdfx:doi`/`dc:identifier`/`prism:url` 中的 DOI；`/Encrypt` 标记加密（`text_source=pdf_encrypted`），正文少于 30 字符标记 `text_layer_missing`（扫描件）；
+4. DOCX：读取 `word/document.xml` 段落文本（`text_source=docx`）；
+5. 其余类型或无法取得文本时 `text_source=none`，仅依据文件名、PDF 元数据与显式元数据。
+
+`text_source` 取值：`file`、`sidecar`、`pdf_stream`、`pdf_encrypted`、`docx`、`none`。
 
 ### 2.2 元数据解析器
 
-- **KV 行**：`Title:`、`Authors:`、`Year:`、`Journal:`、`DOI:`、`Keywords:`、`Abstract:`、`Type:` 等（中英冒号均可）。解析器按冒号切分，允许 PDF 文本抽取后多字段拼在同一行；同一字段先出现者优先。
+- **KV 行**：`Title:`、`Authors:`、`Year:`、`Journal:`、`DOI:`、`Keywords:`、`Abstract:`、`Type:` 等（中英冒号均可，中文键如 `标题：`、`作者：`、`年份：`、`期刊：`、`关键词：`、`摘要：`、`文献类型：`、`学校：`、`链接：`、`重复于：`、`版本属于：`）。解析器按冒号切分，允许 PDF 文本抽取后多字段拼在同一行；同一字段先出现者优先。
 - **BibTeX**：`@article{...}` 等条目中的 `title`、`author`、`year`、`journal`/`booktitle`、`doi`、`keywords`、`abstract`、`eprint`/`archiveprefix`。
 - **RIS**：`TY`、`TI`/`T1`、`AU`/`A1`、`PY`/`Y1`、`JO`/`JF`/`T2`、`DO`、`KW`、`AB`、`UR`、`ER`。
 - **JATS/XML**：`article-title`、`contrib`/`surname`、`pub-date/year`、`journal-title`、`article-id`（doi/arxiv）、`kwd`、`abstract`。
-- **文件名**：`作者-年份-标题.ext`、`2107.12345v1.pdf`、`DOI` 片段、`YEAR` 词元；仅作最低优先级候选并记录 `metadata_evidence[:filename]`。
+- **PDF 元数据**：Info 字典（`/Title`、`/Author`、`/Subject`、`/Keywords`）与 XMP（`dc:title`、`dc:creator`、`dc:subject`、DOI），`metadata_evidence` 标注 `pdf_meta: info dict`。
+- **文件名**（最低优先级，`metadata_evidence[:filename]`）：`作者-年份-标题.ext`；`Author (2020) Title.ext`；`YEAR-Author-Title.ext`；`Author2021.ext`；`2107.12345v1.pdf`；`DOI` 片段；`YEAR` 词元。解析前会去除 ` (1)`/` copy`/`副本` 等副本标记；`data`/`dataset`/`paper`/`download`/`scan`/`正文` 等通用词不会被当作作者。
 
 ### 2.3 字段归一与优先级
 
-- 归一字段：`title`、`authors`（列表）、`year`（4 位整数）、`journal`/`venue`、`doi`（小写、去 `https://doi.org/` 前缀）、`arxiv_id`、`keywords`、`abstract`、`declared_type`、`declared_version`、`related_doi`、`duplicate_of`、`version_of`、`notes`、`language`、`pages`、`publisher`、`url`。
-- 每个字段候选带来源优先级：`filename=2`、`text_scan=4`、`pdf_meta/pdf_text/bibtex/ris/jats/docx=5`、`provided/alias/overlay/version_note=7`；同优先级后者覆盖前者。
-- 最终 `metadata_sources` 记录字段来源类别，`metadata_evidence` 记录可复核定位（如 `text: line: Title: ...`、`pdf: info /Title`、`filename prefix`、`provided`）。缺失字段保持 `null`/空并进入 `uncertainty`，绝不推断作者、年份或 DOI。
+- 归一字段：`title`、`authors`（列表，支持 `Name; Name`、`and`、`，`/`、` 分隔及对象 `{given, family}`/`{name}`）、`year`（4 位整数）、`journal`/`venue`、`doi`（小写、去 `https://doi.org/` 前缀）、`arxiv_id`、`keywords`、`abstract`、`declared_type`、`declared_version`、`related_doi`、`duplicate_of`、`version_of`、`notes`、`language`、`volume`、`issue`、`pages`、`publisher`、`institution`、`degree`、`url`。
+- 字段别名（大小写不敏感）：`article_title`/`paper_title`→`title`；`creator`/`creators`/`author_list`→`authors`；`publication_year`/`pub_date`/`published`→`year`；`venue`/`publication`/`container_title`/`booktitle`→`journal`；`kw`/`tags`/`labels`/`subject`→`keywords`；`doc_type`/`document_type`/`genre`→`declared_type`；`version_label`/`version_note`→`declared_version`；`summary`→`abstract`；`description`/`comment`→`notes`；`related-doi`/`is_version_of`→`related_doi`；`same_as`/`identical_to`/`copy_of`/`alias_of`→`duplicate_of`；`supersedes`/`replaces`/`previous_version`/`superseded_by`/`new_version_of`/`preprint_of`/`published_as`/`renamed_from`→`version_of`；`lang`→`language`；`link`/`uri`→`url`；`school`/`university`→`institution`；`degree_type`→`degree`；`page`→`pages`；`arxiv`/`eprint`→`arxiv_id`。未识别键按原样保留。
+- 每个字段候选带来源：`filename=2`、`text_scan=4`（正文中的 DOI 词元）、`pdf_meta/text/bibtex/ris/jats/docx=5`、`provided=7`。`provided` 为条目自带 `metadata`/`meta` 与 case 级覆盖层（`metadata`/`aliases`/`version_notes`/`admin_notes`）合并后的显式元数据，优先级最高；同优先级按解析器顺序后者覆盖前者，高优先级永不被低优先级覆盖。
+- 最终 `metadata_sources` 记录字段来源类别（`filename`/`text_scan`/`pdf_meta`/`text`/`bibtex`/`ris`/`jats`/`provided`），`metadata_evidence` 记录可复核定位（如 `text: line: Title: ...`、`pdf_meta: info dict`、`filename prefix`、`provided`）；别名/版本备注/管理备注的来源文字逐条记入 `entry_notes`。缺失字段保持 `null`/空并进入 `uncertainty`，绝不推断作者、年份或 DOI。
 
 ## 3. 分类、主题、标签、命名
 
@@ -59,15 +66,15 @@
 
 按以下顺序判定并在 `kind_evidence` 记录信号：
 
-1. 显式 `declared_type`（`map_type` 归一：article/preprint/conference/thesis/dataset/supplement/erratum/review/book/misc 等）；
-2. 数据集：扩展名属于 `.csv .tsv .dat .nc .fits .h5 .hdf5 .parquet .xlsx .xls`；
-3. 补充材料：文件名或标题中的 supplement/supporting information/SI/附录/补充材料；
-4. 勘误：erratum/corrigendum/retraction/勘误/更正；
-5. 学位论文：带词边界的 thesis/dissertation/doctoral/PhD/master thesis 或 学位论文/博士/硕士（避免命中 synthesis、photosynthesis）；
-6. 会议论文：venue/文件名中的 conference/proceedings/workshop/symposium/neurips/icml/iclr/cvpr/acl 等；
-7. 预印本：arXiv 标识、`preprint` 文件名/venue/类型；
-8. 已发表论文：有期刊/DOI/卷期页码等已发表证据；
-9. PDF 无文本层：`scanned`；
+1. 显式 `declared_type`（`map_type` 归一：article/preprint/conference/thesis/supplement/erratum/review/book/misc 等）；
+2. 补充材料：标题/文件名/备注/关键词中的 supplement/supporting information/SI/附录/补充材料；
+3. 勘误：标题或文件名以 erratum/corrigendum/correction/retraction/勘误 开头；
+4. 学位论文：`degree` 字段或带词边界的 thesis/dissertation/doctoral/PhD/master thesis 或 学位论文/博士/硕士（避免命中 synthesis、photosynthesis）；
+5. 数据集：扩展名属于 `.csv .tsv .dat .nc .fits .h5 .hdf5 .parquet .xlsx .xls`，或标题/备注含 dataset/data availability/dryad/zenodo/figshare/OSF；
+6. 会议论文：venue/文件名/标题中的 conference/proceedings/workshop/symposium/neurips/icml/iclr/cvpr/acl 等；
+7. 预印本：arXiv 标识且无正式期刊/卷页、venue 匹配 arXiv/bioRxiv/medRxiv/SSRN/preprint、文件名含 preprint 且无期刊/DOI；
+8. 已发表论文：有期刊/DOI/卷/页码等已发表证据，或标题+作者+年份齐全且存在正文文本；
+9. PDF 无文本层或加密：`scanned`；
 10. 其余：`misc`。
 
 ### 3.2 主题（primary_topic / topics）
@@ -106,31 +113,41 @@
 | `keep_priority` | list | 见脚本 | 版本角色优先级：article、conference、thesis、revision、preprint、erratum、supplement、dataset、misc、scanned。 |
 | `unknown_topic` | str | `general` | 未命中主题时的目录/标签。 |
 
-未知键原样保留；非法类型抛出带字段名的 `LCError`，CLI 以退出码 2 输出可读错误。命令行 `--rules` 覆盖 `case.json` 内联规则；`apply` 会把最终规则写入 `rules.snapshot.json`，`verify` 用该快照重算，保证可复核。
+未知键原样保留；非法类型抛出带字段名的 `LCError`，CLI 以退出码 2 输出可读错误。命令行 `--rules` 覆盖 `case.json` 内联规则；`apply` 会把最终规则写入 `rules.snapshot.json`，`verify` 与内部自检用该快照重算，保证可复核。
 
 ## 5. 去重与版本关系
 
-1. 用并查集按以下键合并同组：`doi`、`related_doi`、去掉版本后缀的 `arxiv_id`、`titlekey`（归一标题 + 第一作者 + 年份）、`titleauth`（归一标题长度 ≥ 20 且第一作者相同）、字节级 `sha256`（仅非空文件）、显式 `duplicate_of` / `version_of`（支持 id、相对路径、文件名、去扩展名匹配）。
-2. `version_role`：supplement/erratum/dataset 为附属角色；preprint、thesis、conference、revision（文件名/声明版本含 revis/修订/corrected）、published 为主角色；misc/scanned 为 other。附属角色不参与主版本竞争。
+1. 用并查集按以下键合并同组：`doi`、`related_doi`、去掉版本后缀的 `arxiv_id`、`titlekey`（归一标题 + 第一作者 + 年份）、`titleauth`（归一标题长度 ≥ 20 且第一作者相同）、字节级 `sha256`（仅非空文件）、显式 `duplicate_of` / `version_of`（值可为条目 id、相对路径、文件名或去扩展名，大小写不敏感解析，兼容 `same_as`/`identical_to`/`copy_of`/`alias_of`/`supersedes`/`replaces`/`previous_version`/`superseded_by`/`preprint_of`/`published_as` 等别名字段）。
+2. `version_role`：supplement/erratum/dataset 为附属角色；preprint、thesis、conference、revision（`declared_version` 含 revis/修订/corrected 或文件名含修订标记）、published 为主角色；misc/scanned 为 other。附属角色不参与主版本竞争。
 3. 主版本选择：按 `keep_priority` 取最优角色 → 年份最新 → 去除副本标记 `(1)`/`copy`/`副本`/`duplicate` 的罚分 → id 最小。
 4. 若最优角色且同为最新年份的成员存在不同字节内容，判定为版本冲突：所有冲突成员状态 `conflict_retained`，都保留在整理目录，写入 `conflicts` 与 `uncertainty`，不擅自选边。
 5. 其余同字节成员为 `duplicate`（`duplicate_of` 指向代表），不同字节的旧版本/预印本等为 `archived_version`（`related_to` 指向主版本）；二者分别归档到 `library/_archive/duplicates/<原相对路径>` 与 `library/_archive/versions/<原相对路径>`，不删除。
 6. 补充材料、勘误、数据集等附属材料为 `related_material`，正常进入整理目录并用 `related_to` 指向同组主版本。
 7. 每个版本组输出 `work_key`、`basis`（组内共享的合并键）、`canonical_id`、`conflict`、`members`、`kept`、`archived`。
 
-## 6. 输出与自检
+## 6. 输出、自检与恢复
 
 - `apply` 在临时 staging 目录构建 `library/`、`result.json`、`manifest.json`、`operations.jsonl`、`rollback.json`、`rules.snapshot.json` 与 `.library-classify` 标记，内部自检通过后原子替换目标目录；输入文件只读，绝不修改。
-- `result.json` 顶层固定包含：`case_id`、`status`（`ok`/`partial`/`failed`）、`status_reasons`、`summary`、`input`、`output_contract`、`library`、`manifest`、`metadata`、`directories`、`versions`、`tags`、`operations`、`path_changes`、`sources`、`skipped`、`failures`、`conflicts`、`uncertainty`、`recovery`、`notes`、`limits`，以及 `output_contract` 要求的全部字段（缺失时置 `null` 并给出 `contract_notes`）；若输入含检索问题则追加 `query_results`。
+- `result.json` 顶层固定包含：`case_id`、`skill`（`name`/`version`）、`status`（`ok`/`partial`/`failed`）、`status_reasons`、`summary`、`input`、`output_contract`、`library`、`manifest`、`metadata`、`directories`、`versions`、`tags`、`operations`、`path_changes`、`sources`、`skipped`、`failures`、`conflicts`、`uncertainty`、`recovery`、`notes`、`limits`、`inventory`、`index`、`duplicates`、`file_types`、`recovery_log`、`query_results`，以及 `output_contract` 要求的全部字段（映射关系见 `contract_coverage`，同义键记录在 `contract_aliases`，未映射字段置 `null` 并列出在 `contract_notes.unmapped_contract_fields`）。
+- 派生分区：`inventory`（每个输入的 `original_path`、`sha256`、`size`、`extension`、`kind`、`status`、`text_source`、`readable`、`permissions`、`source`、`skip_reason`）；`index`（`terms` 词项 → id 列表最多 5000 个并标记 `truncated`，`by_tag`/`by_directory`/`by_kind`/`by_topic`、`term_count`）；`duplicates`；`file_types`；`recovery_log`（`skipped`/`duplicate_archived`/`version_archived`/`conflict_retained`/`related_material_linked`/`needs_review`/`version_conflict`/`rollback_available` 事件及 `recommended_action`）。
 - `operations.jsonl` 每行一个操作，记录 `seq`、`id`、`action`（place/archive/skip）、`source`、`target`、前后 sha256、`reversible=true` 与原因。
-- `verify` 根据 `case.json` 与 `rules.snapshot.json` 重算，检查输出文件、`case_id`、必需分区、契约字段、manifest、library 投影字段、操作日志、可逆性、输入全覆盖、路径安全、文件完整性与哈希、rollback 清单。
-- `rollback` 只删除 `rollback.json` 中哈希仍匹配的受管副本，跳过被修改文件并写入 `rolled_back.json`；原始输入始终不变。
+- `verify` 根据 `case.json` 与 `rules.snapshot.json` 重算并执行 21 项检查：`required_output_files`、`case_id_matches`、`required_sections`、`output_contract_fields_present`、`manifest_matches_plan`、`library_matches_plan`、`operations_jsonl_matches_result`、`all_operations_reversible`、`every_input_covered`、`manifest_paths_safe`、`library_files_complete`、`library_no_extra_files`、`library_hashes_match`、`rollback_manifest_present`、`rollback_paths_safe`、`rollback_manifest_matches`、`path_changes_cover_manifest`、`sources_cover_inputs`、`skipped_failures_consistent`、`derived_sections_match_plan`、`status_and_summary_match_plan`。
+- `rollback` 只删除 `rollback.json` 中路径为安全相对路径（无盘符、无 `..`、非绝对路径）且哈希仍匹配的受管副本，跳过被修改文件与不安全路径条目并写入 `rolled_back.json`；原始输入始终不变。
 - 幂等：对同一受管输出目录重复 `apply` 得到逐字节一致的结果 JSON、清单与文件树（不包含时间戳）。
-- 检索 `query_results`：把问题切为拉丁词元（中文无空格时用整句），在文件名、标题、作者、期刊、DOI、关键词、标签、主题和 kind 上匹配并返回得分、条目 id、归档后路径；不调用外部服务。
+- 检索 `query_results`：把问题切为词元——拉丁词（长度 ≥ 2、去除英语停用词）与中文片段（长度 ≤ 6 的整段或长片段二字组，去除中文停用词如“论文/研究/哪些/关于”）——在文件名、归档路径、标题、作者、期刊、DOI、arXiv、关键词、摘要、年份、标签、主题、kind、条目备注与跳过原因上匹配，返回 `query_id`、`query`、`terms`、`matched_terms`、`unmatched_terms`、`total_matches`、`matches`（最多 10 个，含 `id`/`score`/`matched_terms`/`path`/`status`/`kind`/`title`）、`status`（`matched`/`no_match`）与 `evidence`；不调用外部服务。
+- `run` 为一条命令流水线（默认 `/input/case.json` → `/app/work/library` → `/app/output/result.json`，`verify` 报告写到 `/app/work/verify-report.json`）；失败时向 `--result` 写出 `status=failed` 的诚实结果（含 `case_id`、契约键、`error`、`failures` 与 `recovery.strategy=not_started`），退出码 2，stderr 不打印绝对路径或回溯。
 
-## 7. 边界与限制
+## 7. 与现有工具的分工和复用
+
+- 对比 Zotero/EndNote 等文献管理器：本技能不依赖 GUI、数据库或网络，直接读取原始目录/清单并在沙盒内产出可机器复核的 JSON 与日志，适合批处理和自动化评分场景；元数据抽取保留逐字段证据与来源。
+- 对比 fdupes/rmlint 等去重工具：精确哈希之外还结合 DOI/arXiv/标题+作者+年份识别“同文不同名”，并区分预印本/正式版/补充材料等版本角色，同优先级冲突不擅自删除而是双方保留待复核。
+- 对比 rename/bulk-rename 工具：命名由可配置模板和抽取元数据驱动，带安全化、截断、大小写不敏感冲突后缀、`name_notes` 与 `manifest`/`rollback` 清单，可在不修改输入的前提下原子发布与回滚。
+- 复用方式：`assets/example_rules.json` 可直接作为自定义领域词表与模板起点；`scripts/lc_core.py` 中的 KV/BibTeX/RIS/JATS/PDF/DOCX 解析、文件名解析与 `normalize_fields` 可独立导入用于其他科研整理流水线；`verify` 的 21 项检查与 `manifest.json`/`operations.jsonl` 格式可作为同类整理任务的审计模板。
+
+## 8. 边界与限制
 
 - PDF 解析器不执行 OCR，不解析加密 PDF，不完整支持 CID 字体、复杂编码或跨行断词；此类文件标记 `scanned`/`encrypted`/`needs_review`，需要人工或外部 sidecar 文本补充。
 - 主题与标签完全由可配置词表驱动；词表未覆盖的领域会落到 `unknown_topic` 并保留证据为空，不猜测。
-- 版本关系依赖 DOI、arXiv、标题+作者+年份或字节哈希；缺少这些字段且标题差异很大的不同版本不会被合并，属于有意的保守行为。
+- 版本关系依赖 DOI、arXiv、标题+作者（+年份）或字节哈希/显式关系；缺少这些字段且标题差异很大的不同版本不会被合并，属于有意的保守行为。
+- 目录扫描模式下的根目录覆盖层只识别固定文件名（`metadata.json`、`aliases.json`、`version_notes.json`、`admin_notes.json` 等）；其他自定义文件名请写在 `case.json` 顶层字段或通过清单传入。
 - 所有输出为 UTF-8 无 BOM 文本，仅依赖 Python 3.10+ 标准库，可离线确定性运行。

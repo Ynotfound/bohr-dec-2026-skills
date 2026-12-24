@@ -1,4 +1,4 @@
 interface:
   display_name: "Library Classify"
   short_description: "Classify, name, deduplicate and version research materials with evidence and rollback"
-  default_prompt: "Use the library-classify skill to inspect the research library in /input/case.json, organize a copy into /app/work/library, write the complete structured result to /app/output/result.json, and run verify to confirm the output is consistent."
+  default_prompt: "Use the library-classify skill to read the research library described in /input/case.json (run python3 -B scripts/library_classify.py run from /skills/weekly-skill, or inspect/apply/verify step by step), organize a copy into /app/work/library, write the complete structured result to /app/output/result.json, and confirm verify passes before reporting."

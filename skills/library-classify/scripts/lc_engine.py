@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from lc_core import (
     map_type, normalize_fields, parse_kv_block, parse_bibtex, parse_ris, parse_jats,
     parse_filename, decode_text_bytes, extract_pdf, extract_docx, slugify,
     first_author_surname, safe_filename, load_rules, collect_case, safe_relpath,
+    SKILL_NAME, SKILL_VERSION,
 )
 
 DATA_EXT = {'.csv', '.tsv', '.dat', '.nc', '.fits', '.h5', '.hdf5', '.parquet', '.xlsx', '.xls'}
@@ -597,40 +599,75 @@ def resolve_versions(items, rules):
 REVIEW_WARNINGS = {'encrypted_pdf', 'no_text_layer', 'garbled_text', 'empty_file', 'binary_dataset'}
 CONTRACT_ALIASES = {
     'items': 'library', 'files': 'library', 'file_list': 'library', 'files_result': 'library', 'records': 'library',
-    'library_items': 'library', 'versions': 'versions', 'version_relations': 'versions', 'version_groups': 'versions',
+    'library_items': 'library', 'classifications': 'library', 'classification': 'library', 'classified': 'library',
+    'organized': 'library', 'documents': 'library', 'docs': 'library', 'document_library': 'library',
+    'versions': 'versions', 'version_relations': 'versions', 'version_groups': 'versions', 'version_map': 'versions',
+    'groups': 'versions', 'version_families': 'versions',
     'operations': 'operations', 'operation_log': 'operations', 'logs': 'operations', 'changes': 'operations',
-    'change_log': 'operations', 'path_changes': 'path_changes', 'renames': 'path_changes', 'tags': 'tags',
-    'tag_index': 'tags', 'tag_map': 'tags', 'skipped': 'skipped', 'failures': 'failures', 'errors': 'failures',
-    'conflicts': 'conflicts', 'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty', 'status': 'status',
-    'case_id': 'case_id', 'summary': 'summary', 'directories': 'directories', 'sources': 'sources',
-    'evidence': 'sources', 'recovery': 'recovery', 'rollback': 'recovery', 'metadata': 'metadata',
+    'change_log': 'operations', 'file_operations': 'operations', 'log': 'operations', 'oplog': 'operations',
+    'audit_log': 'operations', 'operation_trail': 'operations', 'actions': 'operations',
+    'path_changes': 'path_changes', 'renames': 'path_changes', 'renames_log': 'path_changes', 'moves': 'path_changes',
+    'path_change_log': 'path_changes', 'rename_log': 'path_changes',
+    'tags': 'tags', 'tag_index': 'tags', 'tag_map': 'tags', 'tag_index_map': 'tags', 'labels': 'tags',
+    'skipped': 'skipped', 'skip': 'skipped', 'skips': 'skipped', 'skipped_items': 'skipped',
+    'failures': 'failures', 'errors': 'failures', 'error': 'failures', 'failed': 'failures', 'failure': 'failures',
+    'conflicts': 'conflicts', 'conflict': 'conflicts', 'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty',
+    'status': 'status', 'case_id': 'case_id', 'summary': 'summary', 'counts': 'summary', 'stats': 'summary',
+    'statistics': 'summary', 'directories': 'directories', 'directory_tree': 'directories', 'folders': 'directories',
+    'sources': 'sources', 'evidence': 'sources', 'provenance': 'sources', 'source_records': 'sources',
+    'recovery': 'recovery', 'rollback': 'recovery', 'recovery_plan': 'recovery', 'recovery_info': 'recovery',
+    'metadata': 'metadata', 'metadata_catalog': 'metadata', 'metadata_table': 'metadata', 'file_metadata': 'metadata',
     'manifest': 'manifest', 'output_contract': 'output_contract', 'query_results': 'query_results',
     'queries': 'query_results', 'questions': 'query_results', 'searches': 'query_results',
-    'search_results': 'query_results', 'answers': 'query_results',
+    'search_results': 'query_results', 'answers': 'query_results', 'qa': 'query_results',
+    'index': 'index', 'search_index': 'index', 'term_index': 'index', 'inverted_index': 'index',
+    'catalog': 'index', 'document_index': 'index',
+    'inventory': 'inventory', 'input_inventory': 'inventory', 'file_inventory': 'inventory',
+    'inputs': 'inventory', 'source_files': 'inventory', 'permissions': 'inventory', 'access': 'inventory',
+    'recovery_log': 'recovery_log', 'recovery_operations': 'recovery_log', 'recoveries': 'recovery_log',
+    'failure_recovery': 'recovery_log', 'failures_and_recovery': 'recovery_log', 'recovery_actions': 'recovery_log',
+    'duplicates': 'duplicates', 'duplicate_files': 'duplicates', 'dupes': 'duplicates', 'duplicate_records': 'duplicates',
+    'file_types': 'file_types', 'extensions': 'file_types', 'type_counts': 'file_types',
+    'contract_coverage': 'contract_coverage', 'limits': 'limits', 'limitations': 'limits', 'assumptions': 'limits',
+    'notes': 'notes', 'warnings': 'uncertainty',
 }
 
 
 def contract_keys(contract):
-    if isinstance(contract, dict):
-        if isinstance(contract.get('fields'), dict):
-            return [str(k) for k in contract['fields'].keys()]
-        if isinstance(contract.get('fields'), list):
-            return [str(k) for k in contract['fields']]
-        if isinstance(contract.get('required'), list):
-            return [str(k) for k in contract['required']]
-        if isinstance(contract.get('properties'), dict):
-            return [str(k) for k in contract['properties'].keys()]
-        return [str(k) for k in contract.keys() if not str(k).startswith('$')]
-    if isinstance(contract, list):
+    def from_list(lst):
         out = []
-        for x in contract:
+        for x in lst:
             if isinstance(x, str):
-                out.append(x)
+                out.append(x.strip())
             elif isinstance(x, dict):
                 name = x.get('name') or x.get('field') or x.get('key')
                 if name:
                     out.append(str(name))
-        return out
+        return [x for x in out if x]
+
+    if isinstance(contract, str):
+        if contract.strip().lower() in ('ok', 'partial', 'failed') or len(contract) > 400:
+            return []
+        return [x.strip() for x in re.split('[,;\n]', contract) if x.strip()]
+    if isinstance(contract, dict):
+        for sub in ('schema', 'output_schema', 'contract'):
+            inner = contract.get(sub)
+            if isinstance(inner, (dict, list)):
+                nested = contract_keys(inner)
+                if nested:
+                    return nested
+        for sub in ('fields', 'required_fields', 'required', 'properties', 'output_fields', 'expected_fields', 'keys'):
+            v = contract.get(sub)
+            if isinstance(v, dict):
+                return [str(k) for k in v.keys()]
+            if isinstance(v, list):
+                return from_list(v)
+            if isinstance(v, str):
+                return contract_keys(v)
+        ignore = {'notes', 'note', 'description', 'rules', 'example', 'format', 'version', 'comment', 'instructions', 'schema_version'}
+        return [str(k) for k in contract.keys() if not str(k).startswith('$') and str(k).lower() not in ignore]
+    if isinstance(contract, list):
+        return from_list(contract)
     return []
 
 
@@ -638,16 +675,20 @@ def adapt_contract(result, contract):
     keys = contract_keys(contract)
     added = []
     missing = []
+    coverage = {}
     for k in keys:
         if k in result:
+            coverage[k] = 'direct'
             continue
-        target = CONTRACT_ALIASES.get(k)
+        target = CONTRACT_ALIASES.get(k) or CONTRACT_ALIASES.get(str(k).lower())
         if target and target in result:
             result[k] = result[target]
             added.append(k)
+            coverage[k] = 'aliased_from:' + target
         else:
             result[k] = None
             missing.append(k)
+            coverage[k] = 'null_unmapped'
     if added:
         result['contract_aliases'] = sorted(set(result.get('contract_aliases', []) + added))
     if missing:
@@ -655,6 +696,8 @@ def adapt_contract(result, contract):
             'unmapped_contract_fields': sorted(missing),
             'note': 'filled with null; inspect the task rules and fill from evidence without dropping existing keys',
         }
+    if keys:
+        result['contract_coverage'] = coverage
     return result
 
 
@@ -694,16 +737,50 @@ def _unique_archive(path, used):
 
 
 QUERY_STOP = {'the', 'and', 'for', 'with', 'from', 'what', 'which', 'about', 'find', 'show', 'list', 'are', 'was', 'were', 'does', 'did', 'how', 'who', 'that', 'this', 'into'}
+CJK_STOP = {'论文', '研究', '文献', '资料', '文件', '请问', '什么', '哪些', '哪个', '如何', '怎么', '是否', '关于', '相关', '介绍', '说明', '作者', '文章'}
+CJK_RE = re.compile('[\\u3400-\\u9fff]')
 
 
-def run_queries(case, public_items, tag_index):
-    queries = None
-    for key in ('queries', 'questions', 'searches'):
-        if isinstance(case.get(key), list):
-            queries = case[key]
-            break
+def _query_terms(text):
+    low = collapse_ws(text).lower()
+    terms = []
+
+    def add(t):
+        if t and t not in terms:
+            terms.append(t)
+
+    for t in re.findall('[0-9a-z][0-9a-z_.-]*', low):
+        t = t.strip('.-')
+        if len(t) >= 2 and t not in QUERY_STOP:
+            add(t)
+    for seg in re.findall('[\\u3400-\\u9fff]+', low):
+        if len(seg) <= 6:
+            if seg not in CJK_STOP:
+                add(seg)
+        else:
+            for i in range(len(seg) - 1):
+                bg = seg[i:i + 2]
+                if bg not in CJK_STOP:
+                    add(bg)
+    if not terms and low:
+        add(low)
+    return terms
+
+
+def _query_hay(p):
+    meta = p.get('metadata') or {}
+    parts = [p.get('original_path'), p.get('final_path'), p.get('archive_path'), meta.get('title'),
+             ' '.join(meta.get('authors') or []), meta.get('journal'), meta.get('doi'), meta.get('arxiv_id'),
+             ' '.join(meta.get('keywords') or []), meta.get('abstract'), str(meta.get('year') or ''),
+             ' '.join(p.get('tags') or []), p.get('primary_topic'), p.get('kind'),
+             ' '.join(p.get('entry_notes') or []), p.get('skip_reason')]
+    return ' '.join(str(x) for x in parts if x).lower()
+
+
+def run_queries(queries, public_items, tag_index=None):
     if not queries:
         return []
+    hays = {p['id']: _query_hay(p) for p in public_items}
     results = []
     for idx, q in enumerate(queries, 1):
         qid = 'Q%03d' % idx
@@ -712,32 +789,181 @@ def run_queries(case, public_items, tag_index):
         elif isinstance(q, dict):
             qid = str(q.get('id') or qid)
             text = ''
-            for tk in ('query', 'question', 'text', 'q', 'prompt'):
+            for tk in ('text', 'query', 'question', 'q', 'prompt'):
                 if isinstance(q.get(tk), str):
                     text = q[tk]
                     break
         else:
             text = str(q)
-        low = collapse_ws(text).lower()
-        tokens = [t for t in re.findall('[0-9a-z_]+', low) if len(t) >= 2 and t not in QUERY_STOP]
-        if not tokens and low:
-            tokens = [low]
+        if not isinstance(text, str) or not text.strip():
+            continue
+        terms = _query_terms(text)
+        matched_any = set()
         matches = []
         for p in public_items:
-            if p['status'] == 'skipped':
-                continue
-            meta = p['metadata']
-            hay = ' '.join([p['original_path'], str(p.get('final_path') or ''), str(meta.get('title') or ''), ' '.join(meta.get('authors') or []), str(meta.get('journal') or ''), str(meta.get('doi') or ''), ' '.join(meta.get('keywords') or []), ' '.join(p['tags']), str(p.get('primary_topic') or ''), str(p.get('kind') or '')]).lower()
-            score = sum(1 for t in tokens if t in hay)
-            if score:
-                matches.append({'id': p['id'], 'score': score, 'path': p.get('final_path'), 'status': p['status'], 'title': meta.get('title')})
+            hay = hays[p['id']]
+            hit = [t for t in terms if t in hay]
+            if hit:
+                matched_any.update(hit)
+                matches.append({'id': p['id'], 'score': len(hit), 'matched_terms': hit,
+                                'path': p.get('final_path') or p.get('archive_path'), 'status': p['status'],
+                                'kind': p.get('kind'), 'title': (p.get('metadata') or {}).get('title')})
         matches.sort(key=lambda x: (-x['score'], x['id']))
-        results.append({'query_id': qid, 'query': text, 'total_matches': len(matches), 'matches': matches[:10], 'evidence': 'matched over filename, title, authors, journal, doi, keywords, tags, topic and kind of organized library items'})
+        missing = [t for t in terms if t not in matched_any]
+        results.append({
+            'query_id': qid, 'query': text, 'terms': terms, 'matched_terms': sorted(matched_any),
+            'unmatched_terms': missing, 'total_matches': len(matches), 'matches': matches[:10],
+            'status': 'matched' if matches else 'no_match',
+            'evidence': 'matched over path, title, authors, journal, doi, arxiv, keywords, abstract, year, tags, topic, kind and notes of the library items',
+        })
     return results
+
+
+def _permission_label(item):
+    sp = item.get('source_path')
+    if sp:
+        try:
+            return format(os.stat(sp).st_mode & 0o777, '04o')
+        except OSError:
+            return 'unavailable'
+    return 'inline' if item.get('data') is not None else 'unavailable'
+
+
+def build_inventory(items, public_items):
+    by_id = {it['id']: it for it in items}
+    out = []
+    for p in public_items:
+        it = by_id.get(p['id'], {})
+        err = it.get('error')
+        out.append({
+            'id': p['id'], 'original_path': p['original_path'], 'sha256': p.get('sha256'), 'size': p.get('size', 0),
+            'extension': it.get('ext') or '', 'kind': p.get('kind'), 'status': p['status'],
+            'text_source': p.get('text_source'), 'readable': bool(not err and it.get('data') is not None),
+            'permissions': _permission_label(it),
+            'source': 'file' if it.get('source_path') else ('inline' if it.get('data') is not None else 'unavailable'),
+            'skip_reason': p.get('skip_reason'),
+        })
+    return out
+
+
+def build_index(public_items, tag_index):
+    terms = {}
+
+    def add(term, id_):
+        term = term.strip().lower()
+        if not term or term in QUERY_STOP:
+            return
+        if len(term) < 2 and not CJK_RE.search(term):
+            return
+        terms.setdefault(term, set()).add(id_)
+
+    by_dir, by_kind, by_topic = {}, {}, {}
+    for p in public_items:
+        if p['status'] == 'skipped':
+            continue
+        meta = p.get('metadata') or {}
+        parts = [str(p.get('original_path') or ''), str(meta.get('title') or ''), ' '.join(meta.get('authors') or []),
+                 str(meta.get('journal') or ''), ' '.join(meta.get('keywords') or [])]
+        for part in parts:
+            for t in re.findall('[0-9a-z][0-9a-z_.-]*', part.lower()):
+                t = t.strip('.-')
+                if t:
+                    add(t, p['id'])
+            for seg in re.findall('[\\u3400-\\u9fff]+', part):
+                add(seg, p['id'])
+        for t in p.get('tags') or []:
+            add(t, p['id'])
+        by_dir.setdefault(p.get('directory') or '', []).append(p['id'])
+        by_kind.setdefault(p.get('kind') or 'unknown', []).append(p['id'])
+        by_topic.setdefault(p.get('primary_topic') or 'unknown', []).append(p['id'])
+    term_index = {k: sorted(v) for k, v in sorted(terms.items())}
+    truncated = False
+    if len(term_index) > 5000:
+        term_index = {k: term_index[k] for k in sorted(term_index)[:5000]}
+        truncated = True
+    out = {
+        'terms': term_index, 'by_tag': tag_index,
+        'by_directory': {k: sorted(v) for k, v in sorted(by_dir.items())},
+        'by_kind': {k: sorted(v) for k, v in sorted(by_kind.items())},
+        'by_topic': {k: sorted(v) for k, v in sorted(by_topic.items())},
+        'term_count': len(term_index),
+    }
+    if truncated:
+        out['truncated'] = True
+    return out
+
+
+def build_duplicates(public_items):
+    return [{'id': p['id'], 'original_path': p['original_path'], 'duplicate_of': p.get('duplicate_of'),
+             'archive_path': p.get('archive_path'), 'sha256': p.get('sha256'), 'size': p.get('size', 0)}
+            for p in public_items if p['status'] == 'duplicate']
+
+
+def build_file_types(public_items):
+    counts = {}
+    for p in public_items:
+        name = p.get('filename') or p.get('original_path') or ''
+        parts = name.rsplit('.', 1)
+        ext = ('.' + parts[-1].lower()) if len(parts) == 2 and parts[-1] else 'no_extension'
+        counts[ext] = counts.get(ext, 0) + 1
+    return {k: counts[k] for k in sorted(counts)}
+
+
+SKIP_ACTIONS = {
+    'missing_file': 'provide_file_or_remove_from_manifest',
+    'permission_denied': 'grant_read_permission_or_supply_copy',
+    'symlink_not_followed': 'replace_symlink_with_real_file',
+    'unsafe_or_empty_path': 'fix_path_in_case_manifest',
+    'unreadable_binary': 'supply_text_sidecar_or_convert_file',
+    'read_error': 'check_file_access',
+    'empty_entry': 'inspect_input_entry',
+    'bad_entry': 'inspect_input_entry',
+}
+
+
+def build_recovery_log(public_items, conflicts):
+    events = []
+    for p in public_items:
+        st = p['status']
+        if st == 'skipped':
+            reason = p.get('skip_reason') or 'unknown'
+            events.append({'id': p['id'], 'original_path': p['original_path'], 'event': 'skipped', 'reason': reason,
+                           'recommended_action': SKIP_ACTIONS.get(reason, 'inspect_input_and_retry'), 'needs_review': True})
+        elif st == 'duplicate':
+            events.append({'id': p['id'], 'original_path': p['original_path'], 'event': 'duplicate_archived',
+                           'duplicate_of': p.get('duplicate_of'), 'archive_path': p.get('archive_path'),
+                           'recommended_action': 'none_required_copy_retained_in_archive', 'needs_review': False})
+        elif st == 'archived_version':
+            events.append({'id': p['id'], 'original_path': p['original_path'], 'event': 'version_archived',
+                           'related_to': p.get('related_to'), 'archive_path': p.get('archive_path'),
+                           'recommended_action': 'none_required_older_version_retained', 'needs_review': False})
+        elif st == 'conflict_retained':
+            events.append({'id': p['id'], 'original_path': p['original_path'], 'event': 'conflict_retained',
+                           'final_path': p.get('final_path'),
+                           'recommended_action': 'manual_review_choose_canonical_version', 'needs_review': True})
+        elif st == 'related_material':
+            events.append({'id': p['id'], 'original_path': p['original_path'], 'event': 'related_material_linked',
+                           'related_to': p.get('related_to'), 'final_path': p.get('final_path'),
+                           'recommended_action': 'none_required', 'needs_review': False})
+        if st != 'skipped' and p.get('needs_review'):
+            events.append({'id': p['id'], 'original_path': p['original_path'], 'event': 'needs_review',
+                           'warnings': [w for w in p.get('warnings', []) if w in REVIEW_WARNINGS],
+                           'recommended_action': 'manual_or_sidecar_text_review', 'needs_review': True})
+    for c in conflicts:
+        events.append({'event': 'version_conflict', 'work_key': c.get('work_key'), 'members': c.get('members'),
+                       'recommended_action': c.get('resolution', 'both_retained_requires_review'), 'needs_review': True})
+    events.append({'event': 'rollback_available', 'manifest': 'rollback.json',
+                   'command': 'python3 -B scripts/library_classify.py rollback <outdir>',
+                   'recommended_action': 'run_rollback_to_remove_unmodified_managed_copies', 'needs_review': False})
+    events.sort(key=lambda e: (str(e.get('event')), str(e.get('id') or ''), str(e.get('work_key') or '')))
+    return events
 
 
 def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None):
     prep = collect_case(case_path, sidecar_dir=sidecar_dir)
+    case = prep['case']
+    view = prep.get('view') if isinstance(prep.get('view'), dict) else case
+    contract = prep.get('contract')
     if rules_override is not None:
         rules = dict(rules_override)
         for k, v in DEFAULT_RULES.items():
@@ -745,7 +971,7 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
         rules['topics'] = dict(rules.get('topics') or {})
         rules['tag_synonyms'] = dict(rules.get('tag_synonyms') or {})
     else:
-        rules = load_rules(prep['case'], prep['base_dir'], rules_path)
+        rules = load_rules(view, prep['base_dir'], rules_path)
     items = []
     for idx, entry in enumerate(prep['entries'], 1):
         items.append(build_item('F%03d' % idx, entry))
@@ -895,10 +1121,9 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
     for p in public_items:
         for u in p['uncertainty']:
             uncertainty.append({'id': p['id'], 'issue': u})
-    case = prep['case']
     result = {
         'case_id': prep['case_id'],
-        'skill': {'name': 'library-classify', 'version': '1.0.0'},
+        'skill': {'name': SKILL_NAME, 'version': SKILL_VERSION},
         'status': status,
         'status_reasons': reasons,
         'summary': counts,
@@ -906,7 +1131,7 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
             'file_count': len(prep['entries']), 'discovery_mode': prep['how'],
             'rules': {'dir_template': rules.get('dir_template'), 'name_template': rules.get('name_template'), 'topics': sorted((rules.get('topics') or {}).keys()), 'max_tags': rules.get('max_tags')},
         },
-        'output_contract': case.get('output_contract'),
+        'output_contract': contract,
         'library': public_items,
         'manifest': manifest,
         'metadata': metadata_list,
@@ -933,17 +1158,31 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
             'Version grouping links records by DOI, related DOI, arXiv id, normalized title plus first author, or identical bytes; ambiguous same-year conflicts retain every member for review.',
         ],
     }
-    query_results = run_queries(case, public_items, tag_index)
-    if query_results:
-        result['query_results'] = query_results
-    consumed = set(CASE_LIST_KEYS + CASE_DIR_KEYS + ('case_id', 'id', 'rules', 'sidecars', 'output_contract', 'task', 'aliases', 'metadata', 'metadata_overrides', 'version_notes', 'administrative_notes', 'admin_notes', 'queries', 'questions', 'searches'))
+    result['inventory'] = build_inventory(items, public_items)
+    result['index'] = build_index(public_items, tag_index)
+    result['duplicates'] = build_duplicates(public_items)
+    result['file_types'] = build_file_types(public_items)
+    result['recovery_log'] = build_recovery_log(public_items, conflicts)
+    query_results = run_queries(prep.get('queries') or [], public_items, tag_index)
+    result['query_results'] = query_results
+    consumed = set(CASE_LIST_KEYS + CASE_DIR_KEYS + (
+        'case_id', 'id', 'caseId', 'caseID', 'task_id', 'rules', 'sidecars', 'sidecar_texts', 'text_sidecars',
+        'sidecar_dir', 'text_dir',
+        'output_contract', 'contract', 'output_schema', 'task', 'aliases', 'alias_map', 'duplicate_aliases',
+        'metadata', 'metadata_overrides', 'meta', 'file_metadata', 'metadata_table', 'metadata_catalog',
+        'catalog', 'catalog_metadata', 'extra_metadata', 'version_notes', 'admin_version_notes',
+        'version_relations', 'version_history', 'administrative_notes', 'admin_notes', 'queries', 'questions',
+        'searches', 'search_requests', 'asks', 'prompts', 'qa', 'query', 'question', 'search', 'permissions', 'access', 'restricted_files',
+        'denied_files', 'unreadable_files', 'inaccessible_files', 'blocked_files', 'restrictions',
+    ))
     extras = {k: v for k, v in case.items() if k not in consumed}
     if extras:
         result['case_context'] = extras
-    for k in ('aliases', 'version_notes', 'administrative_notes'):
-        if k in case:
+    for k in ('aliases', 'alias_map', 'duplicate_aliases', 'version_notes', 'admin_version_notes',
+              'administrative_notes', 'admin_notes', 'permissions', 'restrictions'):
+        if k in case and k not in result:
             result[k] = case[k]
-    result = adapt_contract(result, case.get('output_contract'))
+    result = adapt_contract(result, contract)
     return {'prep': prep, 'rules': rules, 'items': items, 'groups': groups, 'result': result}
 
 
@@ -1063,7 +1302,7 @@ def verify_output(case_path, outdir, rules_path=None, sidecar_dir=None):
     manifest_p = out / 'manifest.json'
     ops_p = out / 'operations.jsonl'
     snap_p = out / 'rules.snapshot.json'
-    missing = [p.name for p in (result_p, manifest_p, ops_p) if not p.is_file()]
+    missing = [p.name for p in (result_p, manifest_p, ops_p, snap_p) if not p.is_file()]
     if not check('required_output_files', not missing, ', '.join(missing)):
         return report()
     try:
@@ -1150,9 +1389,24 @@ def verify_output(case_path, outdir, rules_path=None, sidecar_dir=None):
     if check('rollback_manifest_present', rb_p.is_file(), ''):
         try:
             rb = read_json(rb_p)
+            safe_rb = isinstance(rb, list) and all(isinstance(x, dict) and safe_relpath(x.get('path')) == x.get('path') for x in rb)
+            check('rollback_paths_safe', safe_rb, '', 'rollback manifest contains unsafe paths')
             check('rollback_manifest_matches', isinstance(rb, list) and len(rb) == len(fresh['manifest']) and [(x.get('path'), x.get('sha256')) for x in rb if isinstance(x, dict)] == [(m['output_path'], m['sha256']) for m in fresh['manifest']], '', 'rollback list differs')
         except LCError as exc:
             check('rollback_manifest_parse', False, str(exc))
+    stored_pc = stored.get('path_changes') if isinstance(stored.get('path_changes'), list) else []
+    stored_man = stored.get('manifest') if isinstance(stored.get('manifest'), list) else []
+    check('path_changes_cover_manifest', [(c.get('id'), c.get('after')) for c in stored_pc if isinstance(c, dict)] == [(m.get('id'), m.get('output_path')) for m in stored_man if isinstance(m, dict)], '', 'path_changes do not match manifest')
+    stored_lib = [p for p in (stored.get('library') or []) if isinstance(p, dict)]
+    check('sources_cover_inputs', [x.get('id') for x in (stored.get('sources') or []) if isinstance(x, dict)] == [p.get('id') for p in stored_lib], '', 'sources do not cover every input item')
+    skip_ids = sorted(p.get('id') for p in stored_lib if p.get('status') == 'skipped')
+    fail_ids = sorted(f.get('id') for f in (stored.get('failures') or []) if isinstance(f, dict))
+    skip_ops = sorted(op.get('id') for op in (stored.get('operations') or []) if isinstance(op, dict) and op.get('action') == 'skip')
+    check('skipped_failures_consistent', skip_ids == fail_ids == skip_ops, '', 'skipped list, failures and skip operations disagree')
+    derived_keys = ('inventory', 'index', 'recovery_log', 'duplicates', 'file_types')
+    derived_bad = [k for k in derived_keys if stored.get(k) != fresh.get(k)]
+    check('derived_sections_match_plan', not derived_bad, ', '.join(derived_bad), 'derived sections differ from recomputation: ' + ', '.join(derived_bad))
+    check('status_and_summary_match_plan', (stored.get('status'), stored.get('summary'), stored.get('status_reasons')) == (fresh['status'], fresh['summary'], fresh['status_reasons']), '', 'status/summary differ from recomputation')
     rep = report()
     rep['summary'].update({'library_files': len(actual), 'expected_files': len(expected), 'operations': len(fresh['operations'])})
     return rep

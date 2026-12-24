@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 SKILL_NAME = 'library-classify'
-SKILL_VERSION = '1.0.0'
+SKILL_VERSION = '1.1.0'
 TEXT_LIMIT = 200000
 STOPWORDS = {'the', 'a', 'an', 'of', 'for', 'and', 'or', 'in', 'on', 'to', 'with', 'by', 'from', 'at', 'as', 'is', 'are', 'using', 'via', 'based', 'study', 'analysis', 'new', 'novel', 'toward', 'towards', 'into'}
 
@@ -32,7 +32,7 @@ def read_json(path):
     try:
         raw = p.read_bytes()
     except OSError as exc:
-        raise LCError('cannot read ' + p.name + ': ' + str(exc)) from exc
+        raise LCError('cannot read ' + p.name + ': ' + (exc.strerror or type(exc).__name__)) from exc
     try:
         text = raw.decode('utf-8-sig')
     except UnicodeDecodeError as exc:
@@ -124,9 +124,28 @@ def parse_year(value):
     return None
 
 
+def _author_name(v):
+    if isinstance(v, str):
+        return collapse_ws(v)
+    if isinstance(v, dict):
+        for k in ('name', 'full_name', 'fullName', 'display_name', 'displayName', 'author'):
+            if isinstance(v.get(k), str) and v[k].strip():
+                return collapse_ws(v[k])
+        given = v.get('given') or v.get('first') or v.get('given_name') or ''
+        family = v.get('family') or v.get('last') or v.get('surname') or ''
+        if isinstance(given, str) and isinstance(family, str):
+            return collapse_ws((given + ' ' + family) if given else family)
+    return ''
+
+
 def split_authors(value):
     if isinstance(value, list):
-        return [collapse_ws(v) for v in value if isinstance(v, str) and collapse_ws(v)]
+        out = []
+        for v in value:
+            nm = _author_name(v)
+            if nm:
+                out.append(nm)
+        return out
     if not isinstance(value, str):
         return []
     s = collapse_ws(value)
@@ -184,8 +203,10 @@ def first_author_surname(authors):
         return slugify(name.split(',')[0], 30)
     if re.search('[\u3400-\u9fff]', name):
         return slugify(name, 30)
+    name = re.sub('(?i)\\bet\\s+al\\.?', ' ', name)
+    name = re.sub('(?i)\\band\\s+others\\b', ' ', name)
     name = re.sub('\\b[A-Z]\\.', ' ', name)
-    tokens = [t for t in re.split('\\s+', name) if t]
+    tokens = [t for t in re.split('\\s+', name) if t and t.lower() not in ('and', 'jr.', 'sr.')]
     if not tokens:
         return ''
     last = tokens[-1]
@@ -271,12 +292,43 @@ def map_type(value):
 
 
 KEY_ALIASES = {
-    '标题': 'title', '题目': 'title', '作者': 'authors', '年份': 'year', '期刊': 'journal',
-    '会议': 'journal', '刊名': 'journal', '关键词': 'keywords', '摘要': 'abstract',
-    '类型': 'declared_type', '文献类型': 'declared_type', '版本': 'declared_version',
-    '备注': 'notes', '注释': 'notes', '相关doi': 'related_doi', '关联doi': 'related_doi',
-    '语言': 'language', '出版社': 'publisher', '卷': 'volume', '页码': 'pages',
-    '学位': 'degree', '机构': 'institution',
+    '标题': 'title', '题目': 'title', '篇名': 'title', '作者': 'authors', '作者列表': 'authors',
+    '年份': 'year', '出版年': 'year', '发表年份': 'year', '期刊': 'journal', '刊名': 'journal',
+    '会议': 'journal', '会议名称': 'journal', '关键词': 'keywords', '关键字': 'keywords',
+    '摘要': 'abstract', '类型': 'declared_type', '文献类型': 'declared_type', '文档类型': 'declared_type',
+    '版本': 'declared_version', '版本说明': 'declared_version', '备注': 'notes', '注释': 'notes',
+    '说明': 'notes', '相关doi': 'related_doi', '关联doi': 'related_doi', '语言': 'language',
+    '出版社': 'publisher', '卷': 'volume', '期': 'issue', '页码': 'pages', '学位': 'degree',
+    '机构': 'institution', '学校': 'institution', '链接': 'url', '网址': 'url',
+    '重复于': 'duplicate_of', '版本属于': 'version_of', '替代': 'version_of',
+}
+
+FIELD_ALIASES = {
+    'article title': 'title', 'article_title': 'title', 'paper_title': 'title', 'document_title': 'title',
+    'author(s)': 'authors', 'creator': 'authors', 'creators': 'authors', 'author_list': 'authors',
+    'publication year': 'year', 'publication_year': 'year', 'pub_year': 'year', 'published': 'year',
+    'published_date': 'year', 'pub_date': 'year', 'publish_year': 'year',
+    'venue': 'journal', 'publication': 'journal', 'publication_title': 'journal', 'container_title': 'journal',
+    'journal_title': 'journal', 'source_title': 'journal', 'booktitle': 'journal', 'conference': 'journal',
+    'kw': 'keywords', 'keyword': 'keywords', 'key words': 'keywords', 'tags': 'keywords', 'tag': 'keywords',
+    'labels': 'keywords', 'subject': 'keywords', 'subjects': 'keywords',
+    'doc_type': 'declared_type', 'document_type': 'declared_type', 'document type': 'declared_type',
+    'genre': 'declared_type', 'doctype': 'declared_type',
+    'version_label': 'declared_version', 'version_note': 'declared_version', 'version_type': 'declared_version',
+    'summary': 'abstract', 'description': 'notes', 'comment': 'notes', 'comments': 'notes',
+    'remark': 'notes', 'remarks': 'notes',
+    'related-doi': 'related_doi', 'relateddoi': 'related_doi', 'related doi': 'related_doi',
+    'is_version_of': 'related_doi', 'is version of': 'related_doi', 'version_of_doi': 'related_doi',
+    'same_as': 'duplicate_of', 'same as': 'duplicate_of', 'identical_to': 'duplicate_of',
+    'copy_of': 'duplicate_of', 'alias_of': 'duplicate_of', 'dupe_of': 'duplicate_of',
+    'supersedes': 'version_of', 'replaces': 'version_of', 'previous_version': 'version_of',
+    'previous': 'version_of', 'prev': 'version_of', 'superseded_by': 'version_of',
+    'new_version_of': 'version_of', 'preprint_of': 'version_of', 'published_as': 'version_of',
+    'renamed_from': 'version_of', 'older_version_of': 'version_of',
+    'lang': 'language', 'link': 'url', 'uri': 'url', 'school': 'institution', 'university': 'institution',
+    'degree_type': 'degree', 'page': 'pages', 'publisher_name': 'publisher',
+    'arxiv': 'arxiv_id', 'arxiv_id': 'arxiv_id', 'eprint': 'arxiv_id', 'archive_id': 'arxiv_id',
+    'type': 'declared_type', 'kind': 'declared_type', 'role': 'declared_version',
 }
 
 
@@ -284,9 +336,10 @@ def normalize_fields(raw, source):
     meta = {}
     evidence = {}
     for key, value in (raw or {}).items():
-        k = str(key).strip().lower()
+        k = collapse_ws(str(key)).lower()
         k = KEY_ALIASES.get(k, k)
-        if value is None or value == '' or value == []:
+        k = FIELD_ALIASES.get(k, k)
+        if value is None or value == '' or value == [] or value == {}:
             continue
         if k in ('authors', 'author'):
             val = split_authors(value)
@@ -334,8 +387,13 @@ def normalize_fields(raw, source):
             if val:
                 meta['abstract'] = val
                 evidence['abstract'] = source
-        elif k in ('title', 'journal', 'volume', 'pages', 'publisher', 'institution', 'degree', 'notes', 'issn', 'isbn', 'url', 'language', 'duplicate_of', 'version_of'):
-            val = collapse_ws(value)
+        elif k in ('title', 'journal', 'volume', 'issue', 'pages', 'publisher', 'institution', 'degree', 'notes', 'issn', 'isbn', 'url', 'language', 'duplicate_of', 'version_of'):
+            if isinstance(value, str):
+                val = collapse_ws(value)
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                val = str(value)
+            else:
+                val = ''
             if val:
                 meta[k] = val
                 evidence[k] = source
@@ -484,7 +542,13 @@ def parse_jats(text):
     return raw, ev
 
 
-FILENAME_GENERIC = {'paper', 'download', 'downloads', 'fulltext', 'full text', 'scan', 'scanned', 'document', 'doc', 'file', 'final', 'preprint', 'article', 'main', 'manuscript', '正文', '论文', '补充材料'}
+FILENAME_GENERIC = {'paper', 'download', 'downloads', 'fulltext', 'full text', 'scan', 'scanned', 'document', 'doc', 'file', 'final', 'preprint', 'article', 'main', 'manuscript', 'data', 'dataset', 'table', 'figure', 'figures', 'notes', 'note', 'draft', 'version', 'report', 'chapter', 'slides', 'poster', 'cover', 'letter', '正文', '论文', '补充材料', '数据', '备注', '草稿', '图表'}
+
+
+def _strip_copy_marker(stem):
+    out = re.sub('(?i)\\s*\\((?:[0-9]{1,3}|copy(?:\\s*[0-9]+)?|\\u526f\\u672c)[\\)]\\s*$', '', stem).strip()
+    out = re.sub('(?i)[\\s_-]+(?:copy|\\u526f\\u672c)(?:\\s*[0-9]+)?$', '', out).strip()
+    return out or stem
 
 
 def parse_filename(rel_path):
@@ -492,8 +556,9 @@ def parse_filename(rel_path):
     stem = name.rsplit('.', 1)[0] if '.' in name else name
     raw = {}
     ev = {}
-    rest = re.sub(DOI_FIND, ' ', stem)
-    d = find_doi(stem)
+    parse_stem = _strip_copy_marker(stem)
+    rest = re.sub(DOI_FIND, ' ', parse_stem)
+    d = find_doi(parse_stem)
     if d:
         raw['doi'] = d
         ev['doi'] = 'filename token'
@@ -509,10 +574,15 @@ def parse_filename(rel_path):
             ev['arxiv_id'] = 'filename: ' + bm.group(0)[:60]
             rest = bm.group(3) or ''
     cleanstem = re.sub('_+', ' ', rest).strip()
+
+    def usable_author(author):
+        low = author.lower()
+        return bool(author) and low not in FILENAME_GENERIC and not re.fullmatch('[0-9.]+', author)
+
     m = re.match('^([^-]{1,40}?)[\\s-]+((?:19|20)\\d{2})[\\s-]+(.+)$', cleanstem) if not d else None
     if m:
         author = m.group(1).strip(' -.')
-        if author and author.lower() not in FILENAME_GENERIC and not re.fullmatch('[0-9.]+', author):
+        if usable_author(author):
             raw['authors'] = author
             raw['year'] = m.group(2)
             title = re.sub('\\s+', ' ', m.group(3)).strip(' -.')
@@ -524,7 +594,38 @@ def parse_filename(rel_path):
         else:
             raw['year'] = m.group(2)
             ev['year'] = 'filename year token'
-    else:
+    if not m and not raw.get('year'):
+        pm = re.match('^(.{1,60}?)\\s*[\\(\\uff08\\[]((?:19|20)\\d{2})[\\)\\uff09\\]]\\s*(.*)$', cleanstem)
+        if pm:
+            author = pm.group(1).strip(' -.')
+            title = re.sub('\\s+', ' ', pm.group(3)).strip(' -.')
+            if usable_author(author):
+                raw['authors'] = author
+                ev['authors'] = 'filename prefix'
+            raw['year'] = pm.group(2)
+            ev['year'] = 'filename year token'
+            if title:
+                raw['title'] = title
+                ev['title'] = 'filename remainder'
+    if not m and not raw.get('year'):
+        ym0 = re.match('^((?:19|20)\\d{2})[\\s._-]+([A-Za-z\\u4e00-\\u9fff][\\w.]{1,30})[\\s._-]+(.+)$', cleanstem)
+        if ym0 and usable_author(ym0.group(2).strip(' -.')):
+            raw['year'] = ym0.group(1)
+            ev['year'] = 'filename year token'
+            raw['authors'] = ym0.group(2).strip(' -.')
+            ev['authors'] = 'filename prefix'
+            title = re.sub('\\s+', ' ', ym0.group(3)).strip(' -.')
+            if title:
+                raw['title'] = title
+                ev['title'] = 'filename remainder'
+    if not m and not raw.get('year'):
+        gm = re.match('^([A-Za-z\\u4e00-\\u9fff][A-Za-z\\u4e00-\\u9fff.\\-]{1,29})[\\s._-]*((?:19|20)\\d{2})$', cleanstem)
+        if gm and usable_author(gm.group(1).strip(' -.')):
+            raw['authors'] = gm.group(1).strip(' -.')
+            raw['year'] = gm.group(2)
+            ev['authors'] = 'filename prefix'
+            ev['year'] = 'filename year token'
+    if not raw.get('year'):
         ym = YEAR_FIND.search(cleanstem)
         if ym:
             raw['year'] = ym.group(1)
@@ -616,13 +717,53 @@ def extract_pdf(data):
         info['encrypted'] = True
         return info
     meta_raw = {}
-    head = data[:120000]
-    for key, field in ((b'Title', 'title'), (b'Author', 'authors'), (b'Subject', 'notes')):
-        m = re.search(b'/' + key + b'\\s*\\(((?:\\\\.|[^\\\\()])*)\\)', head)
-        if m:
-            val = collapse_ws(decode_pdf_string(m.group(1)))
-            if val and not val.startswith('/'):
-                meta_raw[field] = val
+    head = data[:200000]
+    for key, field in ((b'Title', 'title'), (b'Author', 'authors'), (b'Subject', 'notes'), (b'Keywords', 'keywords')):
+        pat = re.compile(b'/' + key + b'\\s*(?:\\(((?:\\\\.|[^\\\\()])*)\\)|<([0-9A-Fa-f\\s]+)>)')
+        m = pat.search(head)
+        if not m:
+            continue
+        try:
+            if m.group(1) is not None:
+                val = collapse_ws(decode_pdf_string(m.group(1)))
+            else:
+                val = collapse_ws(decode_pdf_string(bytes.fromhex(re.sub(b'\\s+', b'', m.group(2)).decode('ascii'))))
+        except ValueError:
+            val = ''
+        if val and not val.startswith('/') and len(val) < 500:
+            meta_raw[field] = val
+    xm = re.search(b'<x:xmpmeta.*?</x:xmpmeta>', data[:600000], re.S)
+    if xm:
+        packet = xm.group(0).decode('utf-8', 'replace')
+
+        def _xmp_items(tag):
+            vals = []
+            for im in re.finditer('(?is)<' + tag + '[^>]*>(.*?)</' + tag + '>', packet):
+                for li in re.findall('(?is)<rdf:li[^>]*>(.*?)</rdf:li>', im.group(1)):
+                    txt = collapse_ws(re.sub('<[^>]+>', ' ', li))
+                    if txt:
+                        vals.append(txt)
+            return vals
+
+        xt = _xmp_items('dc:title')
+        if xt and 'title' not in meta_raw:
+            meta_raw['title'] = xt[0][:300]
+        if 'authors' not in meta_raw:
+            xa = _xmp_items('dc:creator')
+            if xa:
+                meta_raw['authors'] = '; '.join(xa)
+        if 'keywords' not in meta_raw:
+            xk = _xmp_items('dc:subject')
+            if xk:
+                meta_raw['keywords'] = '; '.join(xk)
+        if 'doi' not in meta_raw:
+            for tag in ('prism:doi', 'pdfx:doi', 'dc:identifier', 'prism:url'):
+                m = re.search('(?is)<' + tag + '[^>]*>(.*?)</' + tag + '>', packet)
+                if m:
+                    d = norm_doi(re.sub('<[^>]+>', ' ', m.group(1)))
+                    if d:
+                        meta_raw['doi'] = d
+                        break
     info['meta'] = meta_raw
     parts = []
     total = 0
@@ -790,22 +931,239 @@ def safe_relpath(value):
     return '/'.join(parts)
 
 
+def _norm_key(value):
+    s = str(value or '').replace('\\', '/').strip()
+    while s.startswith('./'):
+        s = s[2:]
+    return s.lower()
+
+
+ENTRY_STRUCT_KEYS = {
+    'path', 'name', 'relpath', 'rel_path', 'file', 'filename', 'file_name', 'relative_path', 'original_path',
+    'source', 'location', 'metadata', 'meta', 'text', 'content', 'text_content', 'ocr_text', 'sidecar_text',
+    'body', 'render', 'format_hint', 'format', 'permission', 'readable', 'source_path', 'file_path', 'abs_path',
+    'absolute_path', 'local_path', 'src_path', 'url_path', 'id', 'data', 'note',
+}
+META_FIELD_TARGETS = {
+    'title', 'authors', 'year', 'journal', 'doi', 'arxiv_id', 'keywords', 'abstract', 'declared_type',
+    'declared_version', 'related_doi', 'duplicate_of', 'version_of', 'notes', 'language', 'volume', 'issue',
+    'pages', 'publisher', 'institution', 'degree', 'url', 'issn', 'isbn',
+}
+
+
+def _entry_meta(entry):
+    out = {}
+    for k, v in entry.items():
+        lk = collapse_ws(str(k)).lower()
+        if lk in ENTRY_STRUCT_KEYS:
+            continue
+        target = KEY_ALIASES.get(lk, lk)
+        target = FIELD_ALIASES.get(target, target)
+        if target in META_FIELD_TARGETS:
+            out[str(k)] = v
+    return out
+
+
 def _overlay_lookup(mapping, rel):
-    if not isinstance(mapping, dict):
+    if not isinstance(mapping, dict) or not mapping:
         return None
     name = rel.rsplit('/', 1)[-1]
-    if rel in mapping:
-        return mapping[rel]
-    if name in mapping:
-        return mapping[name]
     stem = name.rsplit('.', 1)[0]
-    if stem in mapping:
-        return mapping[stem]
+    keys = (rel, name, stem)
+    for key in keys:
+        if key in mapping:
+            return mapping[key]
+    wanted = {_norm_key(k) for k in keys}
+    for k, v in mapping.items():
+        if _norm_key(k) in wanted:
+            return v
     return None
 
 
-CASE_LIST_KEYS = ('files', 'library', 'items', 'materials', 'entries')
-CASE_DIR_KEYS = ('library_dir', 'input_dir', 'materials_dir', 'root_dir', 'input_path', 'library_path', 'root')
+def _overlay_map(value, base=None, path_keys=('path', 'file', 'name', 'relpath', 'rel_path', 'relative_path', 'filename', 'file_name', 'target', 'source', 'new', 'new_name', 'new_path', 'target_path')):
+    mapping = {}
+    unkeyed = []
+    if base is not None and isinstance(value, str) and value.strip():
+        cand = Path(value)
+        if not cand.is_absolute():
+            cand = Path(base) / cand
+        if cand.is_file():
+            try:
+                value = read_json(cand)
+            except LCError:
+                value = None
+    if isinstance(value, dict):
+        for k, v in value.items():
+            mapping[str(k)] = v
+        return mapping, unkeyed
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str):
+                unkeyed.append(item)
+                continue
+            if not isinstance(item, dict):
+                continue
+            key = None
+            for pk in path_keys:
+                if isinstance(item.get(pk), str) and item[pk].strip():
+                    key = item[pk].strip()
+                    break
+            if key is None:
+                if isinstance(item.get('files'), list):
+                    rest = {k: v for k, v in item.items() if k != 'files'}
+                    for f in item['files']:
+                        if isinstance(f, str):
+                            prev = mapping.get(f)
+                            mapping[f] = {**(prev if isinstance(prev, dict) else {}), **rest}
+                    continue
+                unkeyed.append(item)
+                continue
+            rest = {k: v for k, v in item.items() if k not in path_keys}
+            prev = mapping.get(key)
+            if isinstance(prev, dict):
+                mapping[key] = {**prev, **rest}
+            else:
+                mapping[key] = rest
+    return mapping, unkeyed
+
+
+def _split_alias_value(value):
+    note_keys = {'alias', 'aliases', 'note', 'notes', 'alias_note', 'renamed_from', 'previous_name', 'old_name', 'former_name', 'old', 'former', 'formerly', 'was', 'previous'}
+    notes = []
+    meta = {}
+    if isinstance(value, str):
+        if value.strip():
+            notes.append(value.strip())
+        return meta, notes
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            m, n = _split_alias_value(v)
+            meta.update(m)
+            notes.extend(n)
+        return meta, notes
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k).lower() in note_keys:
+                _, n = _split_alias_value(v)
+                notes.extend(n)
+            else:
+                meta[str(k)] = v
+    return meta, notes
+
+
+def _alias_target_keys(value):
+    out = []
+    if isinstance(value, str) and value.strip():
+        s = value.replace('\\', '/').strip()
+        while s.startswith('./'):
+            s = s[2:]
+        name = s.rsplit('/', 1)[-1]
+        stem = name.rsplit('.', 1)[0]
+        for cand in (s, name, stem):
+            if cand:
+                out.append(_norm_key(cand))
+    elif isinstance(value, list):
+        for v in value:
+            out.extend(_alias_target_keys(v))
+    return out
+
+
+def _restricted_keys(view):
+    keys = set()
+    deny = (False, 0, 'denied', 'none', 'restricted', 'blocked', 'unreadable', 'no', 'read_denied', 'forbidden', 'inaccessible')
+    for key in ('permissions', 'access', 'restricted_files', 'denied_files', 'unreadable_files', 'inaccessible_files', 'blocked_files', 'restrictions'):
+        v = view.get(key)
+        if isinstance(v, dict):
+            for k, vv in v.items():
+                if vv in deny or (isinstance(vv, str) and vv.lower() in deny):
+                    keys.add(_norm_key(k))
+                elif isinstance(vv, dict) and any(vv.get(f) in deny for f in ('readable', 'read', 'can_read')):
+                    keys.add(_norm_key(k))
+        elif isinstance(v, list):
+            for item in v:
+                if isinstance(item, str):
+                    keys.add(_norm_key(item))
+                elif isinstance(item, dict):
+                    path = item.get('path') or item.get('file') or item.get('name')
+                    if isinstance(path, str):
+                        keys.add(_norm_key(path))
+    return keys
+
+
+def _extract_queries(view, base):
+    queries = []
+    seen = set()
+
+    def add_item(q):
+        if isinstance(q, str):
+            if q.strip():
+                queries.append(q.strip())
+            return
+        if isinstance(q, dict):
+            text = ''
+            qid = q.get('id') or q.get('query_id') or q.get('question_id')
+            for tk in ('query', 'question', 'text', 'q', 'prompt', 'ask', 'request'):
+                if isinstance(q.get(tk), str) and q[tk].strip():
+                    text = q[tk].strip()
+                    break
+            if not text:
+                return
+            item = dict(q)
+            item['text'] = text
+            if qid is not None:
+                item['id'] = str(qid)
+            queries.append(item)
+
+    for key in ('queries', 'questions', 'searches', 'search_requests', 'asks', 'prompts', 'qa', 'query', 'question', 'search'):
+        v = view.get(key)
+        if isinstance(v, str) and v.strip():
+            cand = Path(v)
+            if not cand.is_absolute():
+                cand = Path(base) / cand
+            if cand.is_file():
+                try:
+                    v = read_json(cand)
+                except LCError:
+                    v = None
+            else:
+                add_item(v)
+                break
+        if isinstance(v, list):
+            for q in v:
+                add_item(q)
+            break
+        if isinstance(v, dict):
+            if any(k in v for k in ('query', 'question', 'text', 'q', 'prompt')):
+                add_item(v)
+            else:
+                for k in sorted(v.keys(), key=lambda x: str(x)):
+                    q = v[k]
+                    if isinstance(q, str):
+                        add_item({'id': str(k), 'question': q})
+                    elif isinstance(q, dict):
+                        qq = dict(q)
+                        qq.setdefault('id', str(k))
+                        add_item(qq)
+            break
+    if not queries:
+        for name in ('questions.json', 'queries.json'):
+            fp = Path(base) / name
+            if fp.is_file():
+                try:
+                    loaded = read_json(fp)
+                except LCError:
+                    loaded = None
+                if isinstance(loaded, (list, dict)):
+                    tmp = {'queries': loaded}
+                    sub = _extract_queries(tmp, base)
+                    queries.extend(sub)
+                    break
+    return queries
+
+
+CASE_LIST_KEYS = ('files', 'library', 'items', 'materials', 'entries', 'documents', 'docs', 'records', 'corpus', 'resources', 'papers', 'file_list', 'filelist', 'library_files', 'manuscripts')
+CASE_DIR_KEYS = ('library_dir', 'input_dir', 'materials_dir', 'root_dir', 'input_path', 'library_path', 'root', 'library_root', 'materials_root', 'corpus_dir', 'corpus_root', 'files_dir', 'documents_dir', 'docs_dir', 'source_dir', 'data_dir', 'base_dir', 'workspace', 'library_dir_path', 'library')
+CASE_DIR_SKIP = {'case.json', 'task.md', 'metadata.json', 'aliases.json', 'alias_map.json', 'duplicate_aliases.json', 'version_notes.json', 'admin_version_notes.json', 'administrative_notes.json', 'admin_notes.json', 'questions.json', 'queries.json', 'searches.json', 'manifest.json', 'index.json', 'inventory.json', 'library.json', 'output_contract.json'}
 
 
 def _case_listing(case, base):
@@ -813,21 +1171,53 @@ def _case_listing(case, base):
         v = case.get(key)
         if isinstance(v, list):
             return v, key
-        if isinstance(v, dict) and isinstance(v.get('files'), list):
-            return v['files'], key + '.files'
+        if isinstance(v, dict):
+            for sub in ('files', 'items', 'entries', 'documents', 'docs'):
+                if isinstance(v.get(sub), list):
+                    return v[sub], key + '.' + sub
+                if isinstance(v.get(sub), dict):
+                    return ('MAP', v[sub]), key + '.' + sub
+            for sub in ('root', 'dir', 'directory', 'path', 'library_dir', 'input_dir'):
+                sv = v.get(sub)
+                if isinstance(sv, str) and sv.strip():
+                    p = Path(sv)
+                    if not p.is_absolute():
+                        p = base / p
+                    if p.is_dir():
+                        return 'DIR:' + str(p), key + '.' + sub
+            if v and all(isinstance(x, (dict, list, str)) for x in v.values()):
+                return ('MAP', v), key
     for key in CASE_DIR_KEYS:
         v = case.get(key)
         if isinstance(v, str) and v.strip():
             p = Path(v)
             if not p.is_absolute():
                 p = base / p
-            if not p.is_dir():
-                raise LCError('input directory in case.' + key + ' not found: ' + p.name)
-            return 'DIR:' + str(p), key
-    for name in ('library', 'files', 'materials', 'data', 'input'):
+            if p.is_dir():
+                return 'DIR:' + str(p), key
+            if p.is_file():
+                if p.suffix.lower() == '.json':
+                    try:
+                        loaded = read_json(p)
+                    except LCError:
+                        loaded = None
+                    if isinstance(loaded, list):
+                        return loaded, key + ':' + p.name
+                    if isinstance(loaded, dict) and loaded and all(isinstance(x, dict) for x in loaded.values()):
+                        return ('MAP', loaded), key + ':' + p.name
+                return 'DIR:' + str(p.parent), key + ':parent_of_' + p.name
+            raise LCError('input directory in case.' + key + ' not found: ' + p.name)
+    for name in ('library', 'files', 'materials', 'data', 'input', 'documents', 'docs', 'corpus'):
         p = base / name
         if p.is_dir():
             return 'DIR:' + str(p), 'sibling:' + name
+    try:
+        subs = sorted(x for x in base.iterdir() if x.is_dir() and not x.name.startswith('.'))
+        loose = [x for x in base.iterdir() if x.is_file() and x.name not in CASE_DIR_SKIP]
+    except OSError:
+        subs, loose = [], []
+    if len(subs) == 1 and not loose:
+        return 'DIR:' + str(subs[0]), 'sibling:' + subs[0].name
     return 'DIR:' + str(base), 'case_dir'
 
 
@@ -848,50 +1238,149 @@ def _sidecar_text(base, sidecar_dir, rel):
     return None
 
 
+def _unpack_nested(case):
+    view = dict(case)
+    for key in ('library', 'input', 'materials', 'corpus', 'collection', 'case_input', 'data'):
+        v = case.get(key)
+        if isinstance(v, dict) and not isinstance(case.get('files'), list):
+            for k, vv in v.items():
+                view.setdefault(k, vv)
+            break
+    return view
+
+
 def collect_case(case_path, sidecar_dir=None):
     cp = Path(case_path)
     case = read_json(cp)
     if not isinstance(case, dict):
         raise LCError('case.json must contain a JSON object')
     base = cp.parent
-    case_id = case.get('case_id')
-    if case_id is None:
-        case_id = case.get('id')
+    view = _unpack_nested(case)
+    case_id = None
+    for key in ('case_id', 'id', 'caseId', 'caseID', 'task_id'):
+        if view.get(key) is not None:
+            case_id = view[key]
+            break
     notes = []
     if case_id is None:
         case_id = cp.stem
         notes.append('case_id missing from input; used file stem')
     case_id = str(case_id)
-    aliases = case.get('aliases') if isinstance(case.get('aliases'), dict) else {}
-    meta_overlay = case.get('metadata') if isinstance(case.get('metadata'), dict) else {}
-    if not meta_overlay and isinstance(case.get('metadata_overrides'), dict):
-        meta_overlay = case['metadata_overrides']
-    version_notes = case.get('version_notes')
-    if not isinstance(version_notes, dict):
-        version_notes = {}
-    admin_notes = case.get('administrative_notes')
-    if admin_notes is None:
-        admin_notes = case.get('admin_notes')
-    sidecars = case.get('sidecars') if isinstance(case.get('sidecars'), dict) else {}
-    listing, how = _case_listing(case, base)
-    entries = []
-    if listing == 'DIR:' + str(base) or (isinstance(listing, str) and listing.startswith('DIR:')):
+    meta_overlay, meta_unkeyed = _overlay_map(view.get('metadata') if view.get('metadata') is not None else view.get('metadata_overrides'), base)
+    if not meta_overlay:
+        for k in ('metadata_overrides', 'meta', 'file_metadata', 'metadata_table', 'metadata_catalog', 'catalog', 'catalog_metadata', 'extra_metadata'):
+            if view.get(k) is not None:
+                meta_overlay, mu = _overlay_map(view.get(k), base)
+                meta_unkeyed.extend(mu)
+                if meta_overlay:
+                    break
+    aliases, alias_unkeyed = _overlay_map(view.get('aliases'))
+    if not aliases:
+        for k in ('alias_map', 'duplicate_aliases'):
+            if view.get(k) is not None:
+                aliases, au = _overlay_map(view.get(k))
+                alias_unkeyed.extend(au)
+                if aliases:
+                    break
+    version_notes, vn_unkeyed = _overlay_map(view.get('version_notes'))
+    if not version_notes:
+        for k in ('admin_version_notes', 'version_relations', 'version_history'):
+            if view.get(k) is not None:
+                version_notes, vu = _overlay_map(view.get(k))
+                vn_unkeyed.extend(vu)
+                if version_notes:
+                    break
+    admin_notes, an_unkeyed = _overlay_map(view.get('administrative_notes') if view.get('administrative_notes') is not None else view.get('admin_notes'))
+    sidecars, _ = _overlay_map(view.get('sidecars'))
+    if not sidecars:
+        for k in ('sidecar_texts', 'text_sidecars'):
+            if view.get(k) is not None:
+                sidecars, _ = _overlay_map(view.get(k))
+                if sidecars:
+                    break
+    if sidecar_dir is None:
+        sd_cands = []
+        for k in ('sidecar_dir', 'text_dir'):
+            if isinstance(view.get(k), str) and view[k].strip():
+                sd_cands.append(view[k])
+        if isinstance(view.get('sidecars'), str) and view['sidecars'].strip():
+            sd_cands.append(view['sidecars'])
+        for c in sd_cands:
+            sd_p = Path(c)
+            if not sd_p.is_absolute():
+                sd_p = Path(base) / sd_p
+            if sd_p.is_dir():
+                sidecar_dir = str(sd_p)
+                break
+    restricted = _restricted_keys(view)
+    contract = view.get('output_contract')
+    if contract is None:
+        contract = view.get('contract')
+    if contract is None:
+        contract = view.get('output_schema')
+    listing, how = _case_listing(view, base)
+    root_overlays = {'metadata': {}, 'aliases': {}, 'version_notes': {}, 'admin_notes': {}}
+    if isinstance(listing, str) and listing.startswith('DIR:'):
         root = Path(listing[4:])
-        root_res = root.resolve()
-        is_case_dir = root_res == base.resolve()
+        for fname, bucket in (('metadata.json', 'metadata'), ('aliases.json', 'aliases'), ('alias_map.json', 'aliases'), ('version_notes.json', 'version_notes'), ('admin_notes.json', 'admin_notes'), ('administrative_notes.json', 'admin_notes')):
+            fp = root / fname
+            if fp.is_file():
+                try:
+                    loaded = read_json(fp)
+                except LCError:
+                    loaded = None
+                if isinstance(loaded, (dict, list)):
+                    m, _ = _overlay_map(loaded)
+                    for k, v in m.items():
+                        root_overlays[bucket].setdefault(k, v)
+        for bucket, mp in (('metadata', meta_overlay), ('aliases', aliases), ('version_notes', version_notes), ('admin_notes', admin_notes)):
+            for k, v in root_overlays[bucket].items():
+                mp.setdefault(k, v)
+    entries = []
+    if isinstance(listing, str) and listing.startswith('DIR:'):
+        root = Path(listing[4:])
         for p in sorted(root.rglob('*')):
             if not p.is_file():
                 continue
             rel = p.relative_to(root).as_posix()
             if any(part.startswith('.') for part in rel.split('/')):
                 continue
-            if is_case_dir and rel in ('case.json', 'task.md'):
+            if rel in CASE_DIR_SKIP or (root / rel).name in CASE_DIR_SKIP and rel.count('/') == 0:
                 continue
             err = None
+            source_path = str(p)
             if p.is_symlink():
                 err = 'symlink_not_followed'
-            entries.append({'rel': rel, 'source_path': None if err else str(p), 'data': None, 'metadata': {}, 'notes': [], 'error': err, 'sidecar_text': None})
+                source_path = None
+            else:
+                try:
+                    with open(p, 'rb') as fh:
+                        fh.read(1)
+                except OSError:
+                    err = 'permission_denied'
+                    source_path = None
+            entries.append({'rel': rel, 'source_path': source_path, 'data': None, 'metadata': {}, 'notes': [], 'error': err, 'sidecar_text': None})
     else:
+        if isinstance(listing, tuple) and listing and listing[0] == 'MAP':
+            raw_map = listing[1]
+            conv = []
+            for k in sorted(raw_map.keys(), key=lambda x: str(x)):
+                v = raw_map[k]
+                if isinstance(v, dict):
+                    e = dict(v)
+                    e.setdefault('path', str(k))
+                    conv.append(e)
+                elif isinstance(v, str):
+                    rel_key = safe_relpath(k)
+                    if rel_key and (base / rel_key).is_file():
+                        conv.append(str(k))
+                    elif rel_key:
+                        conv.append({'path': str(k), 'text': v})
+                    else:
+                        conv.append(str(k))
+                else:
+                    conv.append(str(k))
+            listing = conv
         if not isinstance(listing, list):
             raise LCError('case.' + str(how) + ' must be a list of file entries')
         for i, e in enumerate(listing):
@@ -901,16 +1390,30 @@ def collect_case(case_path, sidecar_dir=None):
             render = None
             text = None
             rel_raw = ''
+            inline_readable = None
             if isinstance(e, str):
                 rel_raw = e
             elif isinstance(e, dict):
-                rel_raw = e.get('path') or e.get('name') or e.get('relpath') or e.get('file') or ''
+                for pk in ('path', 'name', 'relpath', 'rel_path', 'file', 'filename', 'file_name', 'relative_path', 'original_path', 'source', 'location'):
+                    if isinstance(e.get(pk), str) and e[pk].strip():
+                        rel_raw = e[pk]
+                        break
                 if isinstance(e.get('metadata'), dict):
                     meta = dict(e['metadata'])
-                if e.get('readable') is False or str(e.get('permission', '')).lower() in ('denied', 'none', 'read_denied'):
+                elif isinstance(e.get('meta'), dict):
+                    meta = dict(e['meta'])
+                for k in ('metadata', 'meta'):
+                    if isinstance(e.get(k), dict):
+                        meta = {**meta, **e[k]}
+                top_meta = _entry_meta(e)
+                if top_meta:
+                    meta = {**top_meta, **meta}
+                if e.get('readable') is False or str(e.get('permission', '')).lower() in ('denied', 'none', 'read_denied', 'restricted', 'blocked', 'unreadable'):
                     err = 'permission_denied'
-                render = e.get('render') or e.get('format_hint')
-                for tk in ('text', 'content', 'text_content', 'ocr_text'):
+                if isinstance(e.get('permission'), bool):
+                    inline_readable = e['permission']
+                render = e.get('render') or e.get('format_hint') or e.get('format')
+                for tk in ('text', 'content', 'text_content', 'ocr_text', 'sidecar_text', 'body'):
                     if isinstance(e.get(tk), str):
                         text = e[tk]
                         break
@@ -932,7 +1435,7 @@ def collect_case(case_path, sidecar_dir=None):
             if err is None and data is None:
                 p = base / rel
                 if not p.is_file() and isinstance(e, dict):
-                    for sk in ('source_path', 'file_path', 'abs_path', 'local_path', 'src_path'):
+                    for sk in ('source_path', 'file_path', 'abs_path', 'absolute_path', 'local_path', 'src_path', 'url_path'):
                         cand = e.get(sk)
                         if isinstance(cand, str) and cand.strip() and Path(cand).is_file():
                             p = Path(cand)
@@ -942,43 +1445,134 @@ def collect_case(case_path, sidecar_dir=None):
                 elif p.is_symlink():
                     err = 'symlink_not_followed'
                 else:
-                    source_path = str(p)
-            alias = _overlay_lookup(aliases, rel)
-            if isinstance(alias, dict):
-                meta = {**alias, **meta}
-            elif isinstance(alias, str) and alias.strip():
-                entries_notes = ['alias: ' + alias.strip()]
-            else:
-                entries_notes = []
-            ov = _overlay_lookup(meta_overlay, rel)
-            if isinstance(ov, dict):
-                meta = {**ov, **meta}
-            vn = _overlay_lookup(version_notes, rel) if version_notes else None
-            if isinstance(vn, str) and vn.strip():
-                entries_notes.append('version_note: ' + vn.strip())
-            elif isinstance(vn, dict):
-                meta = {**vn, **meta}
-            an = _overlay_lookup(admin_notes, rel)
-            if isinstance(an, str) and an.strip():
-                entries_notes.append('admin_note: ' + an.strip())
-            sc = _overlay_lookup(sidecars, rel)
-            sidecar_text = None
-            if isinstance(sc, str) and sc.strip():
-                sp = base / sc
-                if sp.is_file():
                     try:
-                        sidecar_text = sp.read_text('utf-8-sig')
-                    except (OSError, UnicodeDecodeError):
-                        sidecar_text = None
-                else:
-                    sidecar_text = sc
-            if sidecar_text is None:
-                sidecar_text = _sidecar_text(base, sidecar_dir, rel)
-            entries.append({'rel': rel, 'source_path': source_path, 'data': data, 'metadata': meta, 'notes': entries_notes, 'error': err, 'sidecar_text': sidecar_text})
-    entries.sort(key=lambda x: x['rel'])
+                        with open(p, 'rb') as fh:
+                            fh.read(1)
+                        source_path = str(p)
+                    except OSError:
+                        err = 'permission_denied'
+            entries.append({'rel': rel, 'source_path': source_path, 'data': data, 'metadata': meta, 'notes': [], 'error': err, 'sidecar_text': None})
+    rels = {e['rel'] for e in entries}
+    rev_alias = {}
+    for k, v in aliases.items():
+        nk = _norm_key(k)
+        if nk in {_norm_key(r) for r in rels}:
+            continue
+        for target in _alias_target_keys(v):
+            rev_alias.setdefault(target, []).append(str(k))
+    for e in entries:
+        rel = e['rel']
+        if e.get('error') == 'unsafe_or_empty_path':
+            continue
+        meta = dict(e.get('metadata') or {})
+        notes_e = list(e.get('notes') or [])
+        alias_val = _overlay_lookup(aliases, rel)
+        if alias_val is not None:
+            am, an = _split_alias_value(alias_val)
+            if am:
+                from_meta = {}
+                meta = {**from_meta, **am, **meta}
+            notes_e.extend('alias: ' + x for x in an)
+        name = rel.rsplit('/', 1)[-1]
+        stem = name.rsplit('.', 1)[0]
+        for cand in (rel, name, stem):
+            for ak in rev_alias.get(_norm_key(cand), []):
+                note = 'alias: ' + ak
+                if note not in notes_e:
+                    notes_e.append(note)
+        ov = _overlay_lookup(meta_overlay, rel)
+        if ov is None:
+            ov = _overlay_lookup(root_overlays['metadata'], rel)
+        if isinstance(ov, dict):
+            meta = {**ov, **meta}
+        elif isinstance(ov, str) and ov.strip():
+            notes_e.append('metadata_note: ' + ov.strip())
+        vn = _overlay_lookup(version_notes, rel)
+        if vn is None:
+            vn = _overlay_lookup(root_overlays['version_notes'], rel)
+        if isinstance(vn, str) and vn.strip():
+            notes_e.append('version_note: ' + vn.strip())
+        elif isinstance(vn, dict):
+            for k in ('note', 'notes', 'text', 'comment'):
+                vv = vn.get(k)
+                if isinstance(vv, str) and vv.strip():
+                    notes_e.append('version_note: ' + vv.strip())
+                elif isinstance(vv, list):
+                    for x in vv:
+                        if isinstance(x, str) and x.strip():
+                            notes_e.append('version_note: ' + x.strip())
+            rest = {k: v for k, v in vn.items() if k not in ('note', 'notes', 'text', 'comment')}
+            if rest:
+                meta = {**rest, **meta}
+        elif isinstance(vn, list):
+            for vv in vn:
+                if isinstance(vv, str) and vv.strip():
+                    notes_e.append('version_note: ' + vv.strip())
+                elif isinstance(vv, dict):
+                    for k in ('note', 'notes', 'text', 'comment'):
+                        nx = vv.get(k)
+                        if isinstance(nx, str) and nx.strip():
+                            notes_e.append('version_note: ' + nx.strip())
+                        elif isinstance(nx, list):
+                            for x in nx:
+                                if isinstance(x, str) and x.strip():
+                                    notes_e.append('version_note: ' + x.strip())
+                    rest = {k: v for k, v in vv.items() if k not in ('note', 'notes', 'text', 'comment')}
+                    if rest:
+                        meta = {**rest, **meta}
+        an = _overlay_lookup(admin_notes, rel)
+        if an is None:
+            an = _overlay_lookup(root_overlays['admin_notes'], rel)
+        if isinstance(an, str) and an.strip():
+            notes_e.append('admin_note: ' + an.strip())
+        elif isinstance(an, dict):
+            for k in ('note', 'notes', 'text', 'comment'):
+                if isinstance(an.get(k), str) and an[k].strip():
+                    notes_e.append('admin_note: ' + an[k].strip())
+            rest = {k: v for k, v in an.items() if k not in ('note', 'notes', 'text', 'comment')}
+            if rest:
+                meta = {**rest, **meta}
+        elif isinstance(an, list):
+            for vv in an:
+                if isinstance(vv, str) and vv.strip():
+                    notes_e.append('admin_note: ' + vv.strip())
+        sc = _overlay_lookup(sidecars, rel)
+        sidecar_text = None
+        if isinstance(sc, str) and sc.strip():
+            sp = Path(sc)
+            if not sp.is_absolute():
+                sp = base / sp
+            if sp.is_file():
+                try:
+                    sidecar_text = sp.read_text('utf-8-sig')
+                except (OSError, UnicodeDecodeError):
+                    sidecar_text = None
+            else:
+                sidecar_text = sc
+        if sidecar_text is None:
+            sidecar_text = _sidecar_text(base, sidecar_dir, rel)
+        if e.get('error') is None and (_norm_key(rel) in restricted or _norm_key(name) in restricted):
+            e['error'] = 'permission_denied'
+            e['source_path'] = None
+        if e.get('error') == 'permission_denied':
+            e['source_path'] = None
+            e['data'] = None
+        e['metadata'] = meta
+        e['notes'] = notes_e
+        e['sidecar_text'] = sidecar_text
+    for txt in meta_unkeyed + alias_unkeyed + vn_unkeyed + an_unkeyed:
+        if isinstance(txt, str) and txt.strip():
+            notes.append('case_note: ' + collapse_ws(txt)[:200])
+        elif isinstance(txt, dict):
+            for k in ('note', 'notes', 'text', 'content', 'message'):
+                if isinstance(txt.get(k), str) and txt[k].strip():
+                    notes.append('case_note: ' + collapse_ws(txt[k])[:200])
+                    break
+    queries = _extract_queries(view, base)
+    entries.sort(key=lambda x: (x['rel'], str(x.get('error') or '')))
     if not entries:
         notes.append('no input files found; result will be partial')
-    return {'case_id': case_id, 'case': case, 'base_dir': str(base), 'entries': entries, 'notes': notes, 'how': how}
+    return {'case_id': case_id, 'case': case, 'view': view, 'base_dir': str(base), 'entries': entries, 'notes': notes, 'how': how, 'queries': queries, 'contract': contract}
 
 
 def decode_pdf_string(data):

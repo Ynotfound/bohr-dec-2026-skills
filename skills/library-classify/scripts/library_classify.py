@@ -1,4 +1,4 @@
-'''Offline CLI for library-classify: inspect, plan, apply, verify, rollback, demo.
+'''Offline CLI for library-classify: run, inspect, plan, apply, verify, rollback, demo.
 Python 3.10+ standard library only; deterministic; UTF-8 without BOM.
 '''
 from __future__ import annotations
@@ -12,11 +12,15 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from lc_core import LCError, read_json, write_json, dump_json, sha256_bytes, SKILL_NAME, SKILL_VERSION
-from lc_engine import plan_case, verify_output, evaluate_gold
+from lc_core import LCError, read_json, write_json, dump_json, sha256_bytes, safe_relpath, SKILL_NAME, SKILL_VERSION
+from lc_engine import plan_case, verify_output, evaluate_gold, adapt_contract, contract_keys
 
 MARKER = '.library-classify'
 REQUIRED_OUTPUTS = ('result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json')
+DEFAULT_CASE_PATH = '/input/case.json'
+DEFAULT_WORKDIR = '/app/work/library'
+DEFAULT_RESULT = '/app/output/result.json'
+DEFAULT_REPORT = '/app/work/verify-report.json'
 
 
 def _print(obj):
@@ -80,7 +84,7 @@ def apply_case(case_path, outdir, rules_path=None, sidecar_dir=None, result_path
         ops_text = ''.join(json.dumps(op, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\n' for op in result['operations'])
         (stage / 'operations.jsonl').write_text(ops_text, encoding='utf8', newline='\n')
         (stage / MARKER).write_text(SKILL_NAME + ' ' + SKILL_VERSION + '\n', encoding='utf8', newline='\n')
-        check = verify_output(case_path, stage)
+        check = verify_output(case_path, stage, rules_path=rules_path, sidecar_dir=sidecar_dir)
         if not check['ok']:
             raise LCError('self verification failed before publish: ' + '; '.join(check['errors'][:3]))
         result['verification'] = {
@@ -108,6 +112,96 @@ def apply_case(case_path, outdir, rules_path=None, sidecar_dir=None, result_path
     return result
 
 
+def _safe_error(exc):
+    if isinstance(exc, LCError):
+        return str(exc)[:500]
+    msg = getattr(exc, 'strerror', None) or str(exc) or type(exc).__name__
+    return (type(exc).__name__ + ': ' + str(msg))[:500]
+
+
+def _failure_payload(case_path, error):
+    case_id = None
+    contract = None
+    try:
+        case = read_json(case_path)
+        if isinstance(case, dict):
+            for k in ('case_id', 'id', 'caseId', 'caseID', 'task_id'):
+                if case.get(k) is not None:
+                    case_id = case[k]
+                    break
+            contract = case.get('output_contract')
+            if contract is None:
+                contract = case.get('contract')
+    except Exception:
+        pass
+    msg = str(error)[:300]
+    result = {
+        'case_id': None if case_id is None else str(case_id),
+        'skill': {'name': SKILL_NAME, 'version': SKILL_VERSION},
+        'status': 'failed',
+        'status_reasons': ['run_failed: ' + msg],
+        'error': {'type': 'run_failed', 'message': msg},
+        'summary': {'input_files': 0, 'placed': 0, 'archived': 0, 'skipped': 0, 'canonical': 0, 'related_material': 0,
+                    'duplicates': 0, 'versions_archived': 0, 'conflict_retained': 0, 'needs_review': 0, 'groups': 0,
+                    'conflicts': 0, 'tags': 0, 'directories': 0},
+        'output_contract': contract,
+        'library': [], 'manifest': [], 'metadata': [], 'directories': [], 'versions': [], 'tags': {},
+        'operations': [], 'path_changes': [], 'sources': [], 'skipped': [],
+        'failures': [{'id': 'CASE', 'original_path': None, 'stage': 'input', 'reason': msg[:200]}],
+        'conflicts': [], 'uncertainty': [{'id': 'CASE', 'issue': 'run_failed', 'detail': msg[:200]}],
+        'inventory': [], 'index': {'terms': {}, 'by_tag': {}, 'by_directory': {}, 'by_kind': {}, 'by_topic': {}, 'term_count': 0},
+        'duplicates': [], 'file_types': {},
+        'recovery_log': [{'event': 'run_failed', 'reason': msg[:200], 'recommended_action': 'fix_input_and_rerun', 'needs_review': True}],
+        'recovery': {'strategy': 'not_started', 'managed_library': None,
+                     'notes': ['apply did not complete; no files were organized or modified']},
+        'notes': ['apply did not complete; this result is an honest failure record'],
+        'limits': ['failed run: no organized library was produced'],
+    }
+    try:
+        result = adapt_contract(result, contract)
+    except Exception:
+        pass
+    return result
+
+
+def _write_failure_result(result_path, payload):
+    if not result_path:
+        return
+    try:
+        write_json(Path(result_path), payload)
+    except OSError:
+        pass
+
+
+def cmd_run(args):
+    case_path = Path(args.case)
+    try:
+        if not case_path.is_file():
+            raise LCError('case file not found: ' + case_path.name + ' (pass --case <path> or provide /input/case.json)')
+        result = apply_case(case_path, args.outdir, rules_path=args.rules, sidecar_dir=args.sidecars, result_path=args.result)
+        check = verify_output(case_path, args.outdir, rules_path=args.rules, sidecar_dir=args.sidecars)
+        if args.report:
+            write_json(Path(args.report), check)
+        _print({
+            'case_id': result['case_id'], 'status': result['status'], 'outdir': args.outdir,
+            'result_path': args.result, 'report_path': args.report,
+            'summary': result['summary'], 'verification': check.get('summary'),
+            'verify_ok': check.get('ok'),
+            'next_step': 'read result.json for library, versions, evidence, inventory, index, recovery_log and operations',
+        })
+        return 0 if check.get('ok') else 1
+    except (LCError, OSError) as exc:
+        err = _safe_error(exc)
+        _write_failure_result(args.result, _failure_payload(case_path, err))
+        if args.report:
+            try:
+                write_json(Path(args.report), {'ok': False, 'checks': [], 'errors': ['run_failed: ' + err], 'summary': {}})
+            except OSError:
+                pass
+        sys.stderr.write('error: ' + err + '\n')
+        return 2
+
+
 def cmd_inspect(args):
     plan = plan_case(args.case, rules_path=args.rules, sidecar_dir=args.sidecars)
     res = plan['result']
@@ -121,10 +215,13 @@ def cmd_inspect(args):
             'authors': meta.get('authors'), 'doi': meta.get('doi'),
             'warnings': p['warnings'], 'skip_reason': p['skip_reason'],
         })
+    contract = plan['prep'].get('contract')
     _print({
         'case_id': res['case_id'], 'status': res['status'], 'summary': res['summary'],
         'rules': res['input']['rules'], 'files': files,
-        'next_step': 'python3 -B scripts/library_classify.py apply <case.json> <new-outdir>',
+        'questions_detected': len(plan['prep'].get('queries') or []),
+        'contract_fields': contract_keys(contract) if contract is not None else [],
+        'next_step': 'python3 -B scripts/library_classify.py run (or apply <case.json> <new-outdir> --result <result.json>)',
     })
     return 0
 
@@ -140,7 +237,12 @@ def cmd_plan(args):
 
 
 def cmd_apply(args):
-    res = apply_case(args.case, args.outdir, rules_path=args.rules, sidecar_dir=args.sidecars, result_path=args.result)
+    try:
+        res = apply_case(args.case, args.outdir, rules_path=args.rules, sidecar_dir=args.sidecars, result_path=args.result)
+    except (LCError, OSError) as exc:
+        err = _safe_error(exc)
+        _write_failure_result(args.result, _failure_payload(args.case, err))
+        raise LCError(err) from None
     _print({
         'case_id': res['case_id'], 'status': res['status'], 'outdir': args.outdir,
         'summary': res['summary'], 'verification': res.get('verification'),
@@ -175,15 +277,20 @@ def cmd_rollback(args):
     for entry in rb:
         if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
             continue
-        rel = entry['path'].replace('\\', '/')
-        if rel.startswith('/') or '..' in rel.split('/'):
-            kept.append(rel)
+        rel = safe_relpath(entry['path'])
+        if rel is None or rel != entry['path'].replace('\\', '/').strip():
+            kept.append(str(entry.get('path'))[:200])
             continue
         p = lib / rel
         if not p.is_file():
             missing.append(rel)
             continue
-        if sha256_bytes(p.read_bytes()) != entry.get('sha256'):
+        try:
+            data = p.read_bytes()
+        except OSError:
+            kept.append(rel)
+            continue
+        if sha256_bytes(data) != entry.get('sha256'):
             kept.append(rel)
             continue
         p.unlink()
@@ -236,12 +343,19 @@ def cmd_demo(args):
 
 def build_parser():
     p = argparse.ArgumentParser(prog='library_classify.py', description='Classify, name, deduplicate and organize a research material library deterministically.')
-    sub = p.add_subparsers(dest='command', required=True)
+    sub = p.add_subparsers(dest='command', required=False)
 
     def common(sp):
         sp.add_argument('--rules', help='optional rules JSON file; overrides inline case rules')
         sp.add_argument('--sidecars', help='optional directory of pre-extracted text sidecars (<rel>.txt)')
 
+    sp = sub.add_parser('run', help='one-command pipeline: apply then verify with sandbox defaults')
+    sp.add_argument('--case', default=DEFAULT_CASE_PATH, help='case JSON path (default /input/case.json)')
+    sp.add_argument('--outdir', default=DEFAULT_WORKDIR, help='managed output directory (default /app/work/library)')
+    sp.add_argument('--result', default=DEFAULT_RESULT, help='result.json destination (default /app/output/result.json)')
+    sp.add_argument('--report', default=DEFAULT_REPORT, help='verification report destination (default /app/work/verify-report.json)')
+    common(sp)
+    sp.set_defaults(func=cmd_run)
     sp = sub.add_parser('inspect', help='summarize case inputs and planned classification')
     sp.add_argument('case')
     common(sp)
@@ -276,6 +390,9 @@ def build_parser():
 
 def main(argv=None):
     parser = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        argv = ['run']
     args = parser.parse_args(argv)
     try:
         return args.func(args) or 0
@@ -283,7 +400,10 @@ def main(argv=None):
         sys.stderr.write('error: ' + str(exc) + '\n')
         return 2
     except OSError as exc:
-        sys.stderr.write('error: ' + type(exc).__name__ + ': ' + str(exc) + '\n')
+        sys.stderr.write('error: ' + _safe_error(exc) + '\n')
+        return 2
+    except Exception as exc:
+        sys.stderr.write('error: ' + type(exc).__name__ + ': ' + str(exc)[:300] + '\n')
         return 2
 
 

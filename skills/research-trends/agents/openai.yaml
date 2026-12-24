@@ -1,4 +1,4 @@
 interface:
   display_name: "Research Trends"
   short_description: "Evidence-backed research frontier, trend, literature review, bias, boundary, protocol and gap analysis from a paper corpus"
-  default_prompt: "Use $research-trends to analyze the case corpus, write a contract-complete result.json with all 42 verify checks passing, and summarize the literature review, trends, topic evolution, representative works, bias assessment, boundaries, prospective protocol and evidence-backed gaps."
+  default_prompt: "Use $research-trends to read /input/task.md, /input/case.json and every actual source listed there, write your digest, config and contract fields to /app/work, run the zero-arg pipeline to produce a contract-complete result.json with all 42 verify checks passing, then write a substantive literature synthesis to /app/work/answer.md, re-run and verify, and give a structured final reply covering trends, topic evolution, representative works, gaps, frontier, bias, boundaries, prospective protocol and evidence-backed recommendations."

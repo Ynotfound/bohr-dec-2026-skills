@@ -1483,5 +1483,155 @@ class TestDemo(SkillBase):
         self.assertEqual(res['verification']['n_checks'], 42)
 
 
+class TestWorkInputs(SkillBase):
+    def _case(self):
+        return {
+            'case_id': 'work-01',
+            'research_question': 'synthetic question on catalyst stability and screening',
+            'output_contract': {'required_fields': ['evidence_matrix', 'time_trends',
+                                                    'literature_synthesis', 'omega_output']},
+            'records': [
+                {'id': 'S1', 'title': 'Catalyst stability study one', 'year': 2019, 'citations': 5,
+                 'abstract': 'We study catalyst stability in synthetic reactors. Long-term stability remains limited.',
+                 'keywords': ['catalyst stability']},
+                {'id': 'S2', 'title': 'Machine learning for catalyst screening', 'year': 2021, 'citations': 7,
+                 'abstract': 'Machine learning screening of catalysts; long-term stability data are scarce.',
+                 'keywords': ['ML screening', 'catalyst stability']},
+                {'id': 'S3', 'title': 'Operando study of catalysts', 'year': 2022, 'citations': 9,
+                 'abstract': 'Operando spectroscopy reveals active site dynamics in synthetic runs.',
+                 'keywords': ['operando']},
+            ],
+            'constraints': ['bounded to provided corpus'],
+        }
+
+    def _work(self, name, digest=None, overrides=None, answer=None, config=None):
+        d = self.new_dir(name)
+        for fname, value in (('config.json', config), ('corpus_digest.json', digest),
+                             ('contract_overrides.json', overrides)):
+            if value is not None:
+                dump_text(d / fname, value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+        if answer is not None:
+            dump_text(d / 'answer.md', answer)
+        return d
+
+    def _run(self, case_path, work, tag):
+        out = self.new_dir(tag)
+        cp = run_cli(['run', case_path, '--out', out / 'result.json', '--report', out / 'report.md', '--workdir', work])
+        res = load_json(out / 'result.json') if (out / 'result.json').is_file() else None
+        return cp, res, out
+
+    def test_35_work_inputs_digest_config_overrides_answer(self):
+        case_path = self.write_case(self._case())
+        digest = {
+            'schema': 'research-trends-digest/1',
+            'records': [{'id': 'S3', 'title': 'Operando study of catalysts',
+                         'limitations': ['Operando evidence remains limited in synthetic tests.'],
+                         'notes': 'Verbatim synthetic quote about operando evidence limits in this offline test.'}],
+            'config': {'gap_themes': [{'id': 'operando_limits', 'type': 'data_scarcity',
+                                        'title': 'operando evidence limits', 'terms': ['operando'],
+                                        'statement_zh': 'Synthetic gap theme on operando evidence limits.'}]},
+            'contract_fields': {'omega_output': 'digest authored value'},
+        }
+        work = self._work('work35', digest=digest, overrides={'omega_output': 'override authored value'},
+                          answer='# Synthetic synthesis\n\nS1 and S2 report stability limits; S3 adds operando evidence.\n',
+                          config={'aliases': {'ml screening': ['ML screening', 'machine learning']},
+                                  'lexicon': {'ml screening': ['machine learning', 'ml screening']}})
+        cp, res, out = self._run(case_path, work, 'out35')
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        s = parse_stdout(cp)
+        self.assertEqual(s['config_source'], 'work_config+digest_config')
+        self.assertEqual(s['n_digest_records'], 1)
+        self.assertEqual(s['override_fields_applied'], 1)
+        self.assertTrue(s['answer_loaded'])
+        self.assertEqual(s['n_unresolved_contract_fields'], 0)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['omega_output'], 'override authored value')
+        cmap = {c['field']: c['resolution'] for c in res['contract_fields']}
+        self.assertEqual(cmap['omega_output'], 'override:agent')
+        self.assertEqual(cmap['literature_synthesis'], 'semantic:literature_review')
+        self.assertEqual(cmap['evidence_matrix'], 'native')
+        self.assertEqual(res['scope']['n_included'], 3)
+        self.assertIn('corpus_digest.json', [src['name'] for src in res['scope']['corpus_sources']])
+        ev = {row['id']: row for row in res['evidence_matrix']}
+        self.assertEqual(sorted(ev), ['S1', 'S2', 'S3'])
+        self.assertTrue(any('Operando evidence remains limited' in x for x in ev['S3']['limitations']))
+        self.assertIn('ml screening', res['topic_evolution']['topics'])
+        self.assertNotIn('machine learning', res['topic_evolution']['topics'])
+        self.assertTrue(any(g.get('type') == 'data_scarcity' for g in res['research_gaps']['items']))
+        ai = res['agent_inputs']
+        self.assertTrue(ai['work_config_loaded'])
+        self.assertTrue(ai['digest_loaded'])
+        self.assertEqual(ai['override_fields_applied'], ['omega_output'])
+        self.assertEqual(ai['override_fields_supplied'], ['omega_output'])
+        self.assertEqual(ai['warnings'], [])
+        ans = res['answer_synthesis']
+        self.assertEqual(ans['status'], 'agent_authored')
+        self.assertEqual(ans['source_file'], 'answer.md')
+        self.assertIn('S3 adds operando evidence', ans['text'])
+        self.assertEqual(ans['n_chars'], len(ans['text']))
+        self.assertTrue(res['verification']['passed'])
+        self.assertEqual(res['verification']['n_checks'], 42)
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('研究者综述', report)
+        self.assertIn('S3 adds operando evidence', report)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['answer.md', 'report.md', 'result.json'])
+        self.assertEqual((out / 'answer.md').read_text(encoding='utf-8').strip(), ans['text'])
+        vp = run_cli(['verify', case_path, out / 'result.json', '--workdir', work])
+        self.assertEqual(vp.returncode, 0, vp.stdout[-400:])
+        vp2 = run_cli(['verify', case_path, out / 'result.json', '--workdir', self.new_dir('empty35')])
+        self.assertNotEqual(vp2.returncode, 0)
+        cp2, res2, out2 = self._run(case_path, work, 'out35b')
+        self.assertEqual(cp2.returncode, 0)
+        self.assertEqual((out / 'result.json').read_bytes(), (out2 / 'result.json').read_bytes())
+        self.assertEqual((out / 'report.md').read_bytes(), (out2 / 'report.md').read_bytes())
+
+    def test_36_bad_work_files_tolerated_and_explicit_config_wins(self):
+        case_path = self.write_case(self._case())
+        work_bad = self.new_dir('work36bad')
+        dump_text(work_bad / 'corpus_digest.json', '{not valid json')
+        dump_text(work_bad / 'contract_overrides.json', '[1, 2, 3]')
+        dump_text(work_bad / 'config.json', '{"aliases": {"stability theme": ["catalyst stability"]}}')
+        cp, res, out = self._run(case_path, work_bad, 'out36bad')
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['completion']['unresolved_contract_fields'], ['omega_output'])
+        self.assertEqual(res['agent_inputs']['warnings'], ['digest_invalid_json', 'overrides_not_object'])
+        self.assertIn('stability theme', res['topic_evolution']['topics'])
+        self.assertTrue(res['verification']['passed'])
+        ip = run_cli(['inspect', case_path, '--workdir', work_bad])
+        insp = parse_stdout(ip)
+        self.assertEqual(insp['work_inputs']['warnings'], ['digest_invalid_json', 'overrides_not_object'])
+        self.assertEqual(insp['work_inputs']['n_digest_records'], 0)
+        self.assertTrue(insp['work_inputs']['config_found'])
+        work_cfg = self._work('work36cfg', config={'aliases': {'stability theme': ['catalyst stability']}})
+        out2 = self.new_dir('out36cfg')
+        cp2 = run_cli(['run', case_path, '--out', out2 / 'result.json', '--config', ASSETS / 'config.json',
+                       '--workdir', work_cfg])
+        self.assertEqual(cp2.returncode, 0, cp2.stdout[-400:] + cp2.stderr[-400:])
+        self.assertEqual(parse_stdout(cp2)['config_source'], 'explicit')
+        res2 = load_json(out2 / 'result.json')
+        self.assertNotIn('stability theme', res2['topic_evolution']['topics'])
+        self.assertNotIn('agent_inputs', res2)
+
+    def test_37_digest_list_root_and_new_record(self):
+        case_path = self.write_case(self._case())
+        work_list = self.new_dir('work37list')
+        dump_text(work_list / 'corpus_digest.json', json.dumps([
+            {'id': 'S4', 'title': 'Synthetic catalyst stability follow-up', 'year': 2023, 'citations': 3,
+             'abstract': 'Catalyst stability follow-up in a synthetic reactor. Long-term stability remains unclear.',
+             'keywords': ['catalyst stability']}], ensure_ascii=False))
+        cp, res, out = self._run(case_path, work_list, 'out37')
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        s = parse_stdout(cp)
+        self.assertEqual(s['n_digest_records'], 1)
+        self.assertEqual(s['status'], 'partial')
+        self.assertEqual(res['scope']['n_included'], 4)
+        self.assertIn('S4', [row['id'] for row in res['evidence_matrix']])
+        self.assertTrue(res['verification']['passed'])
+        self.assertEqual(res['agent_inputs']['override_fields_applied'], [])
+        self.assertFalse(res['agent_inputs']['answer_loaded'])
+        self.assertNotIn('answer_synthesis', res)
+
+
 if __name__ == '__main__':
     unittest.main()

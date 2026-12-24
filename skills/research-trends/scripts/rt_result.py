@@ -481,9 +481,14 @@ def ensure_unique_ids(records):
     return records
 
 
-def build_result(case, case_path, cfg, extra_dirs=None):
+def build_result(case, case_path, cfg, extra_dirs=None, overrides=None):
     '''Compute the full analysis result from a case. Never raises on bad records.'''
     cfg = effective_config(cfg, case)
+    ov_norm = {}
+    if isinstance(overrides, dict):
+        for ok, ov in overrides.items():
+            if isinstance(ok, str) and ok.strip() and ov not in (None, '', [], {}):
+                ov_norm[field_key(ok)] = ov
     case_dict = case if isinstance(case, dict) else {}
     case_id = ''
     for key in ('case_id', 'id', 'caseId'):
@@ -1047,6 +1052,11 @@ def build_result(case, case_path, cfg, extra_dirs=None):
         name = spec['name']
         desc = spec.get('description', '')
         cands = contract_candidates(name) or [field_key(name)]
+        ov_key = next((c for c in [field_key(name)] + cands if c in ov_norm), None)
+        if ov_key is not None:
+            result[name] = ov_norm[ov_key]
+            resolved.append({'field': name, 'resolution': 'override:agent'})
+            continue
         hit = next((c for c in cands if c in result and c not in ('contract_fields', 'output_contract')), None)
         if hit:
             if name != hit:
@@ -1174,7 +1184,7 @@ def _projection(result):
     }
 
 
-def verify_result(case, case_path, result, cfg, extra_dirs=None):
+def verify_result(case, case_path, result, cfg, extra_dirs=None, overrides=None):
     '''Recompute from input and compare with the provided result.'''
     checks = []
 
@@ -1186,7 +1196,7 @@ def verify_result(case, case_path, result, cfg, extra_dirs=None):
         check('result_is_object', False, 'result must be a JSON object')
         return {'passed': False, 'n_checks': 1, 'n_failed': 1, 'failed': ['result_is_object'], 'checks': checks}
     try:
-        fresh = build_result(case, case_path, cfg, extra_dirs)
+        fresh = build_result(case, case_path, cfg, extra_dirs, overrides=overrides)
     except Exception as exc:
         check('rebuild_from_case', False, type(exc).__name__ + ': ' + str(exc)[:120])
         return {'passed': False, 'n_checks': 1, 'n_failed': 1, 'failed': ['rebuild_from_case'], 'checks': checks}
@@ -1316,7 +1326,8 @@ def verify_result(case, case_path, result, cfg, extra_dirs=None):
         quotes_ok = not bad_quotes and (n_quotes > 0 or not result.get('claims'))
         check('evidence_quotes_traceable', quotes_ok,
               'n_quotes=%d; ' % n_quotes + ', '.join(bad_quotes[:8]))
-        allowed_res = ('native', 'alias:', 'alias_zh:', 'semantic:', 'copied_from_case', 'not_computed')
+        allowed_res = ('native', 'alias:', 'alias_zh:', 'semantic:', 'copied_from_case', 'not_computed',
+                       'override:')
         bad_res = []
         for c in result.get('contract_fields', []):
             if not isinstance(c, dict):
@@ -1330,6 +1341,9 @@ def verify_result(case, case_path, result, cfg, extra_dirs=None):
             if res_text == 'not_computed':
                 if not isinstance(result.get(field), dict):
                     bad_res.append(str(field) + ':not_computed_not_object')
+            elif res_text.startswith('override:'):
+                if field not in result or result.get(field) in (None, ''):
+                    bad_res.append(str(field) + ':override_value_missing')
             elif res_text != 'copied_from_case':
                 base = res_text.split(':', 1)[1] if ':' in res_text else field
                 if base not in result:
@@ -1613,6 +1627,12 @@ def render_report(result, compare=None):
     add('')
     add(result.get('summary', ''))
     add('')
+    ans = result.get('answer_synthesis') or {}
+    if ans.get('text'):
+        add('## 研究者综述（agent_synthesis）')
+        add('')
+        add(ans.get('text'))
+        add('')
     rev = result.get('literature_review') or {}
     add('## 文献综述')
     add('')

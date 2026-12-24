@@ -15,6 +15,8 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
+from rt_agent import (apply_digest_to_case, attach_answer, build_agent_meta,  # noqa: E402
+                      load_work_inputs, merge_config)
 from rt_io import collect_corpus, dump_json, load_case  # noqa: E402
 from rt_result import (build_result, collect_contract_fields, compare_with_naive,  # noqa: E402
                        error_result, naive_analysis, render_report, verify_result)
@@ -85,6 +87,38 @@ def resolve_report_arg(value, out_path):
     return None
 
 
+def load_inputs(args):
+    try:
+        return load_work_inputs(work_dir=getattr(args, 'workdir', None), digest=getattr(args, 'digest', None),
+                                overrides=getattr(args, 'overrides', None),
+                                answer=getattr(args, 'answer_file', None))
+    except Exception:
+        return {'warnings': ['work_inputs_unavailable'], 'overrides': {}}
+
+
+def resolve_cfg_for_args(args, inputs):
+    if args.config:
+        return resolve_config(args.config), 'explicit'
+    cfg = resolve_config(None)
+    source = 'default'
+    work_cfg = inputs.get('config') if isinstance(inputs, dict) else None
+    if isinstance(work_cfg, dict):
+        cfg = merge_config(cfg, work_cfg)
+        source = 'work_config'
+    digest_cfg = inputs.get('digest_config') if isinstance(inputs, dict) else None
+    if isinstance(digest_cfg, dict):
+        cfg = merge_config(cfg, digest_cfg)
+        source = source + '+digest_config'
+    return cfg, source
+
+
+def effective_case(case, inputs):
+    try:
+        return apply_digest_to_case(case, inputs.get('digest_path'), inputs.get('digest_records'))
+    except Exception:
+        return case
+
+
 def case_id_of(case):
     if isinstance(case, dict):
         for key in ('case_id', 'id', 'caseId'):
@@ -113,7 +147,8 @@ def cmd_inspect(args):
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
-    corpus = collect_corpus(case, args.case, args.materials)
+    inputs = load_inputs(args)
+    corpus = collect_corpus(effective_case(case, inputs), args.case, args.materials)
     rows = [r for r in corpus['records'] if isinstance(r, dict)]
     n = len(rows)
 
@@ -156,6 +191,15 @@ def cmd_inspect(args):
             'fulltext': cover('text', 'fulltext', 'source_text', 'content', 'passage', 'excerpt'),
         },
         'first_record_keys': sorted(rows[0].keys()) if rows else [],
+        'work_inputs': {
+            'work_dir_present': bool(inputs.get('work_dir_present')),
+            'config_found': bool(inputs.get('config_found')),
+            'digest_found': bool(inputs.get('digest_found')),
+            'n_digest_records': len(inputs.get('digest_records') or []),
+            'override_fields': list(inputs.get('override_fields') or []),
+            'answer_found': bool(inputs.get('answer_text')),
+            'warnings': list(inputs.get('warnings') or []),
+        },
     }
     print(dump_json(out))
     return 0
@@ -166,15 +210,18 @@ def cmd_run(args):
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
+    inputs = load_inputs(args)
     try:
-        cfg = resolve_config(args.config)
+        cfg, cfg_source = resolve_cfg_for_args(args, inputs)
     except ValueError as exc:
         return report_case_error({'error': str(exc)})
     out_arg = resolve_out_arg(args.out)
     report_arg = resolve_report_arg(args.report, out_arg)
+    overrides = inputs.get('overrides') or {}
+    case_eff = effective_case(case, inputs)
     try:
-        result = build_result(case, args.case, cfg, args.materials)
-        report = verify_result(case, args.case, result, cfg, args.materials)
+        result = build_result(case_eff, args.case, cfg, args.materials, overrides=overrides)
+        report = verify_result(case_eff, args.case, result, cfg, args.materials, overrides=overrides)
     except Exception as exc:
         fields = collect_contract_fields(case)
         fallback = error_result(case_id_of(case), str(exc), fields, case, detail=type(exc).__name__)
@@ -187,10 +234,24 @@ def cmd_run(args):
         return 1
     result['verification'] = {'checked': True, 'passed': report['passed'], 'n_checks': report['n_checks'],
                               'n_failed': report['n_failed'], 'failed': report['failed']}
+    meta = None
+    try:
+        meta = build_agent_meta(inputs, cfg_source, result)
+        if meta is not None:
+            result['agent_inputs'] = meta
+        if inputs.get('answer_text'):
+            attach_answer(result, inputs['answer_text'], inputs.get('answer_name') or 'answer.md')
+    except Exception:
+        meta = None
     out_path = safe_write_result(out_arg, result)
     if report_arg:
         try:
             write_text(report_arg, render_report(result))
+        except Exception:
+            pass
+    if out_path is not None and isinstance(result.get('answer_synthesis'), dict):
+        try:
+            write_text(str(Path(out_path).parent / 'answer.md'), result['answer_synthesis'].get('text', '') + '\n')
         except Exception:
             pass
     if out_path is None:
@@ -222,6 +283,11 @@ def cmd_run(args):
         'n_unknowns': ((result.get('fact_inference_unknown') or {}).get('counts') or {}).get('n_unknowns', 0),
         'protocol_source': (result.get('search_protocol') or {}).get('source'),
         'n_recommendations': len((result.get('recommendations') or {}).get('items', [])),
+        'config_source': cfg_source,
+        'n_digest_records': len(inputs.get('digest_records') or []),
+        'n_unresolved_contract_fields': len((result.get('completion') or {}).get('unresolved_contract_fields') or []),
+        'override_fields_applied': len((meta or {}).get('override_fields_applied') or []),
+        'answer_loaded': bool(result.get('answer_synthesis')),
     }
     if report_arg:
         summary['report'] = Path(report_arg).name
@@ -249,11 +315,13 @@ def cmd_verify(args):
     result, err = load_result_file(args.result)
     if err:
         return report_case_error(err)
+    inputs = load_inputs(args)
     try:
-        cfg = resolve_config(args.config)
+        cfg, _src = resolve_cfg_for_args(args, inputs)
     except ValueError as exc:
         return report_case_error({'error': str(exc)})
-    report = verify_result(case, args.case, result, cfg, args.materials)
+    report = verify_result(effective_case(case, inputs), args.case, result, cfg, args.materials,
+                           overrides=inputs.get('overrides') or {})
     out = {'ok': report['passed'],
            'case_id': result.get('case_id') if isinstance(result, dict) else None,
            'passed': report['passed'], 'n_checks': report['n_checks'], 'n_failed': report['n_failed'],
@@ -267,12 +335,13 @@ def cmd_baseline(args):
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
+    inputs = load_inputs(args)
     try:
-        cfg = resolve_config(args.config)
+        cfg, _src = resolve_cfg_for_args(args, inputs)
     except ValueError as exc:
         return report_case_error({'error': str(exc)})
     try:
-        naive = naive_analysis(case, args.case, cfg, args.materials)
+        naive = naive_analysis(effective_case(case, inputs), args.case, cfg, args.materials)
     except Exception as exc:
         return report_case_error({'error': 'baseline failed', 'detail': type(exc).__name__})
     if args.out:
@@ -367,9 +436,15 @@ def build_parser():
     sub = parser.add_subparsers(dest='command', required=True)
 
     def add_common(p):
-        p.add_argument('--config', default=None, help='JSON config file; defaults to assets/config.json')
+        p.add_argument('--config', default=None,
+                       help='JSON config file; defaults to /app/work/config.json, then assets/config.json')
         p.add_argument('--materials', action='append', default=None,
                        help='extra directory with json/jsonl/csv/pdf/md/txt records (repeatable)')
+        p.add_argument('--workdir', default=None,
+                       help='work dir with optional config.json/corpus_digest.json/contract_overrides.json/answer.md; defaults to /app/work')
+        p.add_argument('--digest', default=None, help='corpus digest JSON with records/config/contract_fields')
+        p.add_argument('--overrides', default=None, help='JSON mapping contract fields to agent-authored values')
+        p.add_argument('--answer-file', default=None, help='agent-authored synthesis markdown embedded as answer_synthesis')
 
     p = sub.add_parser('inspect', help='summarize a case file without printing full records')
     p.add_argument('case', nargs='?', default=None, help='case JSON; defaults to /input/case.json')

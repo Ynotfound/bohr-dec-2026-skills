@@ -880,6 +880,8 @@ def semantic_target(name, desc=''):
 def _resolution_target(field, res_text):
     if res_text == 'native':
         return str(field)
+    if res_text.startswith('override:'):
+        return str(field)
     if ':' in res_text:
         return res_text.split(':', 1)[1]
     if res_text == 'copied_from_case':

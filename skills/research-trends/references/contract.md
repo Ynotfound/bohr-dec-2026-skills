@@ -58,3 +58,20 @@
 - status 新语义：insufficient_input（无可用记录）；partial（有记录但存在 unresolved_contract_fields 或 no_parseable_years 硬问题）；complete（其余）。缺年份、跨度短、未检出拐点、无主题、跳过材料属于数据限制，写入 issues 与 completion.data_limitations，不降级 status。
 - report.md 新增小节：## 文献综述（摘要之后）、## 偏倚评估、## 事实、推断与未知、## 检索与筛选协议、## 边界与适用条件、## 时间线、## 后续建议（proposed，未执行）、## 需求与契约核对（不确定性之后、朴素基线对照之前）；不输出 None 文本。
 - verify 42 项 = 原 27 项 + 10 项投影一致（review_match、bias_match、boundaries_match、protocol_match、fact_inference_match、timeline_match、comparison_fields_match、recommendations_match、methods_match、requirements_trace_match）+ 5 项结构检查（contract_resolutions_valid、evidence_rows_have_comparison_fields、evidence_locators_present、screening_rationale_complete、evidence_quotes_spanned）。空语料时 screening_rationale_complete 在无 include/exclude 需求时通过。
+
+## v5 增补：工作目录输入、CLI 选项、解析顺序与新增输出块
+
+- CLI 通用选项（inspect/run/verify/baseline 均可）：--workdir（默认 /app/work）、--digest、--overrides、--answer-file、--config。省略时 run 默认读 /input/case.json，写 /app/output/result.json、report.md 与 answer.md（无 /app 权限时退回当前目录）。
+- 工作文件（均可缺失，不需要预先创建）：
+  - config.json：与 assets/config.json 同结构，浅合并覆盖默认配置（记 work_config）；显式 --config 优先并完全替代默认与工作配置（explicit）。
+  - corpus_digest.json：根为记录数组，或 {"schema":"research-trends-digest/1","records":[...],"config":{...},"contract_fields":{...},"notes":"..."}（也接受 source_records）。records 为补充/整理记录，与 case 记录一起规范化、去重；config 记入配置来源 digest_config；contract_fields 作为契约字段来源（override:agent）。
+  - contract_overrides.json：扁平对象 {字段名: 值}，优先级高于 digest.contract_fields，空值忽略；解析记为 override:agent，verify 检查该字段在结果中非空。
+  - answer.md：agent 撰写的综述，写入 result.answer_synthesis.text，复制到输出目录 answer.md，并在 report.md 增加“## 研究者综述（agent_synthesis）”小节。
+  - 坏 JSON/非对象只记入 result.agent_inputs.warnings（digest_invalid_json、overrides_invalid_json、work_config_invalid_json、digest_unreadable、overrides_unreadable、work_config_not_object、overrides_not_object、digest_not_object_or_list、answer_unreadable，以及显式路径缺失的 *_missing），不中断运行。
+- 契约字段解析顺序更新：override:agent（contract_overrides 优先于 digest.contract_fields）→ 原生键 → 英文别名 → 中文字段别名 → 语义路由 semantic:<target> → copied_from_case → not_computed。contract_resolutions_valid 允许 override: 前缀，且对应结果值不得为 None 或空字符串。
+- 新增顶层块：
+  - agent_inputs：config_source、work_config_loaded、digest_loaded、n_digest_records、override_fields_supplied、override_fields_applied、answer_loaded、warnings、note；仅在有工作输入或 warnings 时出现。
+  - answer_synthesis：status=agent_authored、source_file、n_chars、sha256_16、note、text。
+- inspect 输出新增 work_inputs 摘要：work_dir_present、config_found、digest_found、n_digest_records、override_fields、answer_found、warnings。
+- verify：按相同的 --workdir/--digest/--overrides/--answer-file 读取工作输入并重建期望值；若工作目录缺少上次使用的输入，agent_inputs/answer_synthesis/override 字段与重算不一致而失败（如实反映不可复现）。42 项检查名称与数量不变。
+- 确定性：结果仅依赖输入文件内容，无时间戳、无随机数；两次运行字节级一致。

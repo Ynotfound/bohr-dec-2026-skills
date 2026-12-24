@@ -105,3 +105,13 @@
 - extract_case_requirements / contract_specs / semantic_target / build_requirements_trace：从 case 的 requirements/deliverables/must_include 等键抽取 ≤15 条要求；契约字段带 name/description；语义路由表 SEMANTIC_ROUTES 依次匹配检索协议、文献综述、偏倚、边界、事实/推断/未知、比较字段、时间线、参考文献、建议、需求核对、完成度、方法、自查、证据矩阵、空白、前沿、冲突、时间趋势、主题演化、代表作、不确定性、方案、范围、筛选、claims、摘要、case_id、状态、约束；requirements_trace 逐条给出 covered / covered_by_mapping / manual_check_needed / unresolved / missing。
 - 状态语义：insufficient_input（n_included=0）；partial（n_included>0 且有硬问题 unresolved_contract_fields 或 no_parseable_years）；complete（其余）；数据限制保留在 issues 与 completion.data_limitations。
 - 记录规范化增补：未知键保留到 extra（str≤300 空白折叠、数值、bool、元素 1..8 的标量/短字符串列表）；same-id 合并与去重时 extra 合并；纯字符串列表（全部为字符串，且 ≥2 条有效文本或单条 ≥40 字符；短于 10 字符的字符串忽略）包装为文本记录；normalize_corpus 仅把 ≥40 字符的字符串行包装为 {'title': 首行, 'text': 原文}，短字符串仍作为非对象拒绝（rejected_non_objects）。
+
+## 15. v5 增补：工作目录输入（rt_agent）与契约覆写
+
+- rt_agent.load_work_inputs(work_dir=/app/work)：只读可选文件 config.json、corpus_digest.json、contract_overrides.json、answer.md。文件缺失不算错误；显式传入 --digest/--overrides/--answer-file 而缺失记 digest_missing / overrides_missing / answer_missing。坏 JSON 记 `<label>_invalid_json`（digest_invalid_json、overrides_invalid_json、work_config_invalid_json）并忽略该文件；不可读记 *_unreadable；非对象 config/overrides 记 work_config_not_object / overrides_not_object；digest 根既非数组也非对象记 digest_not_object_or_list，非对象记录计入 digest_non_object_records_skipped。
+- corpus_digest.json：根为记录数组，或对象 {records 或 source_records, config, contract_fields, notes}。records 为补充/整理的记录（可只写 agent 通读来源后新增或补全的字段），经 apply_digest_to_case 并入 case：case 为列表时直接追加；case 为对象时把 digest 文件路径追加进 materials（由语料摄取读取该文件，不重复追加记录）。digest 记录与 case 记录走同一套规范化、去重（DOI/标题并查集）与 same-id 合并；
+- 配置合并优先级（低→高）：默认 assets/config.json → work/config.json → digest.config → case 内 config。合并为浅合并，嵌套字典按子键合并。显式 --config 完全替代上述合并，config_source=explicit；否则来源串为 work_config、work_config+digest_config 等。
+- 契约字段覆写：digest.contract_fields 先、contract_overrides.json 后（文件优先），空值（None/空串/空列表/空对象）忽略；键按 field_key 规范化；解析时排在原生键之前，命中即写入值并记 contract_resolutions 的 resolution=override:agent。仅用于契约字段，不建议覆写脚本计算的结构块（时间趋势、主题、空白、前沿等）。
+- answer.md：去首尾空白后写入 result.answer_synthesis（status=agent_authored、source_file、n_chars、sha256_16、note、text），report.md 增加“## 研究者综述（agent_synthesis）”小节，并在 result.json 同目录写出 answer.md 副本；文本为 agent 手写，不参与 verify 重算一致性（verify 只比对工作输入与 override/answer 元数据）。
+- agent_inputs：仅当实际使用工作配置、存在 warnings 或指定了工作文件时输出，包含 config_source、work_config_loaded、digest_loaded、n_digest_records、override_fields_supplied、override_fields_applied、answer_loaded、warnings、note；显式 --config 且无其他工作输入时不输出。
+- 确定性不变：工作输入只是确定性的 JSON/Markdown 读取与合并，无时间戳与随机数；同一输入两次运行 result.json 与 report.md 字节级一致。inspect 输出新增 work_inputs 摘要；verify 与 run 读取同一组工作输入（CLI 选项 --workdir/--digest/--overrides/--answer-file），缺少时重算不一致会如实失败。

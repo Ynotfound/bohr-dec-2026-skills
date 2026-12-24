@@ -16,7 +16,8 @@ USAGE = """usage: coverage.py <command> [args]
 commands:
   inspect <case.json>            detect structure, candidate fields and mapping problems
   run <case.json> <out_dir>      write report.json and summary.md into out_dir
-  verify <case.json> <out_dir>   recompute from case.json and verify out_dir/report.json
+  verify <case.json> <out_dir>   recompute from case.json and verify out_dir/report.json (and result.json if present)
+  result <case.json> <out_dir> [result_path]  write a contract-shaped result.json from the report
   baseline <case.json>           print naive vs verified comparison
   demo <out_dir>                 run the bundled fictional asset and print the comparison
 """
@@ -97,8 +98,46 @@ def cmd_verify(args):
         raise core.InputError("report.json not found in %s; run the run command first" % args[1])
     report = load_json(str(report_path))
     result = core.verify_report(raw, report)
+    result_path = Path(args[1]) / "result.json"
+    if result_path.is_file():
+        try:
+            stored = load_json(str(result_path))
+        except core.InputError as exc:
+            result["checks"].append({"name": "result_json_readable", "ok": False, "detail": str(exc)})
+        else:
+            result["checks"].extend(core.verify_result(raw, report, stored)["checks"])
+        result["result_checked"] = True
+        result["ok"] = all(item["ok"] for item in result["checks"])
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
+
+
+def cmd_result(args):
+    if len(args) not in (2, 3):
+        raise core.InputError(USAGE)
+    raw = load_json(args[0])
+    out = Path(args[1])
+    report, _ = emit_run(raw, out)
+    result = core.build_result(raw, report)
+    target = Path(args[2]) if len(args) == 3 else out / "result.json"
+    write_text(target, dump_json(result))
+    contract = result.get("contract_fields_status") or {}
+    brief = {
+        "ok": True,
+        "case_id": result["case_id"],
+        "status": result["status"],
+        "result": str(target),
+        "report": str(out / "report.json"),
+        "summary": str(out / "summary.md"),
+        "eligible": report["coverage"]["eligible"],
+        "matched": report["coverage"]["matched"],
+        "coverage": report["coverage"]["coverage"],
+        "misses": len(report["misses"]),
+        "missing_contract_fields": contract.get("missing", []),
+        "uncertainties": len(result["uncertainties"]),
+    }
+    print(json.dumps(brief, ensure_ascii=False, indent=2))
+    return 0
 
 
 def cmd_baseline(args):
@@ -133,6 +172,7 @@ COMMANDS = {
     "inspect": cmd_inspect,
     "run": cmd_run,
     "verify": cmd_verify,
+    "result": cmd_result,
     "baseline": cmd_baseline,
     "demo": cmd_demo,
 }

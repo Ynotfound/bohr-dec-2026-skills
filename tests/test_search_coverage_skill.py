@@ -579,5 +579,142 @@ class SearchCoverageTests(unittest.TestCase):
             "identifier_anomaly": 1, "match_review": 1, "compound_or_unclear": 1})
 
 
+    def test_26_real_api_response_shapes(self):
+        data = {
+            "case_id": "REAL-API-1",
+            "reference_set": [
+                {"ref_id": "R1", "titles": ["Microplastic deposition on alpine glaciers"],
+                 "DOI": "10.5555/real.001", "author": [{"family": "Voss", "given": "Lena"}],
+                 "issued": {"date-parts": [[2020, 3, 1]]}, "indexed_in": ["Europe PMC"]},
+                {"ref_id": "R2", "title": "Cryoconite holes as sinks for atmospheric microfibres",
+                 "pubYear": 2019, "authorString": "Ibarra N, Keller T", "indexed_in": ["EuropePMC"]},
+            ],
+            "queries": [
+                {"query_id": "Q1", "database": "Europe PMC", "query_string": "microplastic*",
+                 "fields": "title,abstract",
+                 "response": {"status": "ok", "message": {"items": [
+                     {"title": ["Microplastic deposition on alpine glaciers"], "DOI": "10.5555/real.001",
+                      "author": [{"family": "Voss", "given": "L."}], "issued": {"date-parts": [[2020]]}}]}}},
+                {"query_id": "Q2", "database": "EuropePMC", "query_string": "microfibre*",
+                 "fields": ["title", "abstract"], "hits": []},
+                {"query_id": "Q3", "database": "EuropePMC", "query_string": "cryoconite*",
+                 "fields": ["title"], "hits": {"import_states": [
+                     {"stage": "s1", "records": [{"title": "Glacier tourism study", "pubYear": 2018}]},
+                     {"stage": "s2", "records": [{"title": "Cryoconite holes as sinks for atmospheric microfibres",
+                                                  "authorString": "Ibarra N", "pubYear": 2019}]},
+                 ]}},
+            ],
+        }
+        report = run_core(data)
+        self.assertEqual(report["coverage"]["eligible"], 2)
+        self.assertEqual(report["coverage"]["matched"], 2)
+        self.assertEqual(report["coverage"]["matched_identifier"], 1)
+        self.assertEqual(report["coverage"]["matched_fuzzy"], 1)
+        self.assertEqual(report["coverage"]["coverage"], 1.0)
+        self.assertFalse(any("no hits list" in w for w in report["diagnostics"]["warnings"]))
+        self.assertEqual(report["diagnostics"]["extra_candidates_count"], 1)
+        self.assertTrue(core.verify_report(data, report)["ok"])
+
+    def test_27_dict_containers_source_and_rounds(self):
+        data = {
+            "case_id": "DICT-1",
+            "reference_set": {"nodes": [
+                {"id": "R1", "title": "Microplastic in glacier snow", "year": 2020,
+                 "indexed_in": ["Europe PMC"], "abstract": "microplastic snow"},
+            ]},
+            "queries": [
+                {"id": "Q1", "database": "EuropePMC", "query_string": "microplastic* AND glacier*",
+                 "fields": ["title", "abstract"], "round": "Round 1", "hits": []},
+                {"id": "Q2", "database": "europepmc", "query_string": "microplastic* AND snow",
+                 "fields": ["title", "abstract"], "round": "Round 2", "hits": []},
+            ],
+        }
+        report = run_core(data)
+        self.assertEqual(report["coverage"]["eligible"], 1)
+        self.assertEqual(len(report["iterations"]), 2)
+        self.assertEqual(report["iterations"][0]["phase"], "initial")
+        self.assertEqual(report["iterations"][1]["phase"], "supplement")
+        self.assertEqual(report["iterations"][1]["iteration_id"], "I2")
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "retrieval_gap")
+        info = core.inspect_case(data)
+        self.assertEqual(info["reference_list_path"], "$.reference_set")
+        self.assertTrue(info["ready_to_run"])
+
+    def test_28_result_command_contract_mapping(self):
+        data = {
+            "case_id": "RESULT-1",
+            "output_contract": {"required_fields": [
+                "case_id", "status", "coverage", "hits", "misses",
+                "uncertainties", "change_records", "unprovided_field"]},
+            "quality_checks": {"sample": ["R1"], "note": "manual spot check sample"},
+            "reference_set": [
+                {"ref_id": "R1", "title": "Microplastic in synthetic ice", "year": 2020,
+                 "doi": "10.5555/res.001", "authors": ["Doe, Jane"]},
+                {"ref_id": "R2", "title": "Unmatched synthetic glacier study", "year": 2020,
+                 "indexed_in": ["EuropePMC"], "abstract": "glacier study"},
+            ],
+            "queries": [{"query_id": "Q1", "source": "EuropePMC", "fields": ["title", "abstract"],
+                         "query": "microplastic*", "hits": [
+                             {"title": "Microplastic in synthetic ice", "doi": "10.5555/res.001", "year": 2020}]}],
+        }
+        path = self.write_case(data, "result_case.json")
+        out = self.tmp / "out-result"
+        proc = self.cli("result", path, str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        self.assertEqual(brief["status"], "partial")
+        self.assertEqual(brief["missing_contract_fields"], ["unprovided_field"])
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["case_id"], "RESULT-1")
+        self.assertEqual(result["output_contract"], data["output_contract"])
+        self.assertEqual(result["change_records"], result["change_log"])
+        self.assertIn("quality_checks", result["preserved_input_sections"])
+        status = result["contract_fields_status"]
+        self.assertIn("unprovided_field", status["missing"])
+        self.assertIn("misses", status["present"])
+        self.assertTrue(any(u["type"] == "compound_or_unclear" for u in result["uncertainties"]))
+        self.assertEqual(result["coverage"]["eligible"], 2)
+        self.assertEqual(result["coverage"]["matched"], 1)
+        verify = self.cli("verify", path, str(out))
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+        vres = json.loads(verify.stdout)
+        self.assertTrue(vres["ok"])
+        self.assertTrue(vres.get("result_checked"))
+        names = [c["name"] for c in vres["checks"]]
+        self.assertIn("result_contract_status_recorded", names)
+        result_path = out / "result.json"
+        tampered = json.loads(result_path.read_text(encoding="utf-8"))
+        tampered["coverage"]["matched"] = 2
+        tampered["coverage"]["coverage"] = 1.0
+        result_path.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+        verify2 = self.cli("verify", path, str(out))
+        self.assertEqual(verify2.returncode, 1)
+        self.assertFalse(json.loads(verify2.stdout)["ok"])
+
+    def test_29_inspect_reports_contract_and_unmapped(self):
+        data = {
+            "case_id": "INSPECT-1",
+            "output_contract": ["case_id", "coverage", {"name": "misses"}],
+            "adjudication_notes": {"reviewed_by": "synthetic reviewer"},
+            "reference_set": [{"ref_id": "R1", "title": "Synthetic ice study", "year": 2020}],
+            "queries": [],
+        }
+        path = self.write_case(data, "inspect_case.json")
+        proc = self.cli("inspect", path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertEqual(info["output_contract_fields"], ["case_id", "coverage", "misses"])
+        self.assertEqual(info["unmapped_section_keys"], ["adjudication_notes"])
+        self.assertEqual(info["query_layout"], "none")
+        report = run_core(data)
+        self.assertEqual(report["coverage"]["eligible"], 1)
+        self.assertEqual(report["coverage"]["coverage"], 0.0)
+        self.assertFalse(any("no query list" in w for w in report["diagnostics"]["warnings"]))
+        result = core.build_result(data, report)
+        self.assertEqual(result["contract_fields_status"]["missing"], [])
+        self.assertIn("adjudication_notes", result["preserved_input_sections"])
+
+
 if __name__ == "__main__":
     unittest.main()

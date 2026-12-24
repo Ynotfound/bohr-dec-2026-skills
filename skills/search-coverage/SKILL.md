@@ -27,20 +27,21 @@ description: "面向科研检索的覆盖率与遗漏分析：冻结参考集、
 S=/skills/weekly-skill
 python3 -B "$S/scripts/coverage.py" inspect /input/case.json
 python3 -B "$S/scripts/coverage.py" run normalized_case.json /app/work/out
+python3 -B "$S/scripts/coverage.py" result normalized_case.json /app/work/out /app/output/result.json
 python3 -B "$S/scripts/coverage.py" verify normalized_case.json /app/work/out
 python3 -B "$S/scripts/coverage.py" baseline normalized_case.json
 ```
 
 普通环境把 `S` 指向本目录。工作副本放在 `/app/work`，每次选一个新的输出目录；不要往 skill 目录写任何临时文件。
 
-1. **识别结构**：`inspect` 报告找到的参考集/查询路径、实际字段名、扁平或迭代布局、无效查询与待解决问题。官方 `case.json` 的键名未知时，先用 `inspect` 看 `problems` 与 `reference_field_names`/`query_field_names`，再把材料整理成规范 JSON（未知别名见规则表）。无法识别的字段如实保留在 `result.json` 附件中，不丢弃。
-2. **运行计算**：`run` 生成 `report.json` 与人工可读 `summary.md`。检查 `coverage`（分母、分子、标识/近似/待复核构成）、`references` 逐条状态、`misses` 逐条类别与证据、`iterations` 每轮边际增益、`supplement.recommended_stop` 与 `diagnostics`（告警、错误、参考集外候选、排除条目被命中）。非法查询会被跳过并记入错误，其余查询继续。
+1. **识别结构**：`inspect` 报告找到的参考集/查询路径、实际字段名、扁平或迭代布局、无效查询与待解决问题；还会列出 `output_contract_fields`（契约要求的字段名）与 `unmapped_section_keys`（未被脚本消费的输入段，如质量复核、人工裁决、导入状态）。官方 `case.json` 的键名未知时，先用 `inspect` 看 `problems` 与 `reference_field_names`/`query_field_names`，再把材料整理成规范 JSON（未知别名见规则表）。`result` 会把未识别输入段原样放进 `preserved_input_sections`、`output_contract` 原样保留并列出缺失字段，不丢弃。
+2. **运行计算**：`run` 生成 `report.json` 与人工可读 `summary.md`。检查 `coverage`（分母、分子、标识/近似/待复核构成）、`references` 逐条状态、`misses` 逐条类别与证据、`iterations` 每轮边际增益、`supplement.recommended_stop` 与 `diagnostics`（告警、错误、参考集外候选、排除条目被命中）。非法查询会被跳过并记入错误，其余查询继续。`hits` 可直接是 Crossref `message.items`、EuropePMC `resultList.result` 或按批次/导入状态分组的原始响应对象（任意嵌套），脚本按记录特征递归收集并归一化 `titles` 列表、`author` 对象/`authorString`、`issued`/`pubYear`；`hits: []` 表示明确的零返回，不产生告警。
 3. **漏检归因**：优先级为 记录标识异常 → 时间窗截断 → 来源库未收录/未检索 → 检索字段过窄 → 查询词未覆盖同义表达 → 查询应命中但未返回 → 待复核 → 复合/原因不明。每条证据包含回放查询、缺失词、命中字段或冲突记录；不要为了“分全”把 `compound_or_unclear` 硬改成某类。
 4. **补检评估**：只按新解决的参考条目计算边际收益；命中集合与更早查询完全相同或未新增参考命中的补检标为 `idle`（空转），并给出停止轮次与残余遗漏数。`baseline` 同时给出“结果定义分母”的朴素口径（覆盖率虚高、漏检为 0、把返回记录的补检都算收益）用于对照。
 
 ## 4. 回填和复核
 
-按实际 `output_contract` 输出 `result.json`，保留全部原字段并带原始 `case_id`，把 `report.json` 的覆盖率、逐条命中状态、遗漏分类与证据、补检记录、停止依据、基线对照映射进去（见 [输出契约与交付映射](references/contract.md)），并写清 `status`、不确定性、来源定位与真实发生的变更记录。`report.json` 是中间审计资料，不自动等于最终结果。
+按实际 `output_contract` 输出 `result.json`：先运行 `coverage.py result normalized_case.json /app/work/out /app/output/result.json` 生成契约化结果（带原始 `case_id`、`output_contract` 原样保留、`contract_fields_status` 列出 required/present/missing/mapped、未消费输入段进 `preserved_input_sections`、`uncertainties` 汇总待复核/原因不明/非法查询/告警），再对照 `output_contract` 与 [输出契约与交付映射](references/contract.md) 核对补齐；`report.json` 是中间审计资料，不自动等于最终结果。
 
 运行 `verify` 从头重算并核对：覆盖率算术、分母与参考行一致、遗漏集合等于未命中集合、分类合法、证据非空、迭代累计与最终命中一致。失败时按失败项修正输入或重跑，不要手工改数字。最后把写入的 `result.json` 读回，核对 `case_id`、必填字段、数字类型、遗漏清单与证据路径。
 
@@ -50,6 +51,7 @@ python3 -B "$S/scripts/coverage.py" baseline normalized_case.json
 - 缺少参考集列表：工具退出码 2 并列出候选键名；此时不要报告 0% 覆盖率，应在 `result.json` 说明材料缺口。
 - 参考条目缺年份/标题或 DOI 非法：告警并按“记录标识异常”归因，不猜测；无 `indexed_in` 时不做来源库归因。
 - 只有待复核或 `compound_or_unclear` 条目时，`status` 标 `partial`，同时给出 `coverage` 与 `coverage_upper_with_review`，并列出需人工裁决的条目。
+- 输入中的质量复核、人工裁决或导入状态等未被脚本消费的段落原样保留在 `preserved_input_sections`；若契约要求按人工裁决改写命中，须在 `result.json` 注明裁决来源与原始自动判定，不静默覆盖。
 
 ## 合成示例
 

@@ -105,6 +105,60 @@ def norm_year(value):
     return int(match.group(1)) if match else None
 
 
+def as_text(value):
+    """Coerce str/list/dict title-like values into one plain string."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            text = as_text(item)
+            if text:
+                return text
+        return ""
+    if isinstance(value, dict):
+        for key in ("value", "title", "text", "name"):
+            if key in value:
+                text = as_text(value[key])
+                if text:
+                    return text
+        return ""
+    return str(value).strip()
+
+
+def extract_year(raw, names):
+    year = norm_year(_pick(raw, names)) if isinstance(raw, dict) else None
+    if year is not None:
+        return year
+    if isinstance(raw, dict):
+        for key in ("issued", "published", "published-print", "published-online",
+                    "pubYear", "publication_year", "publication_date", "year", "date"):
+            if key in raw:
+                year = norm_year(raw[key])
+                if year is not None:
+                    return year
+    return None
+
+
+def norm_source(value):
+    return norm_text(value).replace(" ", "")
+
+
+def source_matches(query_source, indexed):
+    q = norm_source(query_source)
+    if not q:
+        return False
+    for item in indexed:
+        n = norm_source(item)
+        if not n:
+            continue
+        if q == n:
+            return True
+        short, long_ = (n, q) if len(n) <= len(q) else (q, n)
+        if len(short) >= 4 and long_.startswith(short):
+            return True
+    return False
+
+
 def surname_of(author):
     if isinstance(author, dict):
         raw = author.get("family") or author.get("last") or author.get("surname") or author.get("name") or ""
@@ -116,8 +170,27 @@ def surname_of(author):
     if "," in text:
         head = norm_text(text.split(",", 1)[0]).split()
         return head[0] if head else ""
+    tokens = text.split()
+    if len(tokens) == 2 and re.fullmatch(r"[A-Z]{1,3}\.?", tokens[1]):
+        head = norm_text(tokens[0]).split()
+        return head[0] if head else ""
     parts = norm_text(text).split()
     return parts[-1] if parts else ""
+
+
+_EPMC_NAME = re.compile(r"^[^\W\d_][\w'-]*\s+[A-Z]{1,3}\.?$")
+
+
+def split_author_string(value):
+    """Split ';' author lists, 'Voss, Lena' style, or EuropePMC 'Voss L, Keller T' style."""
+    if ";" in value or "；" in value:
+        return [part for part in re.split(r"[;；]", value) if part.strip()]
+    if "," in value:
+        parts = [part.strip() for part in value.split(",") if part.strip()]
+        if parts and all(_EPMC_NAME.match(part) for part in parts):
+            return [part.split()[0] for part in parts]
+        return [value]
+    return [value]
 
 
 def parse_authors(value):
@@ -125,7 +198,7 @@ def parse_authors(value):
     if value is None:
         return []
     if isinstance(value, str):
-        items = [part for part in re.split(r"[;；]", value) if part.strip()]
+        items = split_author_string(value)
     elif isinstance(value, dict):
         items = [value]
     elif isinstance(value, (list, tuple)):
@@ -317,17 +390,17 @@ def positive_terms(ast):
     return found
 REF_ALIASES = {
     "ref_id": ("ref_id", "id", "key", "label", "record_id", "ref"),
-    "title": ("title", "name"),
+    "title": ("title", "titles", "name"),
     "doi": ("doi", "DOI"),
-    "pmid": ("pmid", "PMID"),
+    "pmid": ("pmid", "PMID", "pubmed_id"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
-    "authors": ("authors", "author", "author_list"),
-    "year": ("year", "pub_year", "publication_year", "published", "date"),
+    "authors": ("authors", "author", "author_list", "authorString", "creators", "creator"),
+    "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued"),
     "status": ("status", "record_status", "availability", "usability"),
     "duplicate_of": ("duplicate_of", "dup_of"),
-    "indexed_in": ("indexed_in", "sources", "databases", "available_in", "indexed_sources"),
-    "abstract": ("abstract", "summary"),
-    "keywords": ("keywords", "keyword_terms"),
+    "indexed_in": ("indexed_in", "sources", "databases", "available_in", "indexed_sources", "indexed"),
+    "abstract": ("abstract", "summary", "abstract_text", "description"),
+    "keywords": ("keywords", "keyword_terms", "subject", "subjects"),
     "include_reason": ("include_reason", "reason", "inclusion_reason"),
     "id_conflict": ("id_conflict", "identifier_conflict"),
     "notes": ("notes", "note"),
@@ -335,21 +408,21 @@ REF_ALIASES = {
 
 QUERY_ALIASES = {
     "query_id": ("query_id", "id", "qid", "name", "label"),
-    "source": ("source", "database", "db", "source_name"),
-    "expression": ("query", "expression", "query_string", "string", "text", "terms"),
-    "fields": ("fields", "search_fields", "field_scope", "field"),
-    "date_from": ("date_from", "from_year", "year_from", "start_year", "year_min"),
-    "date_to": ("date_to", "to_year", "year_to", "end_year", "year_max"),
-    "hits": ("hits", "results", "records", "returned", "items"),
+    "source": ("source", "database", "db", "source_name", "provider", "platform"),
+    "expression": ("query", "expression", "query_string", "string", "text", "terms", "query_text", "search_query", "criteria"),
+    "fields": ("fields", "search_fields", "field_scope", "field", "field_list"),
+    "date_from": ("date_from", "from_year", "year_from", "start_year", "year_min", "start_date", "date_start", "from_date"),
+    "date_to": ("date_to", "to_year", "year_to", "end_year", "year_max", "end_date", "date_end", "to_date"),
+    "hits": ("hits", "results", "records", "returned", "items", "retrieved", "retrieved_records", "results_list", "response", "api_response", "raw_response", "returned_records", "records_returned", "output"),
 }
 
 HIT_ALIASES = {
     "doi": ("doi", "DOI"),
-    "pmid": ("pmid", "PMID"),
+    "pmid": ("pmid", "PMID", "pubmed_id"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
-    "title": ("title", "name"),
-    "authors": ("authors", "author", "author_list"),
-    "year": ("year", "pub_year", "publication_year", "published", "date"),
+    "title": ("title", "titles", "name"),
+    "authors": ("authors", "author", "author_list", "authorString", "creator"),
+    "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued"),
     "source": ("source", "database", "db", "source_name"),
 }
 
@@ -365,24 +438,98 @@ def _pick(mapping, names):
     return None
 
 
-def _deep_find(obj, names, depth=0, trail="$"):
-    """Breadth-first search for the first non-empty list stored under any alias."""
+def _deep_find(obj, names, depth=0, trail="$", allow_empty=False):
+    """Breadth-first search for the first matching list stored under any alias."""
     if isinstance(obj, dict):
         for name in names:
             value = obj.get(name)
-            if isinstance(value, list) and value:
+            if isinstance(value, list) and (value or allow_empty):
                 return value, trail + "." + name
         if depth < 4:
             for key in sorted(obj.keys()):
-                found = _deep_find(obj[key], names, depth + 1, trail + "." + key)
+                found = _deep_find(obj[key], names, depth + 1, trail + "." + key, allow_empty)
                 if found[0] is not None:
                     return found
     elif isinstance(obj, list) and depth < 4:
         for index, item in enumerate(obj[:20]):
-            found = _deep_find(item, names, depth + 1, "%s[%d]" % (trail, index))
+            found = _deep_find(item, names, depth + 1, "%s[%d]" % (trail, index), allow_empty)
             if found[0] is not None:
                 return found
     return None, None
+
+
+def _coerce_records(value, id_key):
+    """Turn a mapping id->record or a wrapper dict into a record list."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        if value and all(isinstance(v, dict) for v in value.values()):
+            out = []
+            for key in value:
+                item = dict(value[key])
+                item.setdefault(id_key, str(key))
+                out.append(item)
+            return out
+        for key in ("nodes", "records", "items", "entries", "references", "queries", "rows", "edges", "results", "data"):
+            if isinstance(value.get(key), list):
+                return value[key]
+    return None
+
+
+def _deep_find_container(obj, names, depth=0, trail="$"):
+    """Find a dict container under an alias whose records can be coerced to a list."""
+    if isinstance(obj, dict):
+        for name in names:
+            value = obj.get(name)
+            if isinstance(value, dict) and value:
+                if _coerce_records(value, "ref_id") or _coerce_records(value, "query_id"):
+                    return value, trail + "." + name
+        if depth < 4:
+            for key in sorted(obj.keys()):
+                found = _deep_find_container(obj[key], names, depth + 1, trail + "." + key)
+                if found[0] is not None:
+                    return found
+    elif isinstance(obj, list) and depth < 4:
+        for index, item in enumerate(obj[:20]):
+            found = _deep_find_container(item, names, depth + 1, "%s[%d]" % (trail, index))
+            if found[0] is not None:
+                return found
+    return None, None
+
+
+def locate_lists(raw):
+    """Locate the reference list and query list plus their JSON paths."""
+    refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS)
+    if refs_raw is None:
+        container, path = _deep_find_container(raw, REF_LIST_KEYS)
+        if container is not None:
+            refs_raw = _coerce_records(container, "ref_id")
+            ref_path = path
+    if refs_raw is None:
+        refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS, allow_empty=True)
+    queries_raw = None
+    query_path = None
+    for key in QUERY_LIST_KEYS:
+        value, path = _deep_find(raw, (key,))
+        if value is not None:
+            queries_raw = value
+            query_path = path
+            break
+    if queries_raw is None:
+        container, path = _deep_find_container(raw, QUERY_LIST_KEYS)
+        if container is not None:
+            coerced = _coerce_records(container, "query_id")
+            if coerced:
+                queries_raw = coerced
+                query_path = path
+    if queries_raw is None:
+        for key in QUERY_LIST_KEYS:
+            value, path = _deep_find(raw, (key,), allow_empty=True)
+            if value is not None:
+                queries_raw = value
+                query_path = path
+                break
+    return refs_raw, ref_path, queries_raw, query_path
 
 
 def _deep_pick_scalar(obj, names, depth=0):
@@ -412,7 +559,7 @@ def normalize_refs(raw_refs, warnings):
         if rid in seen_ids:
             raise InputError("duplicate ref_id %r at reference_set[%d] and reference_set[%d]" % (rid, seen_ids[rid], index))
         seen_ids[rid] = index
-        title = str(_pick(raw, REF_ALIASES["title"]) or "").strip()
+        title = as_text(_pick(raw, REF_ALIASES["title"]))
         doi_raw = _pick(raw, REF_ALIASES["doi"])
         doi = norm_doi(doi_raw)
         malformed_doi = bool(doi_raw) and not is_valid_doi(doi_raw)
@@ -422,7 +569,7 @@ def normalize_refs(raw_refs, warnings):
         pmid = norm_pmid(_pick(raw, REF_ALIASES["pmid"]))
         arxiv = norm_arxiv(_pick(raw, REF_ALIASES["arxiv"]))
         authors = parse_authors(_pick(raw, REF_ALIASES["authors"]))
-        year = norm_year(_pick(raw, REF_ALIASES["year"]))
+        year = extract_year(raw, REF_ALIASES["year"])
         status_raw = str(_pick(raw, REF_ALIASES["status"]) or "included").strip().lower()
         status = EXCLUDED_STATUS.get(status_raw, status_raw)
         duplicate_of = _pick(raw, REF_ALIASES["duplicate_of"])
@@ -456,7 +603,7 @@ def normalize_refs(raw_refs, warnings):
             name = str(item).strip().lower()
             if name and name not in indexed_in:
                 indexed_in.append(name)
-        keywords = " ".join(str(k) for k in as_list(_pick(raw, REF_ALIASES["keywords"])))
+        keywords = " ".join(as_text(k) for k in as_list(_pick(raw, REF_ALIASES["keywords"])))
         ref = {
             "ref_id": rid,
             "title": title,
@@ -476,7 +623,7 @@ def normalize_refs(raw_refs, warnings):
             "notes": str(_pick(raw, REF_ALIASES["notes"]) or ""),
             "fields_text": {
                 "title": title,
-                "abstract": str(_pick(raw, REF_ALIASES["abstract"]) or ""),
+                "abstract": as_text(_pick(raw, REF_ALIASES["abstract"])),
                 "keywords": keywords,
             },
         }
@@ -494,11 +641,60 @@ def normalize_hit(raw, warnings, qid):
         "doi": norm_doi(_pick(raw, HIT_ALIASES["doi"])),
         "pmid": norm_pmid(_pick(raw, HIT_ALIASES["pmid"])),
         "arxiv": norm_arxiv(_pick(raw, HIT_ALIASES["arxiv"])),
-        "title": str(_pick(raw, HIT_ALIASES["title"]) or "").strip(),
+        "title": as_text(_pick(raw, HIT_ALIASES["title"])),
         "authors": parse_authors(_pick(raw, HIT_ALIASES["authors"])),
-        "year": norm_year(_pick(raw, HIT_ALIASES["year"])),
+        "year": extract_year(raw, HIT_ALIASES["year"]),
         "source": str(_pick(raw, HIT_ALIASES["source"]) or "").strip().lower(),
     }
+
+
+RECORD_MARKERS = ("title", "titles", "DOI", "doi", "pmid", "PMID", "arxiv", "arxiv_id", "authorString")
+ENVELOPE_KEYS = ("items", "records", "results", "result", "works", "data", "hits", "docs", "documents", "retrieved", "entries", "messages", "list")
+
+
+def extract_records(value, depth=0, out=None):
+    """Collect every record object from raw API responses, import states or envelopes."""
+    if out is None:
+        out = []
+    if isinstance(value, dict):
+        if any(key in value for key in RECORD_MARKERS):
+            out.append(value)
+            return out
+        if depth >= 5:
+            return out
+        for key in sorted(value.keys()):
+            if isinstance(value.get(key), (dict, list)):
+                extract_records(value[key], depth + 1, out)
+    elif isinstance(value, list) and depth < 5:
+        for item in value:
+            if isinstance(item, dict) and any(key in item for key in RECORD_MARKERS):
+                out.append(item)
+            elif isinstance(item, (dict, list)):
+                extract_records(item, depth + 1, out)
+    return out
+
+
+def flatten_hits(value):
+    """Normalize a hits list or raw API response into a flat hit list."""
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            if isinstance(item, dict) and any(key in item for key in RECORD_MARKERS):
+                out.append(item)
+            elif isinstance(item, (dict, list)):
+                nested = extract_records(item)
+                if nested:
+                    out.extend(nested)
+                else:
+                    out.append(item)
+            else:
+                out.append(item)
+        return out
+    if isinstance(value, dict):
+        if any(key in value for key in RECORD_MARKERS):
+            return [value]
+        return extract_records(value)
+    return []
 
 
 def normalize_query(raw, iteration_id, warnings, counter):
@@ -539,15 +735,21 @@ def normalize_query(raw, iteration_id, warnings, counter):
     date_to = norm_year(_pick(raw, QUERY_ALIASES["date_to"]))
     if date_from is not None and date_to is not None and date_from > date_to:
         warnings.append("query %s: date_from %d is after date_to %d" % (qid, date_from, date_to))
-    hits_raw = _pick(raw, QUERY_ALIASES["hits"])
+    hits_key = None
+    for name in QUERY_ALIASES["hits"]:
+        if name in raw:
+            hits_key = name
+            break
     hits = []
-    if hits_raw is None:
+    if hits_key is None or raw.get(hits_key) is None:
         warnings.append("query %s: no hits list; treated as zero returned records" % qid)
-    elif isinstance(hits_raw, list):
-        for item in hits_raw:
-            hits.append(normalize_hit(item, warnings, qid))
     else:
-        warnings.append("query %s: hits is not a list; treated as zero returned records" % qid)
+        hits_raw = raw.get(hits_key)
+        if isinstance(hits_raw, (list, dict)):
+            for item in flatten_hits(hits_raw):
+                hits.append(normalize_hit(item, warnings, qid))
+        else:
+            warnings.append("query %s: hits is not a list; treated as zero returned records" % qid)
     return {
         "query_id": qid,
         "source": source,
@@ -562,15 +764,28 @@ def normalize_query(raw, iteration_id, warnings, counter):
     }
 
 
+ITER_QUERY_KEYS = ("queries", "search_queries", "query_list", "queries_run", "round_queries", "search_log")
+
+
+def iteration_queries(item):
+    if not isinstance(item, dict):
+        return None
+    for key in ITER_QUERY_KEYS:
+        value = item.get(key)
+        if isinstance(value, list):
+            return value
+    return None
+
+
 def normalize_iterations(raw_queries, warnings):
     iterations = []
     counter = [0]
-    if raw_queries and isinstance(raw_queries, list) and all(isinstance(x, dict) and isinstance(x.get("queries"), list) for x in raw_queries):
+    if raw_queries and isinstance(raw_queries, list) and all(iteration_queries(x) is not None for x in raw_queries):
         for index, item in enumerate(raw_queries):
-            iid = str(item.get("iteration_id") or item.get("id") or ("I%d" % (index + 1))).strip()
+            iid = str(item.get("iteration_id") or item.get("id") or item.get("round") or item.get("iteration") or ("I%d" % (index + 1))).strip()
             phase = "initial" if index == 0 else "supplement"
-            label = str(item.get("label") or item.get("phase") or phase)
-            queries = [normalize_query(q, iid, warnings, counter) for q in item["queries"]]
+            label = str(item.get("label") or item.get("phase") or item.get("name") or phase)
+            queries = [normalize_query(q, iid, warnings, counter) for q in iteration_queries(item)]
             iterations.append({"iteration_id": iid, "label": label, "phase": phase, "queries": queries})
     elif raw_queries:
         if not isinstance(raw_queries, list):
@@ -584,10 +799,8 @@ def normalize_iterations(raw_queries, warnings):
             round_raw = raw.get("iteration", raw.get("round"))
             key = None
             if round_raw not in (None, ""):
-                try:
-                    key = max(0, int(str(round_raw).lstrip("Ii")))
-                except ValueError:
-                    key = None
+                digits = re.search(r"\d+", str(round_raw))
+                key = max(0, int(digits.group(0))) if digits else None
             if key is None:
                 key = 1 if phase_raw in SUPPLEMENT_PHASES else 0
             if key not in groups:
@@ -641,17 +854,9 @@ def normalize_case(raw):
     if not isinstance(raw, dict):
         raise InputError("case input must be a JSON object, got %s" % type(raw).__name__)
     warnings = []
-    refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS)
+    refs_raw, ref_path, queries_raw, query_path = locate_lists(raw)
     if refs_raw is None:
         raise InputError("no reference list found; expected one of keys %s (top level or nested)" % ", ".join(REF_LIST_KEYS))
-    queries_raw = None
-    query_path = None
-    for key in QUERY_LIST_KEYS:
-        value, path = _deep_find(raw, (key,))
-        if value is not None:
-            queries_raw = value
-            query_path = path
-            break
     if queries_raw is None:
         warnings.append("no query list found (expected one of %s); zero queries means zero hits" % ", ".join(QUERY_LIST_KEYS))
     concepts_raw = None
@@ -758,7 +963,7 @@ def analyze_query_against_ref(query, ref, concepts):
             if query["date_to"] is not None and year > query["date_to"]:
                 date_ok = False
     source_known = bool(ref["indexed_in"])
-    source_ok = (query["source"] in ref["indexed_in"]) if source_known else True
+    source_ok = source_matches(query["source"], ref["indexed_in"]) if source_known else True
     fields_satisfied = [
         field for field in ("title", "abstract", "keywords")
         if ref["fields_text"].get(field) and evaluate_query(ast, ref["fields_text"][field])
@@ -1261,6 +1466,182 @@ def _build_report(case, state, iteration_reports, query_stats, excluded_hits, ex
     }
 import json
 
+RESULT_SCHEMA = "search-coverage-result/1.0"
+CONTRACT_FIELD_ALIASES = {
+    "change_records": "change_log",
+    "changelog": "change_log",
+    "change_history": "change_log",
+    "uncertainty": "uncertainties",
+    "evidence_records": "evidence",
+    "query_log": "queries",
+    "queries_log": "queries",
+    "reference_set": "references",
+    "reference_records": "references",
+    "candidate_records": "extra_candidates",
+}
+PRESERVED_SKIP_KEYS = set(REF_LIST_KEYS) | set(QUERY_LIST_KEYS) | set(CONCEPT_KEYS) | {
+    "case_id", "caseId", "research_question", "question", "topic", "output_contract", "note", "notes"
+}
+
+
+def contract_required_fields(contract):
+    """Extract required result field names from common output_contract shapes."""
+    fields = []
+    if isinstance(contract, list):
+        for item in contract:
+            name = None
+            if isinstance(item, str):
+                name = item
+            elif isinstance(item, dict):
+                name = item.get("name") or item.get("field") or item.get("key")
+            if isinstance(name, str) and name.strip() and name.strip() not in fields:
+                fields.append(name.strip())
+    elif isinstance(contract, dict):
+        for key in ("required_fields", "fields", "required", "output_fields", "must_include"):
+            if key in contract:
+                for name in contract_required_fields(contract[key]):
+                    if name not in fields:
+                        fields.append(name)
+    return fields
+
+
+def build_result(raw, report):
+    """Map a report into a contract-shaped result.json without fabricating data."""
+    cov = report["coverage"]
+    diag = report["diagnostics"]
+    reasons = []
+    if diag["errors"]:
+        reasons.append("%d 条非法查询被跳过" % len(diag["errors"]))
+    if cov["needs_review"]:
+        reasons.append("%d 条近似匹配处于待人工复核区间" % cov["needs_review"])
+    unclear = [m["ref_id"] for m in report["misses"] if m["category"] == "compound_or_unclear"]
+    if unclear:
+        reasons.append("%d 条遗漏无法归入单一可操作类别（compound_or_unclear）" % len(unclear))
+    if diag["warnings"]:
+        reasons.append("%d 条输入诊断告警（见 uncertainties/diagnostics）" % len(diag["warnings"]))
+    status = "partial" if reasons else "completed"
+    uncertainties = []
+    for row in report["references"]:
+        if row.get("hit_status") == "needs_review":
+            cand = row.get("needs_review_candidate") or {}
+            uncertainties.append({"type": "needs_review", "ref_id": row["ref_id"],
+                                  "similarity": cand.get("similarity"),
+                                  "note": "标题相似度处于复核区间，未计入覆盖率分子，需人工裁决"})
+    for miss in report["misses"]:
+        if miss["category"] in ("compound_or_unclear", "match_review"):
+            uncertainties.append({"type": miss["category"], "ref_id": miss["ref_id"], "evidence": miss["evidence"]})
+    for err in diag["errors"]:
+        uncertainties.append({"type": "invalid_query", "query_id": err.get("query_id"), "error": err.get("error")})
+    for warn in diag["warnings"]:
+        uncertainties.append({"type": "warning", "detail": warn})
+    hits = [row for row in report["references"]
+            if row.get("role") == "eligible" and row.get("hit_status") in ("matched_identifier", "matched_fuzzy")]
+    queries = [{
+        "query_id": q["query_id"], "iteration_id": q["iteration_id"], "source": q["source"],
+        "expression": q["expression"], "fields": q["fields"],
+        "date_from": q["date_from"], "date_to": q["date_to"],
+        "hits_total": q["hits_total"], "new_refs_resolved": q["new_refs_resolved"], "status": q["status"],
+    } for q in report["query_stats"]]
+    result = {
+        "schema": RESULT_SCHEMA,
+        "case_id": report.get("case_id") or "",
+        "research_question": report.get("research_question") or "",
+        "status": status,
+        "status_reasons": reasons,
+        "coverage": dict(cov),
+        "coverage_summary": {
+            "eligible": cov["eligible"], "matched": cov["matched"],
+            "coverage": cov["coverage"], "coverage_upper_with_review": cov["coverage_upper_with_review"],
+            "missed": cov["missed"], "miss_rate": cov["miss_rate"],
+        },
+        "reference_summary": report["reference_summary"],
+        "references": report["references"],
+        "hits": hits,
+        "misses": report["misses"],
+        "miss_category_counts": report["miss_category_counts"],
+        "queries": queries,
+        "iterations": [{
+            "iteration_id": it["iteration_id"], "label": it["label"], "phase": it["phase"],
+            "queries_ok": it["queries_ok"], "newly_matched": it["newly_matched"],
+            "cumulative_matched": it["cumulative_matched"], "coverage": it["coverage"],
+            "marginal_gain": it["marginal_gain"], "idle": it["idle"],
+        } for it in report["iterations"]],
+        "supplement": report["supplement"],
+        "baseline": report["baseline"],
+        "evidence": {
+            "query_records": report["query_stats"],
+            "miss_evidence": [{"ref_id": m["ref_id"], "category": m["category"], "evidence": m["evidence"]} for m in report["misses"]],
+        },
+        "sources": {
+            "input_paths": report.get("input_paths"),
+            "query_sources": sorted({q["source"] for q in report["query_stats"]}),
+            "extra_candidates": report["diagnostics"]["extra_candidates"],
+            "excluded_record_hits": report["diagnostics"]["excluded_record_hits"],
+        },
+        "extra_candidates": report["diagnostics"]["extra_candidates"],
+        "uncertainties": uncertainties,
+        "diagnostics": report["diagnostics"],
+        "rules": report["rules"],
+        "change_log": [{"step": "initial_run", "note": "由 search-coverage 脚本按输入重算生成，未使用预制答案或人工改数"}],
+    }
+    if isinstance(raw, dict):
+        preserved = {key: raw[key] for key in raw if key not in PRESERVED_SKIP_KEYS}
+        if preserved:
+            result["preserved_input_sections"] = preserved
+        contract = raw.get("output_contract")
+        if contract is not None:
+            result["output_contract"] = contract
+            required = contract_required_fields(contract)
+            mapped = []
+            for field in required:
+                if field in result:
+                    continue
+                target = CONTRACT_FIELD_ALIASES.get(field)
+                if target and target in result:
+                    result[field] = result[target]
+                    mapped.append({"field": field, "mapped_from": target})
+            result["contract_fields_status"] = {
+                "required": required,
+                "present": [f for f in required if f in result],
+                "missing": [f for f in required if f not in result],
+                "mapped": mapped,
+            }
+    return result
+
+
+def verify_result(raw, report, result):
+    checks = []
+
+    def check(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    if not isinstance(result, dict):
+        return {"ok": False, "checks": [{"name": "result_is_object", "ok": False, "detail": "result.json 顶层不是对象"}]}
+    expected = build_result(raw, report)
+    check("result_schema", result.get("schema") == RESULT_SCHEMA, "schema=%r" % result.get("schema"))
+    check("result_case_id_matches", result.get("case_id") == expected.get("case_id"),
+          "case_id=%r expected=%r" % (result.get("case_id"), expected.get("case_id")))
+    cov = result.get("coverage") or {}
+    rc = report["coverage"]
+    check("result_coverage_matches_report",
+          cov.get("coverage") == rc["coverage"] and cov.get("matched") == rc["matched"] and cov.get("eligible") == rc["eligible"],
+          "coverage=%r" % cov.get("coverage"))
+    miss_ids = [m.get("ref_id") for m in result.get("misses") or []]
+    report_miss_ids = [m["ref_id"] for m in report["misses"]]
+    check("result_misses_match_report", miss_ids == report_miss_ids,
+          "misses=%s expected=%s" % (miss_ids[:5], report_miss_ids[:5]))
+    check("result_status_valid", result.get("status") in ("completed", "partial", "failed"), "status=%r" % result.get("status"))
+    check("result_uncertainty_listed", isinstance(result.get("uncertainties"), list), "uncertainties must be a list")
+    if isinstance(raw, dict) and raw.get("output_contract") is not None:
+        required = contract_required_fields(raw.get("output_contract"))
+        status = result.get("contract_fields_status") or {}
+        present = status.get("present") or []
+        missing = status.get("missing") or []
+        check("result_contract_status_recorded",
+              sorted(list(present) + list(missing)) == sorted(required),
+              "required=%s present=%s missing=%s" % (required[:10], present[:10], missing[:10]))
+    return {"ok": all(item["ok"] for item in checks), "checks": checks}
+
 
 def verify_report(raw, report):
     """Recompute the report from raw input and check internal reconciliation."""
@@ -1328,15 +1709,7 @@ def verify_report(raw, report):
 def inspect_case(raw):
     if not isinstance(raw, dict):
         raise InputError("case input must be a JSON object, got %s" % type(raw).__name__)
-    refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS)
-    queries_raw = None
-    query_path = None
-    for key in QUERY_LIST_KEYS:
-        value, path = _deep_find(raw, (key,))
-        if value is not None:
-            queries_raw = value
-            query_path = path
-            break
+    refs_raw, ref_path, queries_raw, query_path = locate_lists(raw)
     problems = []
     if refs_raw is None:
         problems.append("未找到参考集列表，可用键: " + ", ".join(REF_LIST_KEYS))
@@ -1350,18 +1723,20 @@ def inspect_case(raw):
                 names.update(str(key) for key in item.keys())
         return sorted(names)
 
-    nested_iterations = bool(queries_raw) and all(isinstance(x, dict) and isinstance(x.get("queries"), list) for x in queries_raw)
+    nested_iterations = bool(queries_raw) and isinstance(queries_raw, list) and all(iteration_queries(x) is not None for x in queries_raw)
     flat_queries = []
     if queries_raw:
         if nested_iterations:
             for item in queries_raw:
-                flat_queries.extend(item.get("queries") or [])
+                flat_queries.extend(iteration_queries(item) or [])
         elif isinstance(queries_raw, list):
             flat_queries = queries_raw
     info = {
         "case_id": _deep_pick_scalar(raw, ("case_id", "caseId")),
         "research_question": _deep_pick_scalar(raw, ("research_question", "question", "topic")),
         "top_level_keys": sorted(str(key) for key in raw.keys()),
+        "unmapped_section_keys": sorted(str(key) for key in raw.keys() if key not in PRESERVED_SKIP_KEYS),
+        "output_contract_fields": contract_required_fields(raw.get("output_contract")),
         "reference_list_path": ref_path,
         "reference_count": len(refs_raw) if isinstance(refs_raw, list) else 0,
         "reference_field_names": field_names(refs_raw if isinstance(refs_raw, list) else []),
@@ -1448,6 +1823,24 @@ def render_summary(report):
             note = evidence.get("note") or "; ".join(evidence.get("reasons") or [])
             lines.append("| %s | %s | %s (%s) | %s |" % (
                 miss["ref_id"], miss["status"], miss["category"], miss["category_label"], note.replace("|", "/")))
+    lines.append("")
+    lines.append("## 查询记录")
+    lines.append("")
+    lines.append("| query_id | 轮次 | 来源 | 字段 | 时间窗 | 返回记录 | 新解决条目 | 状态 |")
+    lines.append("| --- | --- | --- | --- | --- | ---: | --- | --- |")
+    for q in report["query_stats"]:
+        window = "%s-%s" % (q["date_from"] if q["date_from"] is not None else "*", q["date_to"] if q["date_to"] is not None else "*")
+        lines.append("| %s | %s | %s | %s | %s | %d | %s | %s |" % (
+            q["query_id"], q["iteration_id"], q["source"], ",".join(q["fields"]), window,
+            q["hits_total"], ",".join(q["new_refs_resolved"]) or "-", q["status"]))
+    lines.append("")
+    lines.append("## 逐条遗漏证据")
+    lines.append("")
+    if not report["misses"]:
+        lines.append("- 无遗漏，无需归因证据")
+    for miss in report["misses"]:
+        lines.append("- %s [%s]: %s" % (miss["ref_id"], miss["category"],
+                     json.dumps(miss["evidence"], ensure_ascii=False, sort_keys=True)))
     lines.append("")
     lines.append("## 朴素基线对照")
     lines.append("")

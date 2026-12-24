@@ -4,7 +4,7 @@
 
 ## 1. 输入结构
 
-工具接受一个 JSON 对象（例如 `/input/case.json`）。必需的是参考集列表，查询列表可缺省（缺省表示零命中）。字段名支持别名，且允许嵌套在 `input`、`case`、`materials` 等对象中（最多向下找 4 层）。
+工具接受一个 JSON 对象（例如 `/input/case.json`）。必需的是参考集列表，查询列表可缺省（缺省表示零命中）。字段名支持别名，且允许嵌套在 `input`、`case`、`materials` 等对象中（最多向下找 4 层）。参考集与查询列表也可以是“键→记录”映射对象，或包在含 `nodes`/`records`/`items` 等键的容器对象中；参考条目的 `title`/`titles`、摘要、关键词可以是字符串或列表，作者支持 Crossref `{family, given}` 对象列表与 EuropePMC `authorString`（`Voss L, Keller T`），年份可从 `year`/`pubYear`/`issued`（含 `date-parts`）提取。明确给出空列表（如 `reference_set: []`、`queries: []`、`hits: []`）按“存在且为空”处理，不当作缺失。
 
 | 逻辑对象 | 首选键名 | 允许别名 |
 | --- | --- | --- |
@@ -31,11 +31,11 @@
 
 状态映射：`retracted`/`withdrawn`/`撤稿` → `retracted`；`no_fulltext`/`unavailable`/`无法获取全文` → `no_fulltext`；`unusable`/`excluded` → `unusable`；`duplicate` → `duplicate`。
 
-查询条目字段别名：`query_id`（`id`、`qid`、`label`）、`source`（`database`、`db`）、`query`（`expression`、`query_string`、`terms`；列表会以 `AND` 连接）、`fields`（`search_fields`、`field_scope`；默认 `title,abstract`，`all` 展开为三者）、`date_from`/`date_to`（`from_year`、`start_year` 等）、`hits`（`results`、`records`、`returned`、`items`）。
+查询条目字段别名：`query_id`（`id`、`qid`、`label`）、`source`（`database`、`db`、`provider`、`platform`）、`query`（`expression`、`query_string`、`terms`、`query_text`、`search_query`、`criteria`；列表会以 `AND` 连接）、`fields`（`search_fields`、`field_scope`、`field_list`；默认 `title,abstract`，`all` 展开为三者）、`date_from`/`date_to`（`from_year`、`start_year`、`start_date`、`from_date` 等）、`hits`（`results`、`records`、`returned`、`items`、`retrieved`、`retrieved_records`、`results_list`、`response`、`api_response`、`raw_response`、`returned_records`、`records_returned`、`output`）。`hits` 可以是原始接口响应（Crossref `{"message": {"items": [...]}}`、EuropePMC `{"resultList": {"result": [...]}}`、按批次/导入状态嵌套的对象），脚本按记录特征（`title`/`titles`/`DOI`/`doi`/`pmid`/`authorString` 等）递归收集全部记录并展平；`hits: []` 是明确的零返回，不产生告警。
 
 查询列表支持两种布局：
 - 扁平列表：用 `phase: "supplement"` 或 `iteration`/`round` 分组，第 0 组为初始轮，其余按编号为补检轮。
-- 迭代对象列表：每项含 `queries` 列表，第一组为初始轮，其余为补检轮。
+- 迭代对象列表：每项含 `queries` 列表（也支持 `search_queries`、`query_list`、`queries_run`、`round_queries`、`search_log`），第一组为初始轮，其余为补检轮。扁平布局的 `iteration`/`round` 含任意数字（如 `"I2"`、`"Round 2"`）都按数字分组。
 
 ## 2. 查询式语法
 
@@ -70,7 +70,7 @@
 
 1. `identifier_anomaly`（记录标识异常）：DOI 非法、材料标注冲突、标题缺失、年份缺失，或存在标题高度相似但 DOI 冲突的检索记录。
 2. `date_window`（时间窗截断）：所有定义了时间窗的初始查询都因年份越界排除该记录（年份缺失时不会误判）。
-3. `source_gap`（来源库未收录或未检索）：参考记录标注了 `indexed_in`，而所有初始查询的来源都不在其中。
+3. `source_gap`（来源库未收录或未检索）：参考记录标注了 `indexed_in`，而所有初始查询的来源都不在其中。来源比较前做归一化（小写、去空格与标点），并允许长度 ≥ 4 的前缀包含（如 `Europe PMC` 与 `EuropePMC`、`europepmc rest` 视为同一来源）。
 4. `field_restriction`（检索字段限制过窄）：某查询在全部字段（title+abstract+keywords）上成立，但在其限定字段上不成立，且时间与来源约束通过。
 5. `synonym_gap`（查询词未覆盖同义表达）：概念词表中某概念已被查询的某个词覆盖，但该词不在记录已检字段中，且记录正文出现同一概念下查询未使用的其他词。
 6. `retrieval_gap`（查询应命中但结果未返回）：某查询按原字段回放记录成立，时间与来源约束也通过，但返回记录中没有它（执行/索引或来源实际覆盖异常）。
@@ -102,3 +102,4 @@
 - 近似匹配只基于标题字符串相似度 + 年份 + 姓氏，不做语义嵌入；跨语言标题（中英混排）仅做字符级归一化，可能落入 `needs_review`。
 - 分类依赖输入中 `indexed_in`、`fields`、`date_from/date_to`、`concepts` 的真实性；缺失时宁可落到 `compound_or_unclear` 也不猜测。
 - 单次分析假定参考集已冻结；重复条目按“先出现者保留”处理并单列，不会静默合并。
+- 输入中的质量复核、人工裁决、导入状态等未消费段落保留在 `result.json` 的 `preserved_input_sections`，脚本不改写其内容。

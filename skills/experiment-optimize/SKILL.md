@@ -61,16 +61,17 @@ description: >-
    替换 `search` 或提供 `controls`/`assumptions`。参考 `references/input-spec.md` 与
    `/skills/weekly-skill/assets/spec_template.json`。无法自动识别的约束不要静默忽略：inspect 会列出
    unsupported constraints，必须在 override 中显式编码或在结果中声明。
-4. **求解**：
-   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --spec /app/work/spec.json --out /app/output/result.json --report /app/work/report.md --contract`
-   （无 override 时省略 `--spec`；输入含 output_contract 时加 `--contract`，求解与合同字段映射一次完成）。求解器枚举有限域，逐点精确计算成本/时间/响应/违反项，
+4. **求解**（默认不带 `--spec`；仅当第 3 步确实写出了 `/app/work/spec.json` 才追加 `--spec /app/work/spec.json`）：
+   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/output/result.json --report /app/work/report.md --contract`
+   （输入含 output_contract 时加 `--contract`，求解与合同字段映射一次完成；`--contract` 的映射/复核若出错只记警告，不会丢弃已求出的方案）。求解器枚举有限域，逐点精确计算成本/时间/响应/违反项，
    推荐最优可行方案，生成 top alternatives、近优带（near-optimal band）与参数允许范围、
    成本-响应 Pareto 前沿、敏感性、候选方案审计与最近可行修复、不可行分析（MUS 与松弛）、
    分轮搜索计划与停止判据、实验执行方案、顶层 `constraints` 清单（每条约束在推荐方案上的状态
    satisfied/violated/violated_soft/not_evaluated）、`validation` 块（输入 required_validation 要求 +
    自动复核的 automated_checks 及结论）、风险/异常/确认项/假设/证据，并在 provenance 中做内部一致性校验。
    `solve` 不会以 traceback 崩溃：输入损坏、参数域非法或任何内部错误时，仍向 `--out` 写出 `status: undetermined`
-   的诚实结果（`diagnostics.error` 说明原因，合同字段保持 null 并列入 `contract_gaps`），写出成功时退出码 0，否则 1。
+   的诚实结果（`diagnostics.error` 说明原因，合同字段保持 null 并列入 `contract_gaps`），但退出码为 1 且 stderr 明确
+   说明求解失败——不要把 `undetermined` 当成功，按错误信息修正输入或 override 后重跑。
 5. **按 output_contract 组装**（输入含 output_contract/output_fields/required_fields 等字段时）：
    优先在 solve 时加 `--contract` 一步完成；若已有 solve 结果或需要人工补字段，再用
    `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py compose --case /input/case.json --spec /app/work/spec.json --result /app/work/result.json --fills /app/work/fills.json --out /app/output/result.json`
@@ -92,7 +93,7 @@ description: >-
 | `optimal` | 存在满足全部硬约束与软约束的方案 | recommended_plan、top_alternatives、近优带、前沿、搜索计划 | 按搜索计划第 1 轮验证推荐方案 |
 | `feasible_with_soft_violations` | 仅有违反软约束的可行方案 | recommended_plan 含 soft_violations，需在确认项中说明 | 交付时明确软约束让步并请负责人确认 |
 | `no_feasible` | 有限域内无硬可行方案 | recommended_plan 为 null；infeasibility 给出 MUS、松弛选项与最小改动；search_strategy.runnable 为 false | 不要执行任何候选方案；按 relaxations 请约束负责人批准放宽 |
-| `undetermined` | 响应无法计算（缺模型或表达式/历史不足），或输入非法/求解异常时的诚实回退 | diagnostics 与 uncertainty（或 diagnostics.error）说明原因；无推荐方案 | 补齐历史数据或表达式、修正输入后重跑；回退结果中合同字段保持 null |
+| `undetermined` | 响应无法计算（缺模型或表达式/历史不足），或输入非法/求解异常时的诚实回退（回退时 CLI 退出码为 1） | diagnostics 与 uncertainty（或 diagnostics.error）说明原因；无推荐方案 | 补齐历史数据或表达式、修正输入后重跑；回退结果中合同字段保持 null |
 
 ## 调用示例
 
@@ -106,7 +107,7 @@ python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/c
 # 2b) 输入含 output_contract 时，一步求解并映射合同字段写出最终结果
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/output/result.json --report /app/work/report.md --contract
 
-# 3) 带 spec override（追加约束、覆盖容差与搜索预算）
+# 3) 带 spec override（仅在确实写出了 /app/work/spec.json 时使用；文件缺失会以退出码 1 回退）
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --spec /app/work/spec.json --out /app/work/result.json --report /app/work/report.md
 
 # 4) 按 output_contract 组装、补字段、写出最终结果
@@ -143,8 +144,9 @@ assert opt_solver.verify_result(spec, out)['passed']
 - 成本明细的表达式数量使用有限精度十进制运算，个别项可能出现 1e-16 量级尾差，展示时统一四舍五入到分或合理有效位。
 - 搜索计划假设每轮成本不超过第 1 轮成本，并在最坏情况下估算总开销；实际价格或预约变更时需更新 spec 后重新求解。
 - 非法或无法解析的输入不会被“修好”：`solve` 会写出 `status: undetermined` 的回退结果并在 `diagnostics.error` 说明原因，
-  不给推荐方案，也不猜测缺失字段。
-- 顶层 `constraints` 与 `validation.automated_checks` 是对推荐方案在声明约束与参数域上的自检汇总，不替代实验室的人工校验与审批。
+  不给推荐方案，也不猜测缺失字段；该回退退出码为 1，必须修正输入后重跑。
+- 顶层 `constraints` 与 `validation` 块保持精简（约束条目只含 id/kind/severity/边界或截断后的表达式文本，`automated_checks`
+  为 id+status），完整来源文本与约束原文在 `diagnostics.constraints_applied`；自检汇总不替代实验室的人工校验与审批。
 
 ## 参考文件与脚本
 

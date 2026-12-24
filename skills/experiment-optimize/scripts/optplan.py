@@ -4,7 +4,8 @@
 Subcommands: inspect, solve, compose, verify, demo. Every command is deterministic:
 no timestamps, randomness or network access are used. If solving fails for any
 reason, solve still writes an honest "undetermined" result JSON (when --out is
-given) instead of crashing with a traceback.
+given) instead of crashing with a traceback, but it exits with code 1 so the
+fallback is never mistaken for a successful solve.
 """
 from __future__ import annotations
 
@@ -141,6 +142,7 @@ def _fallback_result(raw, msg, input_name):
         'infeasibility': {'feasible': None, 'message': 'not determined: ' + msg, 'relaxations': [],
                           'recommended_action': 'Fix the input problems listed in diagnostics.error, then re-run optplan.py solve.'},
         'validation': {'status': 'not_run', 'required_checks': [], 'automated_checks': [],
+                       'violated': [], 'violated_soft': [],
                        'note': 'the solver stopped before a plan could be validated'},
         'search_strategy': None, 'experiment_plan': None, 'sensitivity': None, 'evidence': [], 'risks': [],
         'exception_handling': [], 'confirmations': [], 'assumptions': [], 'uncertainty': None,
@@ -170,6 +172,10 @@ def _fallback_result(raw, msg, input_name):
 
 
 def _emit_fallback(raw, msg, input_name, args):
+    msg = _clean_msg(msg)
+    prefix = TOOL + ': '
+    if msg.startswith(prefix):
+        msg = msg[len(prefix):]
     result = _fallback_result(raw, msg, input_name)
     try:
         if args.out:
@@ -187,8 +193,8 @@ def _emit_fallback(raw, msg, input_name, args):
     if args.report:
         print('wrote ' + str(args.report))
     print(TOOL + ': error: ' + msg, file=sys.stderr)
-    print('note: no plan was computed; see diagnostics.error in the written result', file=sys.stderr)
-    return 0 if args.out else 1
+    print('note: solve failed; the honest fallback result was written but the exit code is 1 so it is not mistaken for a successful solve', file=sys.stderr)
+    return 1
 
 
 def cmd_solve(args):

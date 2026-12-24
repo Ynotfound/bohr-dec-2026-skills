@@ -156,16 +156,35 @@ def _lenient_num(v):
     return v
 
 
+def _unit_num(v, unit):
+    if not isinstance(v, str) or not unit:
+        return v
+    m = re.match(r"^\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z\u00b0\u2103%/][A-Za-z0-9\u00b0\u2103%/.^_-]*)\s*$", v)
+    if not m:
+        return v
+    aliases = {"\u00b0c": "degc", "\u2103": "degc", "celsius": "degc", "degc": "degc", "deg c": "degc"}
+    suf = m.group(2).strip().lower().replace(" ", "")
+    u = str(unit).strip().lower().replace(" ", "")
+    if aliases.get(suf, suf) == aliases.get(u, u):
+        return _num_or_str(m.group(1))
+    return v
+
+
 def _clean_expr(e):
     if not isinstance(e, str):
         return None
     s0 = e.strip()
     if not s0:
         return None
-    m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*([^=].*)$", s0)
+    for a, b in (("\u2264", "<="), ("\u2265", ">="), ("\u00d7", "*"), ("\u2212", "-"), ("\u00f7", "/"), ("\u2260", "!=")):
+        if a in s0:
+            s0 = s0.replace(a, b)
+    m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*(?:\([^)]*\))?\s*=\s*([^=].*)$", s0)
     if m:
         s0 = m.group(1).strip()
-    return s0
+    if "^" in s0:
+        s0 = s0.replace("^", "**")
+    return s0 or None
 
 
 
@@ -255,21 +274,21 @@ def _parse_param(item, idx, notes):
         if force_cat:
             p["values"] = [str(v) for v in vals]
         else:
-            parsed = [_num_or_str(v) for v in vals]
+            parsed = [_num_or_str(_unit_num(v, unit)) for v in vals]
             if all(isinstance(x, (int, float, Decimal)) for x in parsed):
                 p["values"] = parsed
             else:
                 p["values"] = [str(v) for v in vals]
     if lo is not None:
-        p["min"] = _num_or_str(lo)
+        p["min"] = _num_or_str(_unit_num(lo, unit))
     if hi is not None:
-        p["max"] = _num_or_str(hi)
+        p["max"] = _num_or_str(_unit_num(hi, unit))
     if step is not None:
-        p["step"] = _num_or_str(step)
+        p["step"] = _num_or_str(_unit_num(step, unit))
     if fixed is not None:
-        p["fixed"] = _num_or_str(fixed)
+        p["fixed"] = _num_or_str(_unit_num(fixed, unit))
     if default is not None:
-        p["default"] = _num_or_str(default)
+        p["default"] = _num_or_str(_unit_num(default, unit))
     if "values" not in p and "fixed" not in p and p.get("min") is None and p.get("max") is None:
         notes.append({"level": "warning", "path": f"parameters[{idx}]", "note": f"parameter '{name}' has no values, bounds or fixed value; fill it in a spec override"})
     return p
@@ -507,7 +526,7 @@ def _parse_constraint(item, idx, notes):
     return {"id": cid, "kind": "unsupported", "raw": item, "severity": severity, "source": source}
 
 
-RESOURCE_SCALAR_CLOSURE = ("budget", "cost_budget", "max_budget", "per_run_budget", "max_cost_per_run", "budget_per_run", "total_budget", "campaign_budget", "overall_budget", "budget_total", "max_total_budget", "currency", "time_budget_hours", "time_budget", "max_hours", "max_total_hours", "time_expr", "time_formula", "booking", "instrument_booking", "booking_contract")
+RESOURCE_SCALAR_CLOSURE = ("budget", "cost_budget", "max_budget", "per_run_budget", "max_cost_per_run", "budget_per_run", "total_budget", "campaign_budget", "overall_budget", "budget_total", "max_total_budget", "currency", "time_budget_hours", "time_budget", "time_expr", "time_formula", "booking", "instrument_booking", "booking_contract")
 
 
 def _parse_term(item, idx, notes, path):
@@ -626,7 +645,7 @@ def _assemble_resource(raw, scopes, res_bits, notes):
                 set_field("total_budget", _num_or_str(v), f"$.{k}")
             elif kl == "currency":
                 set_field("currency", str(v).strip().upper(), f"$.{k}")
-            elif kl in ("time_budget_hours", "time_budget", "max_total_hours", "max_hours"):
+            elif kl in ("time_budget_hours", "time_budget"):
                 set_field("time_budget_hours", _num_or_str(v), f"$.{k}")
             elif kl in ("time_expr", "time_formula"):
                 set_field("time_expr", str(v).strip(), f"$.{k}")
@@ -718,6 +737,7 @@ def _parse_history(val, spec_params, resp_name, notes):
             cols = [str(c) for c in val["columns"]]
             raw_items = [dict(zip(cols, r)) for r in val["rows"] if isinstance(r, list)]
     pnames = [p["name"] for p in spec_params]
+    punits = {p["name"]: p.get("unit", "") for p in spec_params}
     out = []
     for i, rec in enumerate(raw_items):
         if not isinstance(rec, dict):
@@ -728,12 +748,12 @@ def _parse_history(val, spec_params, resp_name, notes):
             for pn in pnames:
                 v = _lookup_ci(nested, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(_unwrap_val(v))
+                    params[pn] = _num_or_str(_unit_num(_unwrap_val(v), punits.get(pn, "")))
         for pn in pnames:
             if pn not in params:
                 v = _lookup_ci(rec, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(_unwrap_val(v))
+                    params[pn] = _num_or_str(_unit_num(_unwrap_val(v), punits.get(pn, "")))
         unit = _ci(rec, "unit", "units", "response_unit", "y_unit")
         y = None
         nested_resp = _ci(rec, "responses", "outputs")
@@ -763,6 +783,7 @@ def _parse_history(val, spec_params, resp_name, notes):
 
 def _parse_plans(val, spec_params, notes):
     pnames = [p["name"] for p in spec_params]
+    punits = {p["name"]: p.get("unit", "") for p in spec_params}
     entries = []
     if isinstance(val, list):
         entries = [(None, v) for v in val]
@@ -792,7 +813,7 @@ def _parse_plans(val, spec_params, notes):
             pid = f"{pid}_{k}"
         used_ids.add(pid)
         ver = _ci(item, "version", "plan_version", "rev", "revision", "tag", "label")
-        nested = _ci(item, "params", "parameters", "values", "settings", "x", "conditions", "parameter_values", "assignment", "config", "configuration", "plan_parameters", "param_values")
+        nested = _ci(item, "params", "parameters", "values", "settings", "x", "conditions", "parameter_values", "assignment", "config", "configuration", "plan_parameters", "param_values", "setpoints", "set_points", "operating_parameters", "parameter_settings", "parameter_assignment")
         params = {}
         if isinstance(nested, list):
             d2 = {}
@@ -807,12 +828,12 @@ def _parse_plans(val, spec_params, notes):
             for pn in pnames:
                 v = _lookup_ci(nested, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(_unwrap_val(v))
+                    params[pn] = _num_or_str(_unit_num(_unwrap_val(v), punits.get(pn, "")))
         for pn in pnames:
             if pn not in params:
                 v = _lookup_ci(item, pn)
                 if v is not None:
-                    params[pn] = _num_or_str(_unwrap_val(v))
+                    params[pn] = _num_or_str(_unit_num(_unwrap_val(v), punits.get(pn, "")))
         note = _ci(item, "notes", "note", "rationale", "description", "comment", "summary", "explanation", "justification", "review", "remarks")
         source = _ci(item, "source", "basis", "reference", "origin", "provenance")
         out.append({"id": pid, "version": str(ver) if ver is not None else str(key if key is not None else pid),
@@ -864,8 +885,8 @@ def _parse_evidence(val, raw):
             if isinstance(rec, str) and rec.strip():
                 out.append({"item": rec.strip(), "source": container or ""})
             elif isinstance(rec, dict):
-                text = _ci(rec, "claim", "item", "text", "description", "note", "title", "material", "name", "content", "summary", "statement", "value", "fact")
-                src = _ci(rec, "source", "reference", "locator", "location", "path", "file", "citation", "origin", "url", "doi", "page", "section")
+                text = _ci(rec, "claim", "item", "text", "description", "note", "title", "material", "name", "content", "summary", "quote", "excerpt", "statement", "value", "fact", "citation")
+                src = _ci(rec, "source", "reference", "locator", "location", "path", "file", "filename", "file_name", "document", "source_id", "citation", "origin", "url", "doi", "page", "section")
                 if src is not None and not isinstance(src, str):
                     src = json.dumps(src, ensure_ascii=False)
                 if text is None:

@@ -125,8 +125,8 @@
 
 `required_validation`（别名 `validation`、`validation_requirements`、`validation_checks`、`required_checks`、`verification` 等）
 可以是字符串列表或对象列表（`item`/`check`/`description`、`method`、`owner`、`source`）。规范化后存入 `validation_requirements`，
-求解器把它们原样放入结果 `validation.required_checks`（`status` 默认 `required`），并在同一结果块给出自动复核项
-`validation.automated_checks`（每条约束与参数域检查在推荐方案上的状态及其汇总 `validation.status`）。
+结果 `validation.required_checks` 每条精简为 `{id, item, status}` 加可选的 `method/owner/source`（超长截断），并在同一结果块给出自动复核项
+`validation.automated_checks`（每项 `{id, status}`，覆盖每条约束与参数域检查 `D_all_parameters`）及汇总 `validation.status`。
 
 ## spec override（--spec）
 

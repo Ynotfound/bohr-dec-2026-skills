@@ -503,6 +503,9 @@ def cmd_run(args) -> int:
     for w in warns:
         if w not in case["warnings"]:
             case["warnings"].append(w)
+    for w in warns:
+        if w.startswith(("W_MULTI_CASE", "W_MULTI_INPUT")):
+            print(f"警告: {w}")
     pol_lang = normalize_language(policy.get("language") or policy.get("target_language"))
     if pol_lang and pol_lang != case.get("language"):
         case["warnings"].append(f"W_POLICY_LANGUAGE: 按 policy 指定语言 {pol_lang} 覆盖输入语言 {case.get('language')}")
@@ -596,14 +599,14 @@ def cmd_run(args) -> int:
     record_path = write_json(record, workdir / "run_record.json")
     print(summarize_result(obj))
     print(f"计划: {plan_path}")
-    print(f"草稿: {drafts_path.name if drafts_path else '(polish 规则回退稿自动生成)'} [{drafts_source}]")
+    print(f"草稿: {drafts_path.name if drafts_path else '(polish 占位稿自动生成，不得直接交付)'} [{drafts_source}]")
     print(f"结果: {result_path} ({obj['status']})")
     print(f"运行记录: {record_path}")
     oc = obj["evidence"].get("output_contract") or {}
     if oc.get("found"):
         print(f"输出契约: 已按契约回填 {len(oc.get('filled') or [])} 个顶层字段（默认补齐 {len(oc.get('defaulted') or [])} 个），详见 evidence.output_contract")
     if not drafts_path:
-        print("提示: 未找到 drafts.json，已使用 polish 规则回退稿（仅保真下限）；请按 plan.json 撰写 drafts.json 后重跑 run，再用 verify 核对。")
+        print("警告: 未找到 drafts.json，当前仅为 polish 规则占位稿（drafts_used.source=polish_generated，保真下限，不是最终交付）；请按 plan.json 逐段撰写 /app/work/drafts.json 后重跑 run 再交付。")
     if summary["fail"] or summary["needs_review"]:
         print("提示: 按 unresolved 修订 drafts.json 后重跑 run；逐处改动见 deliverables[].edit_map。")
     return 0

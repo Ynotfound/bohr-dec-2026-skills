@@ -824,6 +824,8 @@ class TestRunCliV2(BaseCase):
         self.assertEqual(res["case_id"], "z")
         self.assertEqual(res["status"], "成功")
         self.assertIn("polish", r.stdout)
+        self.assertIn("不是最终交付", r.stdout)
+        self.assertIn("警告: W_MULTI_INPUT", r.stdout)
         r = run_cli("run", "--input", self.tmp / "nope", "--output", out, "--work", work)
         self.assertEqual(r.returncode, 2)
         self.assertIn("错误[E_FILE]", r.stdout + r.stderr)
@@ -1482,6 +1484,9 @@ class TestPackageHygieneV3(BaseCase):
         self.assertGreater(len(desc_text), 40)
         for word in ("tells-v3", "rw-policy-v3", "W_HIGHLIGHT_UNCHANGED", "F_BOUNDARY_DROPPED", "polish", "自造样例"):
             self.assertIn(word, skill_md, msg=word)
+        for word in ("drafts.json", "polish_generated", "不得直接交付", "交付前自检"):
+            self.assertIn(word, skill_md, msg=word)
+        self.assertNotIn("可选加分", skill_md)
         sub = (SKILL / "SUBMISSION.md").read_text(encoding="utf-8")
         for head in ("## 好任务", "## 好作品", "## 好效果"):
             self.assertIn(head, sub)
@@ -1541,6 +1546,19 @@ class TestRobustInputsV4(BaseCase):
         self.assertTrue(any(w.startswith("W_NO_HIGHLIGHT") and "E03" in w for w in case["warnings"]))
         self.assertEqual([lp["text"] for lp in case["locked_paragraphs"]], ["锁定段落原文保持不变。"])
         self.assertEqual(case["language"], "zh")
+        pdoc = self.tmp / "mark_prefix.docx"
+        def _run(text, hl=False):
+            rpr = '<w:rPr><w:highlight w:val="yellow"/></w:rPr>' if hl else ""
+            return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (rpr, text)
+        body = '<w:p><w:pPr><w:rPr><w:highlight w:val="yellow"/></w:rPr></w:pPr>%s%s</w:p>' % (
+            _run("E01："), _run("值得注意的是，生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。"))
+        xml2 = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="%s"><w:body>%s</w:body></w:document>' % (self.STRICT_NS, body))
+        with zipfile.ZipFile(pdoc, "w") as zf:
+            zf.writestr("word/document.xml", xml2.encode("utf-8"))
+        c2 = rw_io.load_case(pdoc)
+        self.assertEqual(c2["targets"][0]["paragraph"], "值得注意的是，生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。")
+        self.assertEqual(c2["targets"][0]["highlights"], [c2["targets"][0]["paragraph"]])
 
     def test_wrapper_base64_skip_and_fallback(self):
         import base64

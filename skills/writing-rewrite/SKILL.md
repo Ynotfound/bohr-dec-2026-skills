@@ -6,31 +6,36 @@ description: >-
 
 # 科研写作｜保真改写：AI 特征如何改得更好
 
-## 快速路径（先看这里）
+## 必做流程（先看这里）
 
-**唯一主命令（零参数即可）**：
+**最终交付必须是逐段撰写的改写稿，不能是规则占位稿。** 唯一主命令（零参数即 `/input` → `/app/output/result.json`、`/app/work`；也支持 `run <案例文件路径>`）：
 
 ```bash
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
 ```
 
-默认读取 `/input`（目录或文件），写出 `/app/output/result.json`、`/app/work/plan.json`、`/app/work/drafts_used.json`、`/app/work/run_record.json`；**无需任何参数**即可交付可核对的诚实结果（未提供草稿时用 `polish` 保真下限稿；失败目标默认自动回退 `guarded`/`polish` 规则稿；输入声明 `output_contract` 时自动回填契约字段）。
+默认读取 `/input`（目录或文件），写出 `/app/output/result.json`、`/app/work/plan.json`、`/app/work/drafts_used.json`、`/app/work/run_record.json`。失败目标默认自动回退 `guarded`/`polish` 规则稿，输入声明 `output_contract` 时自动回填契约字段。**未写草稿时 `run` 只会产出 `polish` 规则占位稿（`drafts_used.json` 中 `source=polish_generated`），它只是保真下限，不得直接交付；必须按下述 4 步闭环撰写 `/app/work/drafts.json` 并重跑。**
 
-最短操作顺序（3 步，适合 64 请求 / 900 秒预算一次跑完 C01/C02/C03）：
+必须完成的 4 步闭环（缺一不可；64 请求 / 900 秒预算内足够按题面指定案例逐个跑完 C01/C02/C03）：
 
 ```bash
-# 0) 定位输入：列出候选材料、辅助 docx、输出契约与推荐文件（多案例目录会提示逐个指定）
+# 0) 可选：定位输入（列出候选材料、辅助 docx、输出契约与推荐文件；多案例目录会列出候选并提示逐个指定）
 python3 -B /skills/weekly-skill/scripts/rewrite.py locate /input
-# 1) 跑主命令（默认 /input -> /app/output/result.json；或带可选位置参数指定具体案例文件/目录）
+# 1) 首跑：自动发现输入（默认 /input，递归 4 层）、notes 与 drafts，写出 /app/work/plan.json 与阶段 result.json（多案例请显式传路径）
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
-# 2) 可选加分：按 /app/work/plan.json 写 /app/work/drafts.json 后重跑同一条 run（自动采用草稿）
+# 2) 必做：读 /app/work/plan.json（quality_bar、targets[].directives/highlight_goals/protections/rhythm/rewrite_steps），
+#    按 references/rules.md 逐段撰写 /app/work/drafts.json（{"E01": "...", ...}），每个 highlight 都要消解
+# 3) 重跑同一条 run（自动采用 work/drafts.json；不得交付 polish_generated 占位稿），再跑 contract 自检后交付
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
+python3 -B /skills/weekly-skill/scripts/rewrite.py contract /app/output/result.json --input /input/case.json   # 输入路径按实际（/input/case.json 或题面指定案例文件）
 ```
 
+- **硬性要求与交付前自检**：最终 `/app/work/drafts_used.json` 的 `source` 必须是 `auto`/`explicit`，不能是 `polish_generated`——`guarded`/`polish` 规则稿只用于保真下限与失败回退，不能替代撰写草稿。交付前逐项确认：① 已写 `/app/work/drafts.json` 并重跑 `run`；② `verify` 报告 `F_*`=0、`W_*` 已复核或改写；③ 每个目标的 `highlight_resolution.unresolved` 为空（或命中保留提示并写明理由）；④ `contract` 自检通过，`status` 与 `uncertainties` 如实；⑤ 未编号/锁定段落原文未动（`locked_paragraphs[].changed=false`）。
+- **多案例选择**：`/input` 下有多个同名候选（`W_MULTI_CASE`）或 `locate` 列出多个案例时，零参数默认只处理排序首个（通常是 C01）；必须按题面指定的案例路径显式运行 `run <input.json 路径>`，逐个案例分别运行，不要混跑。
 - **输入布局自适应**：`/input/case.json`、`/input/cases/C0X/input.json`、`/input/environment/cases/C0X/input.json`、包装 JSON（`{"docx": "xxx.docx"}`：含 `materials/` 相对路径、子目录按名查找、base64 内嵌 docx、按顺序尝试并跳过损坏引用、同目录唯一材料兜底）以及 docx/md/txt 均可；目录递归最多 4 层；多候选记 `W_MULTI_INPUT`/`W_MULTI_CASE`，`locate` 会列全。
 - **语言/体裁/作者要求**：policy JSON 可写 `language`/`target_language`、`genre`/`register`/`locked_scope`/`author_requirements`；`run --policy policy.json` 语言不同则覆盖（`W_POLICY_LANGUAGE`），作者要求并入 `instructions` 并派生保留备注（`W_POLICY_REQUIREMENTS`）。
 - **输出契约回填**：输入声明 `output_contract`（或附近 `output-requirements.md`）时，自动补齐契约字段（顶层与嵌套对象）并记录 `evidence.output_contract`（`mapped/filled/defaulted/coerced/unmapped`），默认值记 `U_CONTRACT_DEFAULT`；`check_contract` 同步校验字段与类型。
-- **诚实兜底**：输入缺失、损坏或无法解析时，`run` 仍写出 `result.json` 与 `run_record.json`：`status=无法判断`（文件缺失/空目录）或 `失败`（解析失败），`result.deliverables=[]`、`result.error` 记错误码、`uncertainties` 记 `U_INPUT_*`/`U_NO_DELIVERABLES`，绝不编造内容，同时打印 `错误[...]` 并返回退出码 2。
+- **诚实兜底**：输入缺失、损坏或无法解析时，`run` 仍写出 `result.json` 与 `run_record.json`：`status=无法判断`（文件缺失/空目录）或 `失败`（解析失败），`result.deliverables=[]`、`result.error` 记错误码、`uncertainties` 记 `U_INPUT_*`/`U_NO_DELIVERABLES`，绝不编造内容，同时打印 `错误[...]` 并返回退出码 2；这类输出只保证诚实报告，不能当作改写交付。
 - **顶层兜底与确定性**：`main` 捕获一切意外异常（`E_INTERNAL`）并写诚实兜底结果；纯标准库、离线、无随机、无时间戳，可从任意 cwd 运行。
 
 ## 何时使用
@@ -88,7 +93,7 @@ writing-rewrite/
     └── rw_result.py         # result.json 组装（replacements/locked_paragraphs/pending_review）、清单、状态推导
 ```
 
-## 工作流程（推荐：run 一键落盘）
+## 工作流程（run 落盘 → 读 plan → 写 drafts → 重跑核对 → 交付）
 
 环境：Skill 位于 `/skills/weekly-skill`，输入在 `/input/`，输出 `/app/output/result.json`，中间文件 `/app/work/`；以 `/input/task.md`（若存在）为准。
 
@@ -100,14 +105,14 @@ python3 -B /skills/weekly-skill/scripts/rewrite.py locate /input
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
 #   或指定具体案例文件/目录（位置参数等价于 --input，其余默认值不变）
 python3 -B /skills/weekly-skill/scripts/rewrite.py run /input/environment/cases/C01/input.json
-# 2) 阅读 /app/work/plan.json（quality_bar、目标、protections、tell 命中、highlight_goals、rhythm、rewrite_steps）
-# 3) 按 references/rules.md 逐段撰写 /app/work/drafts.json（{"E01": "...", ...}），每个 highlight 都要消解
-# 4) 重跑 run（自动采用 work/drafts.json；失败目标默认自动回退 polish 规则稿），核对 verify 报告（F_* 必须为 0）后再交付
+# 2) 必做：阅读 /app/work/plan.json（quality_bar、目标、protections、tell 命中、highlight_goals、rhythm、rewrite_steps）
+# 3) 必做：按 references/rules.md 逐段撰写 /app/work/drafts.json（{"E01": "...", ...}），每个 highlight 都要消解；不得照抄 polish 占位稿交付
+# 4) 重跑 run（自动采用 work/drafts.json；失败目标默认自动回退 polish 规则稿），核对 verify 报告（F_* 必须为 0）与 drafts_used.source 后再交付
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
 python3 -B /skills/weekly-skill/scripts/rewrite.py contract /app/output/result.json --input /input/case.json
 ```
 
-`run` 的行为：默认参数即 `/input` → `/app/output/result.json`、`/app/work`，所以 `python3 -B /skills/weekly-skill/scripts/rewrite.py run` 零参数等价于 `run --input /input --output /app/output/result.json --work /app/work`；也可用位置参数直接指定案例文件或目录（如 `run /input/cases/C02/input.json`，首参不是子命令时自动视为 `run <路径>`）。输入可为文件或目录：同样深度下 JSON 包装（`case.json`/`input.json`/任意 `.json`）优先于 docx/md/txt，递归最多 4 层并跳过 `work/output/tests/skills/...` 等目录与 `task.md`、`result*`、`notes*`、`drafts*`、`readme*` 等文件；多候选记 `W_MULTI_INPUT`，同名多案例记 `W_MULTI_CASE`。备注自动查找 `work/notes.json`、输入目录及其上级/`common` 的 `notes.json`/`case_notes.json`/`edit_notes.json`；草稿按 `--drafts` > `work/drafts.json` > 输入目录或其根目录 `drafts.json` > `polish` 规则稿 顺序取用（未找到草稿时，`polish` 回退稿对命中保留提示的 `note` 目标直接原样保留）。`--policy` 支持可选文本键 `language`/`target_language`/`genre`/`register`/`locked_scope`/`author_requirements`：语言与输入不同则覆盖并记 `W_POLICY_LANGUAGE`，作者/体裁要求并入 `instructions`（保留提示派生的备注同步写入目标）并记 `W_POLICY_REQUIREMENTS`。`--fallback` 未指定时 `run` 默认按 `polish` 对失败草稿做规则回退（记录里 `fallback=null`、`auto_fallback="polish"`，`summary.fallback_mode` 仅在发生回退时写出）。固定写出 `work/plan.json`、`work/drafts_used.json`、`output/result.json`、`work/run_record.json`。`run_record.json` 记录 `input/config/process/runtime/model/operator/output`（`sha256`、`counts`、`summary` 摘要）`/evidence/status/steps/warnings/uncertainties/missing`，只含文件名与哈希；两次运行除 `output.name` 与 `evidence.result` 外逐字节一致。输入缺失/损坏/解析失败时仍写出诚实兜底的 `result.json` 与 `run_record.json`（`status=无法判断` 或 `失败`、`deliverables=[]`、`result.error`、`U_INPUT_*`/`U_NO_DELIVERABLES`，退出码 2），不会崩溃也不会编造内容。
+`run` 的行为：默认参数即 `/input` → `/app/output/result.json`、`/app/work`，所以 `python3 -B /skills/weekly-skill/scripts/rewrite.py run` 零参数等价于 `run --input /input --output /app/output/result.json --work /app/work`；也可用位置参数直接指定案例文件或目录（如 `run /input/cases/C02/input.json`，首参不是子命令时自动视为 `run <路径>`）。输入可为文件或目录：同样深度下 JSON 包装（`case.json`/`input.json`/任意 `.json`）优先于 docx/md/txt，递归最多 4 层并跳过 `work/output/tests/skills/...` 等目录与 `task.md`、`result*`、`notes*`、`drafts*`、`readme*` 等文件；多候选记 `W_MULTI_INPUT`，同名多案例记 `W_MULTI_CASE`。备注自动查找 `work/notes.json`、输入目录及其上级/`common` 的 `notes.json`/`case_notes.json`/`edit_notes.json`；草稿按 `--drafts` > `work/drafts.json` > 输入目录或其根目录 `drafts.json` > `polish` 规则稿 顺序取用（未找到草稿时，`polish` 回退稿对命中保留提示的 `note` 目标直接原样保留，并在 stdout 明确警告该占位稿仅保真下限、不是最终交付；多候选/多案例同样在 stdout 警告提示）。`--policy` 支持可选文本键 `language`/`target_language`/`genre`/`register`/`locked_scope`/`author_requirements`：语言与输入不同则覆盖并记 `W_POLICY_LANGUAGE`，作者/体裁要求并入 `instructions`（保留提示派生的备注同步写入目标）并记 `W_POLICY_REQUIREMENTS`。`--fallback` 未指定时 `run` 默认按 `polish` 对失败草稿做规则回退（记录里 `fallback=null`、`auto_fallback="polish"`，`summary.fallback_mode` 仅在发生回退时写出）。固定写出 `work/plan.json`、`work/drafts_used.json`、`output/result.json`、`work/run_record.json`。`run_record.json` 记录 `input/config/process/runtime/model/operator/output`（`sha256`、`counts`、`summary` 摘要）`/evidence/status/steps/warnings/uncertainties/missing`，只含文件名与哈希；两次运行除 `output.name` 与 `evidence.result` 外逐字节一致。输入缺失/损坏/解析失败时仍写出诚实兜底的 `result.json` 与 `run_record.json`（`status=无法判断` 或 `失败`、`deliverables=[]`、`result.error`、`U_INPUT_*`/`U_NO_DELIVERABLES`，退出码 2），不会崩溃也不会编造内容。
 
 也可分步执行：
 

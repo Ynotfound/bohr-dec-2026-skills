@@ -22,21 +22,23 @@ mkdir -p /app/work /app/output
 # 0) 可选：诊断输入布局（候选文件、被引用辅助材料、输出契约、推荐文件与命令）
 python3 -B /skills/weekly-skill/scripts/rewrite.py locate /input
 # 1) 首跑：零参数等价于 run --input /input --output /app/output/result.json --work /app/work
-#    自动发现输入/备注/草稿（无草稿时生成 polish 保真下限稿），写出 plan.json 与阶段 result.json
+#    自动发现输入/备注/草稿（无草稿时生成 polish 占位稿，仅为保真下限），写出 plan.json 与阶段 result.json
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
-# 按 /app/work/plan.json 与下方第 3、4 节逐段撰写 /app/work/drafts.json
-# 2) 重跑：自动采用 work/drafts.json；失败目标默认按 polish 自动回退（可显式 --fallback guarded）
+# 2) 必做：按 /app/work/plan.json 与下方第 3、4 节逐段撰写 /app/work/drafts.json（首跑的 polish 占位稿不得交付）
+# 3) 重跑：自动采用 work/drafts.json；失败目标默认按 polish 自动回退（可显式 --fallback guarded）
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
-# 3) 契约复核（多案例时把 /input/case.json 换成实际输入文件；run 也可用位置参数 run <文件>）
+# 4) 契约复核（多案例时把 /input/case.json 换成实际输入文件；run 也可用位置参数 run <文件>）
 python3 -B /skills/weekly-skill/scripts/rewrite.py contract /app/output/result.json --input /input/case.json
 ```
+
+**不得把首跑的 `polish` 占位稿当作最终交付**：找不到 `drafts.json` 时 `run` 用 `polish` 规则稿占位（`work/drafts_used.json` 的 `source=polish_generated`，stdout 会明确警告），它只是保真下限；必须完成第 3 节撰写 `drafts.json` 后重跑 `run`。多案例目录（`W_MULTI_CASE` 或 `locate` 列出多个候选）须按题面指定案例显式 `run <路径>`，不要依赖零参数默认的首个候选。
 
 `run` 的自动发现规则：
 
 - 输入可为文件或目录；`run <位置参数>` 等价 `--input`，无参数默认 `/input`。目录递归 ≤4 层（跳过 `work/output/tests/assets/skills` 等），排序：首选 JSON 名 > 其他 `.json`（包装优先）> 首选 docx/md/txt 名 > 其他，再按层级浅优先与 `.json > .docx > .md > .markdown > .txt`；多候选记 `W_MULTI_INPUT`、跨目录同名记 `W_MULTI_CASE`；`locate /input` 可先列出候选、被引用辅助材料、输出契约与推荐文件。
 - 包装 JSON（如 `brief.json` 只含 `{"docx": "manuscript with space.docx", "instructions": "..."}`）自动解析材料并合并元数据与备注：引用键可位于嵌套对象内（≤4 层），路径先相对包装 JSON 目录，再按文件名同目录，再在该目录树下 `rglob` 同名文件（另试 `materials/`、`search_root`、`environment/`）。多个引用逐个尝试：`W_WRAPPER_MULTI`/`W_WRAPPER_SKIP`/`W_WRAPPER_USED`，同目录单一材料兜底 `W_WRAPPER_FALLBACK`，也支持 base64 docx；`output_contract` 与附近 `output-requirements.md` 自动识别（详见 `references/contract.md` §1.3）。
 - 备注依次查 `--notes`、`work/notes.json`、`work/case_notes.json`、`work/edit_notes.json`、输入目录同名文件、输入根目录及其 `common/`、`notes/` 同名文件；`instructions` 中命中保留提示（原样保留/保持原样/keep as is 等）的片段会按 E 编号推导为目标备注（`plan.targets[].keep_hint_in_note`）。
-- 草稿依次取 `--drafts`、`work/drafts.json`、输入目录 `drafts.json`、输入根目录 `drafts.json`、无草稿时用 `polish` 自动生成（`drafts.source=polish_generated`，对保留提示目标直接输出原文；使用自动生成时输出提示）。`--fallback polish|guarded` 省略时默认按 `polish` 自动回退失败目标（记录 `auto_fallback="polish"`）。
+- 草稿依次取 `--drafts`、`work/drafts.json`、输入目录 `drafts.json`、输入根目录 `drafts.json`、无草稿时用 `polish` 自动生成（`drafts.source=polish_generated`，对保留提示目标直接输出原文；使用自动生成时 stdout 明确警告该占位稿仅保真下限、不是最终交付）。`--fallback polish|guarded` 省略时默认按 `polish` 自动回退失败目标（记录 `auto_fallback="polish"`）。
 - 策略：`run --policy p.json` 中 `language`/`target_language` 覆盖输入语言（`W_POLICY_LANGUAGE`），`genre`/`register`/`locked_scope`/`author_requirements` 并入 `instructions` 并派生保留备注（`W_POLICY_REQUIREMENTS`）；输入声明 `output_contract` 或附近有 `output-requirements.md` 时自动回填契约字段（`evidence.output_contract`，详见 `references/contract.md` §4、§5）。
 - 失败兜底：输入缺失/损坏或内部异常时仍写出诚实 `result.json` 与 `run_record.json`（`status=无法判断`/`失败`、`deliverables=[]`、`result.error`、`U_INPUT_*`/`U_NO_DELIVERABLES`），打印 `错误[CODE]` 并返回 2；这类结果只保证诚实，不能当作改写交付。
 - 落盘：`work/plan.json`（`quality_bar`、逐目标 `highlight_goals`/`rhythm`/`protections`/`directives`/`rewrite_steps`）、`work/drafts_used.json`、`output/result.json`、`work/run_record.json`（`config/process/runtime/model/operator/output/evidence/status/missing` 等字段，只含文件名/sha256/步骤/警告/不确定码，无绝对路径与时间戳；重复运行 `result.json` 逐字节一致，`run_record.json` 仅 `output.name` 与 `evidence.result` 不同）。正常写出后退出码为 `0`，无论结果状态是否为 `成功`；输入/参数错误退出码 `2`（若 `run` 仍写出兜底结果，见下）。
@@ -94,7 +96,8 @@ python3 -B /skills/weekly-skill/scripts/rewrite.py contract /app/output/result.j
 - 文件为 UTF-8（无 BOM）、`case_id` 与输入一致、`status` 在词表内；
 - `deliverables` 覆盖全部编号目标，`replace_ready=true`、`rewrite` 为成段可替换文本、`edit_map` 与 `fidelity_checklist` 五组齐全（每组含 `items` 逐项条目）；
 - `replacements` 与 deliverables 的非失败 `rewrite` 一致且无未知编号，`locked_paragraphs` 每项 `changed=false` 且文本与输入一致，`locked_paragraphs_untouched` 全部为真，`pending_review` 为字符串数组；
-- `uncertainties` 如实列出失败/复核项与全局说明（`U_SCOPE`、`U_NOT_CHECKED`、`U_EDIT_MAP` 等）。
+- `uncertainties` 如实列出失败/复核项与全局说明（`U_SCOPE`、`U_NOT_CHECKED`、`U_EDIT_MAP` 等）；
+- `/app/work/drafts_used.json` 的 `source` 为 `auto`/`explicit`（不是 `polish_generated`），证明交付稿来自撰写的 `drafts.json` 而非规则占位稿。
 
 如需直接由已有结果重算：`verify /input/case.json /app/output/result.json` 会从 `result.json` 抽取草稿重新核对。
 

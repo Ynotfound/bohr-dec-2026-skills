@@ -484,6 +484,12 @@ def _load_docx(path: Path, data: bytes, notes: dict, case_id_override: str | Non
         pieces: list[str] = []
         for a, b in spans:
             piece = raw[a:b].strip()
+            if piece and piece not in body:
+                pm = ID_RE.match(_clean_text(piece))
+                if pm:
+                    trimmed = _clean_text(_clean_text(piece)[pm.end():])
+                    if trimmed and trimmed in body:
+                        piece = trimmed
             if piece and piece in body and piece not in pieces:
                 pieces.append(piece)
         if pieces:

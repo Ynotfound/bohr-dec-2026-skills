@@ -126,7 +126,7 @@
 ## 4. `run` 命令（自动发现与落盘）
 
 ```bash
-# 零参数主命令（等价于 --input /input --output /app/output/result.json --work /app/work）
+# 零参数主命令（等价于 --input /input --output /app/output/result.json --work /app/work；首跑无 drafts 时生成的 polish 稿仅为保真下限占位，不得直接交付，须写 drafts.json 后重跑）
 python3 -B /skills/weekly-skill/scripts/rewrite.py run
 # 完整形式（位置参数 path 等价于 --input；可加 --drafts/--notes/--policy/--fallback）
 python3 -B /skills/weekly-skill/scripts/rewrite.py run [path] \
@@ -138,7 +138,7 @@ python3 -B /skills/weekly-skill/scripts/rewrite.py locate /input
 
 - 输入发现：`path` 位置参数或 `--input` 可为文件或目录。目录递归 ≤4 层收集候选，跳过 `work/output/outputs/results/result/node_modules/__pycache__/.git/skills/submission/.venv/venv/tests/assets/references/scripts/roundtrip`、隐藏目录及 `drafts*`/`notes*`/`result*`/`verify_*`/`plan_*`/`run_record*`/`output*`/`task.md`/`readme*`/`output-requirements*`/`skill.md` 等；排序：首选 JSON 名（`case.json`/`input.json`/`case_input.json`/`task_input.json`/`input_case.json`）> 其他 `.json` > 首选 docx/md/txt 名 > 其他，再按层级浅优先与 `.json > .docx > .md > .markdown > .txt/.text`。多候选记 `W_MULTI_INPUT`；跨目录同名输入记 `W_MULTI_CASE`（只处理首个，其余请单独 `run <文件>`）；目录无候选或不存在 → `E_FILE`（退出码 2）。`locate` 输出 `root`、`candidates`、每项 `case_id~`/`kind`/`contract=`/`materials=`、被引用辅助材料与 `推荐:`。
 - 备注发现：`--notes` 显式指定；否则依次查 `work/notes.json`、`work/case_notes.json`、`work/edit_notes.json`、输入目录同名文件、输入根目录及其 `common/`、`notes/` 同名文件。
-- 草稿选择：`--drafts` 显式 > `work/drafts.json` > 输入目录及输入根目录 `drafts.json` > 无草稿时用 `polish` 规则稿自动生成（`drafts.source` 取 `explicit`/`auto`/`auto_invalid:<CODE>`/`polish_generated`/`auto_invalid:<CODE>+polish_generated`；自动读取失败记录 `auto_invalid:<CODE>` 并回退 `polish`）；自动 `polish` 稿对 `note` 命中保留提示的目标直接输出原文（`kept` 并写理由）。`--fallback polish|guarded` 省略时默认按 `polish` 回退失败/缺失目标（`summary.fallback_used`/`fallback_mode` 记录）。
+- 草稿选择：`--drafts` 显式 > `work/drafts.json` > 输入目录及输入根目录 `drafts.json` > 无草稿时用 `polish` 规则稿自动生成（`drafts.source` 取 `explicit`/`auto`/`auto_invalid:<CODE>`/`polish_generated`/`auto_invalid:<CODE>+polish_generated`；自动读取失败记录 `auto_invalid:<CODE>` 并回退 `polish`）；自动 `polish` 稿对 `note` 命中保留提示的目标直接输出原文（`kept` 并写理由）。`--fallback polish|guarded` 省略时默认按 `polish` 回退失败/缺失目标（`summary.fallback_used`/`fallback_mode` 记录）。无草稿或使用自动 `polish` 稿时 stdout 明确警告该占位稿仅保真下限、不是最终交付；多候选/多案例（`W_MULTI_INPUT`/`W_MULTI_CASE`）同样在 stdout 警告，多案例须显式传路径逐个运行，不要依赖零参数默认的首个候选。
 - 策略覆盖：`--policy` JSON 另支持 `language`/`target_language`（覆盖输入语言，记 `W_POLICY_LANGUAGE`）与 `genre`/`register`/`locked_scope`/`author_requirements`（并入 `instructions` 并派生保留备注，记 `W_POLICY_REQUIREMENTS`）。
 - 失败兜底：输入缺失/损坏/解析失败或意外异常（`E_INTERNAL`/`E_VALUE`）时 `run` 仍写出诚实 `result.json` 与 `run_record.json`：`status` 为 `无法判断`（`E_FILE`/`E_NO_TARGET`/`E_EMPTY`）或 `失败`，`deliverables=[]`、`result.error{code,message}`、`summary.fail_codes={code:1}`、`uncertainties` 含 `U_INPUT_<CODE>` 与 `U_NO_DELIVERABLES`（blocking），`run_record` 带 `error`，可读契约时零值回填并写 `evidence.output_contract`；stdout 打印 `已写出诚实兜底结果: <output> (status=…)` 与 `错误[CODE]: …`，退出码 2。
 - 固定写出：

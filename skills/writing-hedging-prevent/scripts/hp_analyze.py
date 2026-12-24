@@ -14,6 +14,8 @@ ROLE_OK = {
     'unreported': ('context', 'open_question'),
     'future': ('future', 'context'),
 }
+OPEN_FRAME_RE = re.compile(r'是否|会不会|能否|有没有|尚不清楚|尚不明确|尚无法|尚不能|无法回答|无法确定|不得而知|未知|有待核实|待核实|待确认|不确定|存疑|还需|仍需(?:回答|确认|核实|检验|验证)|\?|？|whether|unclear|unknown|not known|remains? (?:unclear|unknown|open)|to be (?:verified|confirmed|determined|answered)|unanswered|cannot be (?:determined|answered|assessed)', re.I)
+ASSERT_DEFECT_RE = re.compile(r'(?:存在|有|具有|属于|构成)(?:明显|一定|一些|若干|诸多|重要|主要|不可忽视|固有|关键)?[^。，；]{0,6}?(?:局限|缺陷|不足(?!以)|短板|弱点|偏倚|混杂)|是(?:一项|一个|本研究(?:的)?)?(?:明显|一定|一些|诸多|重要|主要|不可忽视|固有)?[^。，；的]{0,4}?(?:局限|缺陷|不足(?!以)|短板|弱点)|局限(?:性)?(?:在于|包括)|(?:限制了|影响了)(?:研究|结果|结论)', re.I)
 
 
 def detect_design(text):
@@ -275,8 +277,10 @@ def lint_draft(annotated_text, ledger, plan, loaded):
         defect_match = L.DEFECT_RE.search(clean)
         unreported_cue = bool(L.UNREPORTED_RE.search(clean))
         defect_topics = set(L.detect_topics(clean))
+        open_ok = (role == 'open_question' and bool(OPEN_FRAME_RE.search(clean))
+                   and not bool(ASSERT_DEFECT_RE.search(clean)))
         if defect_match:
-            if ref_open:
+            if ref_open and not open_ok:
                 _add(findings, 'UNVERIFIED_AS_DEFECT', 'high', clean, 'unconfirmed/unreported material stated as defect (%s)' % defect_match.group(0))
                 metrics['unverified_defect_promotions'] += 1
             elif role in ('finding', 'negative'):
@@ -289,7 +293,7 @@ def lint_draft(annotated_text, ledger, plan, loaded):
                     _add(findings, 'UNLICENSED_DEFECT', sev, clean, 'limitation topics without basis: %s' % ','.join(sorted(defect_topics - licensed)))
                     metrics['unlicensed_defects'] += 1
             elif role in ('untagged', 'open_question', 'future', 'context'):
-                if role in ('untagged', 'open_question') and (unreported_cue or ref_open):
+                if role in ('untagged', 'open_question') and (unreported_cue or ref_open) and not open_ok:
                     _add(findings, 'UNVERIFIED_AS_DEFECT', 'high', clean, 'unconfirmed/unreported material stated as defect (%s)' % defect_match.group(0))
                     metrics['unverified_defect_promotions'] += 1
                 elif role == 'untagged' and defect_topics and not defect_topics.issubset(licensed):
@@ -325,6 +329,8 @@ def lint_draft(annotated_text, ledger, plan, loaded):
                 else:
                     code = 'UNLICENSED_BOILERPLATE'
             elif topic in licensed and role in ('boundary', 'open_question', 'future', 'context'):
+                licensed_flag = True
+            elif open_ok and kind == 'boilerplate':
                 licensed_flag = True
             elif topic in licensed and role in ('finding', 'negative'):
                 code = 'HEDGE_ON_FINDING'

@@ -147,6 +147,53 @@ class CaseParsingTests(unittest.TestCase):
         r = hp_io.parse_word_range('at least 800 words')
         self.assertEqual(r['lo'], 800)
 
+    def test_extra_word_range_and_input_discovery(self):
+        r = hp_io.parse_word_range('字数：300-500')
+        self.assertEqual((r['lo'], r['hi']), (300, 500))
+        r = hp_io.parse_word_range('正文 300 字以上')
+        self.assertEqual(r['lo'], 300)
+        r = hp_io.parse_word_range('不超过 600 字')
+        self.assertEqual(r['hi'], 600)
+        r = hp_io.parse_word_range('约 300 字左右')
+        self.assertLessEqual(r['lo'], 300)
+        self.assertGreaterEqual(r['hi'], 300)
+        self.assertEqual(hp_lexicon.classify_status('x', {'来源状态': '待核实问题'})[0], 'unverified')
+        self.assertEqual(hp_lexicon.classify_status('x', {'状态': '设计局限'})[0], 'boundary')
+        self.assertEqual(hp_io.auto_contract_value('review_status', {'needs_human_review': True, 'status': 'complete'}), True)
+        self.assertEqual(hp_io.auto_contract_value('status', {'needs_human_review': True, 'status': 'complete'}), 'complete')
+        nested = hp_io.extract_outline_items({'sections': [
+            {'title': '发现', 'items': [{'id': 'S1', 'text': '甲发现。', 'source_status': '已核实'}]},
+            {'title': '边界', 'items': [{'id': 'S2', 'text': '仅纳入单一中心。', 'source_status': '设计边界'}]}]})
+        self.assertEqual([it['id'] for it in nested], ['S1', 'S2'])
+        self.assertEqual(nested[0]['meta'].get('section'), '发现')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = tmp / 'input'
+            cdir = root / 'cases' / 'C09'
+            cdir.mkdir(parents=True)
+            (cdir / 'records.md').write_text('横断面问卷调查，共纳入 120 人，未测量吸烟。', encoding='utf-8')
+            (cdir / 'brief.txt').write_text('请用中文撰写讨论，全文 200–300 字，不使用小标题。', encoding='utf-8')
+            (root / 'common').mkdir(parents=True)
+            (root / 'common' / 'output-requirements.md').write_text('统一输出说明：结果写入 /app/output/result.json，正文不超过 500 字。', encoding='utf-8')
+            case = {'case_id': 'dir-case-01', 'research_records': 'records.md',
+                    'style_requirements': 'brief.txt',
+                    'outline': [{'id': 'O01', 'text': '共纳入 120 人。', 'source_status': '已核实'}],
+                    'output_contract': [{'name': 'discussion', 'type': 'string', 'required': True}]}
+            (cdir / 'input.json').write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            loaded_dir = hp_io.load_case(str(cdir))
+            loaded_root = hp_io.load_case(str(root))
+            self.assertEqual(loaded_dir['case_id'], 'dir-case-01')
+            self.assertEqual(loaded_root['case_id'], 'dir-case-01')
+            self.assertIn('未测量吸烟', loaded_dir['records_text'])
+            self.assertEqual((loaded_dir['word_range']['lo'], loaded_dir['word_range']['hi']), (200, 300))
+            self.assertEqual([f['field'] for f in loaded_dir['fields']], ['discussion'])
+            self.assertIn('统一输出说明', loaded_dir['requirements_text'])
+            other = root / 'cases' / 'C10'
+            other.mkdir()
+            (other / 'input.json').write_text(json.dumps({'case_id': 'dir-case-02'}, ensure_ascii=False), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                hp_io.load_case(str(root))
+
     def test_count_units_and_language(self):
         self.assertEqual(hp_io.count_units(''), 0)
         self.assertEqual(hp_io.count_units('这是一段中文'), 6)
@@ -314,6 +361,18 @@ class LintRuleTests(unittest.TestCase):
         sevs = {f['code']: f['severity'] for f in rep['findings']}
         self.assertEqual(sevs['ROLE_STATUS_MISMATCH'], 'high')
         rep = self.lint('记录未报告夜间光照与噪声数据，这是本研究的一项局限。')
+        codes = code_set(rep)
+        self.assertIn('UNVERIFIED_AS_DEFECT', codes)
+        sevs = {f['code']: f['severity'] for f in rep['findings']}
+        self.assertEqual(sevs['UNVERIFIED_AS_DEFECT'], 'high')
+
+    def test_open_question_framing_is_not_a_defect(self):
+        rep = self.lint('[O03:Q] 工作压力等其他因素是否会混杂这一关联，现有记录尚无法回答。')
+        codes = code_set(rep)
+        self.assertNotIn('UNVERIFIED_AS_DEFECT', codes)
+        self.assertNotIn('UNLICENSED_TOPIC', codes)
+        self.assertNotIn('ROLE_STATUS_MISMATCH', codes)
+        rep = self.lint('[O03:Q] 本研究未测量工作压力，这是本研究的重要局限。')
         codes = code_set(rep)
         self.assertIn('UNVERIFIED_AS_DEFECT', codes)
         sevs = {f['code']: f['severity'] for f in rep['findings']}

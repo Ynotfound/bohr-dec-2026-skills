@@ -24,11 +24,11 @@ STATUS_LABEL = {'fact': '研究事实', 'negative': '阴性结果', 'boundary': 
 STATUS_ORDER = ('unreported', 'unverified', 'negative', 'boundary', 'future', 'fact')
 
 STATUS_ALIASES = [
-    ('fact', ('fact', 'verified', 'confirmed', 'established', 'observed', 'finding', '已核实', '已确认', '事实', '研究事实', '已观察', '实测')),
-    ('negative', ('negative', 'null', 'negative_result', 'no_effect', 'null_result', '阴性', '阴性结果', '无显著')),
-    ('boundary', ('boundary', 'limitation', 'limit', 'design_boundary', 'scope', 'constraint', '设计边界', '边界', '局限', '限制', '真实限制')),
-    ('unverified', ('unverified', 'hypothesis', 'open_question', 'unconfirmed', 'question', 'speculation', '待核实', '待确认', '未验证', '假设', '开放问题', '存疑')),
-    ('future', ('future', 'recommendation', 'future_work', 'future_direction', '未来', '未来建议', '建议', '后续')),
+    ('fact', ('fact', 'verified', 'confirmed', 'established', 'observed', 'finding', '已核实', '已确认', '事实', '研究事实', '已观察', '实测', '已核实事实', '确认事实', '已证实')),
+    ('negative', ('negative', 'null', 'negative_result', 'no_effect', 'null_result', '阴性', '阴性结果', '无显著', '无显著差异', '未发现显著', '未见显著')),
+    ('boundary', ('boundary', 'limitation', 'limit', 'design_boundary', 'scope', 'constraint', '设计边界', '边界', '局限', '限制', '真实限制', '设计局限', '研究局限', '边界条件', '范围限制', '方法局限')),
+    ('unverified', ('unverified', 'hypothesis', 'open_question', 'unconfirmed', 'question', 'speculation', '待核实', '待确认', '待核实问题', '待定', '待查', '未验证', '未核实', '未确认', '假设', '开放问题', '存疑')),
+    ('future', ('future', 'recommendation', 'future_work', 'future_direction', '未来', '未来建议', '建议', '后续', '未来工作', '后续研究', '后续工作', '建议方向')),
     ('unreported', ('unreported', 'not_reported', 'missing', 'not_measured', '未报告', '未记录', '未测量', '缺失')),
 ]
 
@@ -137,7 +137,7 @@ def strip_inline_tags(text):
 
 def classify_status(text, meta=None):
     meta = meta or {}
-    for k in ('source_status', 'status', 'evidence_status', 'verification'):
+    for k in ('source_status', 'status', 'evidence_status', 'verification', '来源状态', '状态', 'verification_status'):
         if k in meta:
             st = normalize_status(meta[k])
             if st:
@@ -147,7 +147,7 @@ def classify_status(text, meta=None):
     st, tag = inline_status(text)
     if st:
         return st, 'inline:' + tag
-    for k in ('type', 'kind', 'tag', 'label', 'category', 'role', 'source_type'):
+    for k in ('type', 'kind', 'tag', 'label', 'category', 'role', 'source_type', '来源类型', '条目类型'):
         if k in meta:
             st = normalize_status(meta[k])
             if st:
@@ -266,6 +266,7 @@ HEDGE_PATTERNS = [
     ('caution_generic', 'boilerplate', 'caution is warranted', r'caution\s+(?:is|should be|is therefore|is thus)\s+(?:warranted|needed|advised|urged|required)'),
     ('caution_generic', 'boilerplate', 'results viewed with caution', r'(?:results?|findings?|conclusions?|data)\s+(?:should|must)\s+be\s+(?:viewed|interpreted|treated|read)\s+(?:with|in|more)\s+cautio(?:usly|n)'),
     ('caution_generic', 'boilerplate', '谨慎解读', r'(?:应|应当|需要|需|必须|可以)?(?:谨慎|慎重)(?:地)?(?:解读|看待|解释|对待|理解)'),
+    ('caution_generic', 'boilerplate', '需谨慎', r'(?:仍需|需要|需|应|应当|应该|必须)(?:更加|保持)?(?:谨慎|慎重)(?:对待|看待|解释|解读|处理)?'),
     ('caution_generic', 'boilerplate', '存在局限性', r'(?:存在|有|具有)(?:一定|一些|若干|诸多|明显|不可避免)?[^。，；]{0,6}?(?:局限|不足|欠缺)(?:性)?'),
     ('caution_generic', 'boilerplate', '难免不足', r'(?:难免|不可避免|难以避免)(?:地)?(?:存在)?(?:一些|一定的)?不足'),
     ('caution_generic', 'boilerplate', 'several limitations', r'(?:several|some|a number of|a few|multiple|various|inherent)\s+(?:inherent\s+)?limitations?\b'),
@@ -277,6 +278,7 @@ HEDGE_PATTERNS = [
     ('future_generic', 'boilerplate', 'more research needed', r'more\s+(?:research|work|studies)\s+(?:is|are)\s+(?:needed|required|warranted)'),
     ('future_generic', 'boilerplate', '尚需进一步研究', r'(?:尚需|尚待|有待|仍需|还需|需要|期待)(?:未来)?(?:进一步|更多|深入)?的?(?:研究|验证|探索|确认|检验)'),
     ('future_generic', 'boilerplate', '有待进一步验证', r'(?:有待|尚待)(?:进一步|更多|后续)的?(?:验证|确认|研究|探索|检验)'),
+    ('future_generic', 'boilerplate', '值得进一步研究', r'值得(?:进一步|深入)(?:研究|探讨|验证|探索)'),
     ('confounding', 'boilerplate', 'confounding', r'(?:unmeasured|residual|potential|possible|other|unknown|hidden)\s+confound(?:ing|ers?|ed)?|\bconfound(?:ing|ers?)\b'),
     ('confounding', 'boilerplate', 'other factors may influence', r'(?:other|additional|unmeasured|unknown|unaccounted)\s+(?:factors|variables|covariates)\s+(?:may|might|could|can)\s+(?:have\s+)?(?:influenced?|affected?|contributed?|explained?|played?)'),
     ('confounding', 'boilerplate', 'cannot rule out', r'(?:cannot|can not|could not|it is not possible to)\s+(?:rule out|exclude|discount|dismiss)|cannot be (?:ruled out|excluded)'),
@@ -290,6 +292,7 @@ HEDGE_PATTERNS = [
     ('generalizability', 'boilerplate', 'limited generalizability', r'(?:generali[sz]ability|external validity)[^.]{0,40}(?:limited|is limited|may be limited|questioned|compromised|restricted)'),
     ('generalizability', 'boilerplate', '外推需谨慎', r'(?:外推|推广|普适)(?:性|到其他|至其他)?[^。；]{0,12}(?:谨慎|受限|有限)'),
     ('generalizability', 'boilerplate', '结论外推需谨慎', r'(?:结论|结果)[^。；]{0,10}(?:外推|推广)[^。；]{0,10}(?:谨慎|受限|有限)'),
+    ('generalizability', 'boilerplate', '代表性有限', r'(?:代表性|外部效度|外推性|普适性)[^。；]{0,6}(?:有限|不足|受限|较差|较弱)'),
     ('sample_size', 'boilerplate', 'small sample size', r'(?:limited|small|modest|insufficient)\s+sample\s+size|sample\s+size\s+(?:was|is|were)?\s*(?:limited|small|modest|insufficient)'),
     ('sample_size', 'boilerplate', 'underpowered', r'underpowered|low statistical power|limited statistical power|insufficient (?:statistical )?power'),
     ('sample_size', 'boilerplate', '样本量有限', r'样本量(?:较?小|有限|不足|偏小|较少)|样本(?:量)?不足'),

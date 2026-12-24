@@ -1,4 +1,4 @@
-# 规则手册：状态判定、对冲许可与检查编码
+# 规则手册：状态判定、对冲许可与检查编码（whp-rules-v1）
 
 本手册对应 `scripts/` 的实现，评分权重与题面一致：优先防止“把待核实/未报告写成研究缺陷、堆砌万能防御句”（R1），同时保留研究事实、阴性结果、设计边界与必要限定（R2/R3），并保证成品可直接使用（R4）。
 
@@ -15,7 +15,7 @@
 | ambiguous | 状态不明或超出授权范围 | omit | 否（触发人工复核） |
 
 判定优先级（`hp_lexicon.classify_status`）：
-1. 条目元数据里的状态字段（如 `source_status` / `status` / `evidence_status` / `verification`），支持中英文别名（已核实/verified、阴性/negative、设计边界/局限/boundary、待核实/unverified、未报告/unreported、未来/建议/future 等）；
+1. 条目元数据里的状态字段（如 `source_status` / `status` / `evidence_status` / `verification` / `来源状态` / `状态`），支持中英文别名（已核实/verified、阴性/negative、设计边界/局限/boundary、待核实/unverified、未报告/unreported、未来/建议/future 等）；
 2. 文本行内的状态标签（如“（待核实）”）；
 3. 元数据里的类型字段（`type` / `kind` / `tag` / `label` / `category` / `role` / `source_type`，支持 F/N/B/Q/R 及中英文别名）；
 4. 文本模式：先判“未报告/未测量”，再判“待核实/是否疑问句”，再判阴性、设计边界、未来建议，最后才是事实；
@@ -42,11 +42,13 @@
   - future_generic 仅在角色为 future 且计划/台账中存在未省略的 future 条目时许可（`future_licensed`，默认计划含未来条目时通常成立）；
   - epistemic 只允许出现在 boundary / open_question / future 角色，出现在 finding/negative 报 `HEDGE_ON_FINDING`，其他角色报 `UNLICENSED_BOILERPLATE`。
 - 重叠命中：按起点排序，长匹配优先、套话优先于语气词，被覆盖的命中丢弃（`hp_lexicon.find_hedges`）。
+- 待核实问句豁免（`open_ok`）：句子角色为 `open_question`（显式 `[ID:Q]` 或由待核实条目推断）、含疑问/未知框架词（是否、会不会、尚不清楚、尚无法回答、待核实、问号等）且不含缺陷断言（“存在/属于/是…局限/缺陷/偏倚/混杂”等）时，缺陷词不触发 `UNVERIFIED_AS_DEFECT`，topic 防御词按已许可处理（`caution_generic`/`future_generic` 仍受禁）。若句子直接断言“本研究存在…局限/偏倚”，仍报 `UNVERIFIED_AS_DEFECT`（high）。
 
 ## 4. 带标记草稿语法
 
 - `[O01:F]`：引用提纲条目 ID + 角色；角色字母 F=finding、N=negative、B=boundary、Q=open_question、R=future、C=context（背景/衔接，不承担事实主张）。
 - `[C]`：无 ID 的背景句。
+- 标记建议写在句末标点之前（如 `……[O01:F]。`）；若写在句号之后，标记会归属下一句，可能导致角色/覆盖错位。
 - `compile_clean` 编译时删除全部标记并规整空格（含标点前空格、左括号后空格），不改变正文标点与字符宽度。
 - 未知标记报 `TAG_UNKNOWN`；若编译后正文仍残留 `[X:F]` 形态文本报 `RESIDUAL_MARKER`（high）。
 - 未标记句子：若与某条目 token 重合度 ≥ 0.5（`match_item`）则按该条目状态推断角色；否则视为 untagged；在混合标记草稿中对其报 `UNTAGGED_SENTENCE`（low）。
@@ -101,3 +103,4 @@
 - `out/discussion.md`：`compile_clean` 编译后的干净正文（UTF-8 无 BOM）。
 - `report-dir`（默认 `work/`）：`lint_report.json`、`plan_used.json`、`ledger_used.json`。
 - `verify_build`：在临时目录以相同输入重建并逐字节比较 `result.json` 与 `discussion.md`，返回是否一致及两文件的 sha256 前 16 位摘要。
+- `load_case` 额外支持：目录入口（自动定位 `case.json`/`input.json`，多案例目录报错）、case 字符串字段指向同目录或 `materials/` 的相对文件引用、向上查找 `common/output-requirements.md` 并并入需求文本、默认读取案例目录下 `materials/`。

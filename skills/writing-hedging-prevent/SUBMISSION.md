@@ -12,7 +12,7 @@
 
 ## 好作品
 
-- 结构：`SKILL.md`（frontmatter name/description/keywords 与操作流程）、`references/rules.md`（七种状态、因果判断、许可规则、标记语法、检查编码表、计划字段）、`references/workflow.md`（输入形态、契约映射、CLI 流程、异常与限制）、`scripts/`（`hp_io.py` 解析与契约、`hp_lexicon.py` 状态/主题/对冲词表、`hp_analyze.py` 台账/计划校验/lint、`hp_plan.py` 默认计划与编译、`hp_build.py` 构建/verify/evaluate、`hp_demo.py` 演示、`hedging.py` 命令行）、`assets/`（自造虚构样例）。
+- 结构：`SKILL.md`（frontmatter name/description/keywords、操作流程、起草要点、自查与兜底）、`references/rules.md`（whp-rules-v1：七种状态、因果判断、许可规则、待核实问句豁免、标记语法、检查编码表、计划字段）、`references/workflow.md`（输入发现与相对文件引用、契约映射、CLI 流程、异常与限制）、`scripts/`（`hp_io.py` 解析/目录定位与契约、`hp_lexicon.py` 状态/主题/对冲词表、`hp_analyze.py` 台账/计划校验/lint、`hp_plan.py` 默认计划与编译、`hp_build.py` 构建/verify/evaluate、`hp_demo.py` 演示、`hedging.py` 命令行）、`assets/`（自造虚构样例）。
 - 核心设计一句话：把“是否允许限定/缺陷措辞”建立在来源许可之上——只有提纲中的设计边界/真实局限条目与研究记录中的边界句（RLxx）提供主题许可，待核实（O03/未报告）条目不提供任何许可，正文逐句按角色检查并编译为干净正文与契约完整的 result.json。
 - 可执行算法核心：状态分类（元数据 -> 行内标签 -> 文本模式 -> ambiguous）、设计判断（观察性优先的因果许可）、词表与重叠消解的对冲命中、缺陷升级检测（UNVERIFIED_AS_DEFECT / UNLICENSED_DEFECT）、因果夸大与数字溯源、必需条目覆盖、字数/语言/标题/表格风格检查、计划校验与结果契约自动映射（未映射字段置 null 并写入 uncertainty）、临时目录重建逐字节 verify。
 - 工程性：Python 3.10+ 标准库、离线、无随机性、稳定排序、UTF-8 无 BOM；坏输入给出 `error: ...` 可读诊断并以退出码 2 结束；`lint` 有 high 退出码 1；`demo` 仅在成品 high=0 且 verify 一致时退出码 0。
@@ -36,10 +36,10 @@
 | verify 重建比对 | - | 一致（result.json 与 discussion.md 字节相同） |
 
 - 朴素草稿被检出 7 类问题：UNVERIFIED_AS_DEFECT、HEDGE_ON_FINDING、CAUSAL_OVERCLAIM、FABRICATED_NUMBER、UNLICENSED_BOILERPLATE（7 处）、UNLICENSED_TOPIC、REQUIRED_ITEM_MISSING。
-- 测试：`tests/test_writing_hedging_prevent_skill.py` 共 23 个 unittest 用例（打包与卫生、契约三种形态、字数范围多种写法、计数与语言、提纲状态分类、主题与设计信号、台账/计划、计划校验编码、成品零问题、朴素草稿问题计数、许可与空泛套话、待核实缺陷升级、数字溯源、风格/语言/标记检查、编译清理、结果契约与未映射字段、显式覆盖、verify 确定性与篡改检测、evaluate/demo、CLI 端到端与错误退出码），本地全部通过。
+- 测试：`tests/test_writing_hedging_prevent_skill.py` 共 25 个 unittest 用例（打包与卫生、契约三种形态、字数范围多种写法与补充写法、目录入口/相对文件引用/common output-requirements 发现、中文状态别名、计数与语言、提纲状态分类与嵌套 sections、主题与设计信号、台账/计划、计划校验编码、成品零问题、朴素草稿问题计数、许可与空泛套话、待核实缺陷升级与疑问框架豁免、数字溯源、风格/语言/标记检查、编译清理、结果契约与未映射字段、显式覆盖、verify 确定性与篡改检测、evaluate/demo、CLI 端到端与错误退出码），本地全部通过。
 
 ## 已知限制
 
-- 状态、缺陷、套话与因果识别基于中英文正则与词元重合，不做语义理解；反讽、复杂从句或新式措辞可能漏检或误报，high 项需人工确认。
+- 状态、缺陷、套话与因果识别基于中英文正则与词元重合，不做语义理解；反讽、复杂从句或新式措辞可能漏检或误报，high 项需人工确认。待核实疑问框架（open_ok）为规则判断，不含疑问/未知线索的断言句仍按缺陷措辞检查。
 - 仅支持中文与英文；不解析 PDF/DOCX/图片；数字检查只验证是否在材料中出现，不核对数值一致性。
 - 未在本地接触官方评测用例，全部自测数据来自自造虚构样例（自造样例，不代表官方评分）。

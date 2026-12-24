@@ -8,7 +8,7 @@ CJK_RE = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
 CONTRACT_KEYS = ('output_contract', 'outputContract', 'output_requirements')
 OUTLINE_KEYS = ('outline', 'discussion_outline', 'outline_items', '讨论提纲', '提纲')
 RECORD_KEYS = ('research_records', 'records', 'research_notes', 'materials', 'evidence', 'study_records', '研究记录')
-REQ_KEYS = ('style_requirements', 'style', 'requirements', 'scope', 'writing_requirements', 'constraints', 'format', '文体要求', '写作要求', '范围要求')
+REQ_KEYS = ('style_requirements', 'style', 'requirements', 'scope', 'writing_requirements', 'constraints', 'format', '文体要求', '写作要求', '范围要求', 'style_and_scope', 'writing_brief', 'brief', 'description', 'notes', 'note', '说明', '任务说明')
 TEXT_KEYS = ('text', 'content', 'item', 'statement', 'claim', 'point', 'description', 'summary', 'sentence', 'body')
 ID_KEYS = ('id', 'key', 'item_id', 'ref', 'no')
 
@@ -173,6 +173,23 @@ def extract_outline_items(outline_raw):
         for key in ('items', 'points', 'entries', 'outline', 'claims', 'sections'):
             if isinstance(outline_raw.get(key), list):
                 raw_items = outline_raw[key]
+                if key == 'sections' and any(isinstance(x, dict) and isinstance(x.get('items') or x.get('points') or x.get('entries'), list) for x in raw_items):
+                    flat = []
+                    for sec in raw_items:
+                        sub = None
+                        if isinstance(sec, dict):
+                            sub = sec.get('items') or sec.get('points') or sec.get('entries')
+                        if isinstance(sub, list):
+                            for x in sub:
+                                if isinstance(x, dict):
+                                    row = dict(x)
+                                    row.setdefault('section', sec.get('title') or sec.get('name') or '')
+                                    flat.append(row)
+                                else:
+                                    flat.append(x)
+                        else:
+                            flat.append(sec)
+                    raw_items = flat
                 break
         else:
             if all(not isinstance(v, (dict, list)) for v in outline_raw.values()):
@@ -234,7 +251,7 @@ def extract_requirements_text(case):
     if isinstance(case, dict):
         for k, v in case.items():
             kl = str(k).lower()
-            hit = k in REQ_KEYS or any(t in kl for t in ('style', 'require', 'constraint', 'scope', 'format', 'audience', 'tone', 'genre', '文体', '要求', '范围'))
+            hit = k in REQ_KEYS or any(t in kl for t in ('style', 'require', 'constraint', 'scope', 'format', 'audience', 'tone', 'genre', 'brief', 'description', 'note', '文体', '要求', '范围', '说明'))
             if hit and k not in CONTRACT_KEYS and k not in OUTLINE_KEYS:
                 if isinstance(v, str):
                     chunks.append(v)
@@ -262,13 +279,19 @@ def _explicit_language(case):
     return ''
 
 
+WORD_UNIT = r'(?:个)?(?:words?|词|字|汉字|中文字|characters?|字符)'
 WORD_RANGE_PATTERNS = [
-    ('range', re.compile(r'(\d{2,5})\s*(?:-|–|—|~|～|到|至|to)\s*(\d{2,5})\s*(?:words?|词|字|characters?|字符)', re.I)),
-    ('between', re.compile(r'between\s+(\d{2,5})\s+and\s+(\d{2,5})\s*(?:words?|词|字|characters?)?', re.I)),
-    ('about', re.compile(r'(?:about|around|approximately|roughly|约|大约|左右|~)\s*(\d{2,5})\s*(?:words?|词|字|characters?)', re.I)),
-    ('at_least', re.compile(r'(?:at least|no fewer than|no less than|不少于|至少|不低于)\s*(\d{2,5})', re.I)),
-    ('at_most', re.compile(r'(?:at most|no more than|不超过|不多于|最多|≤|<=)\s*(\d{2,5})', re.I)),
-    ('exact', re.compile(r'(\d{2,5})\s*(?:words?|词|字|characters?)', re.I)),
+    ('range', re.compile(r'(\d{2,5})\s*(?:-|–|—|~|～|到|至|to)\s*(\d{2,5})\s*' + WORD_UNIT, re.I)),
+    ('zh_range', re.compile(r'字数[^\d]{0,6}(\d{2,5})\s*(?:-|–|—|~|～|到|至|to)\s*(\d{2,5})')),
+    ('between', re.compile(r'between\s+(\d{2,5})\s+and\s+(\d{2,5})\s*' + WORD_UNIT + '?', re.I)),
+    ('about', re.compile(r'(?:about|around|approximately|roughly|约|大约|左右|~)\s*(\d{2,5})\s*' + WORD_UNIT, re.I)),
+    ('about_after', re.compile(r'(\d{2,5})\s*' + WORD_UNIT + r'\s*(?:左右|上下)')),
+    ('at_least', re.compile(r'(?:at least|no fewer than|no less than|不少于|至少|不低于)\s*(\d{2,5})\s*' + WORD_UNIT, re.I)),
+    ('at_least_after', re.compile(r'(\d{2,5})\s*' + WORD_UNIT + r'\s*(?:以上|起|及以上)')),
+    ('at_most', re.compile(r'(?:at most|no more than|不超过|不多于|最多|≤|<=)\s*(\d{2,5})\s*' + WORD_UNIT, re.I)),
+    ('at_most_after', re.compile(r'(\d{2,5})\s*' + WORD_UNIT + r'\s*(?:以下|以内|及以下)')),
+    ('zh_label', re.compile(r'字数[^\d]{0,6}约?\s*(\d{2,5})')),
+    ('exact', re.compile(r'(\d{2,5})\s*' + WORD_UNIT, re.I)),
 ]
 
 
@@ -278,15 +301,15 @@ def parse_word_range(text):
         m = rx.search(t)
         if not m:
             continue
-        if kind in ('range', 'between'):
+        if kind in ('range', 'between', 'zh_range'):
             lo, hi = sorted([int(m.group(1)), int(m.group(2))])
             return {'lo': lo, 'hi': hi, 'raw': m.group(0), 'kind': 'range'}
         n = int(m.group(1))
-        if kind == 'about':
+        if kind in ('about', 'about_after'):
             return {'lo': int(n * 0.8), 'hi': int(n * 1.2), 'raw': m.group(0), 'kind': 'about'}
-        if kind == 'at_least':
+        if kind in ('at_least', 'at_least_after'):
             return {'lo': n, 'hi': None, 'raw': m.group(0), 'kind': 'at_least'}
-        if kind == 'at_most':
+        if kind in ('at_most', 'at_most_after'):
             return {'lo': None, 'hi': n, 'raw': m.group(0), 'kind': 'at_most'}
         return {'lo': int(n * 0.9), 'hi': int(n * 1.1), 'raw': m.group(0), 'kind': 'exact'}
     return {'lo': None, 'hi': None, 'raw': '', 'kind': 'unknown'}
@@ -323,7 +346,7 @@ def material_text(case, input_dir=None):
                 if not p.is_file():
                     continue
                 low = p.name.lower()
-                if low in ('task.md', 'case.json') or p.suffix.lower() not in ('.md', '.txt', '.csv', '.tsv', '.json'):
+                if low in SKIP_MATERIAL_NAMES or p.suffix.lower() not in ('.md', '.txt', '.csv', '.tsv', '.json'):
                     continue
                 if 'require' in low or 'instruction' in low or 'task' in low:
                     continue
@@ -341,10 +364,10 @@ def auto_contract_value(name, info):
     key = str(name).strip().lower().replace('-', '_').replace(' ', '_')
     if re.search(r'case_?id', key):
         return info.get('case_id')
+    if re.search(r'status|state', key) and not re.search(r'review_status|human', key):
+        return info.get('status')
     if re.search(r'human|review', key):
         return info.get('needs_human_review')
-    if re.search(r'status|state', key):
-        return info.get('status')
     if re.search(r'uncertain|open_question|limitation|risk|note', key):
         return info.get('uncertainty')
     if re.search(r'word_?count|num_?words|length|char_?count|字数', key):
@@ -420,13 +443,85 @@ def build_result(fields, info, contract_values=None):
     return result, {'fill': fill, 'uncertainty': uncertainty}
 
 
+CASE_NAMES = ('case.json', 'input.json', 'case_input.json', 'task_input.json')
+SKIP_MATERIAL_NAMES = ('task.md', 'case.json', 'input.json', 'output-requirements.md',
+                       'output_requirements.md', 'readme.md', 'submission.md', 'skill.md')
+
+
+def resolve_case_path(path):
+    p = Path(path)
+    if p.is_file():
+        return p
+    if p.is_dir():
+        for nm in CASE_NAMES:
+            c = p / nm
+            if c.is_file():
+                return c
+        cands = sorted(c for c in p.glob('cases/*/input.json') if c.is_file())
+        if len(cands) == 1:
+            return cands[0]
+        if len(cands) > 1:
+            raise ValueError('multiple case files found: %s' % ', '.join(c.relative_to(p).as_posix() for c in cands))
+        raise ValueError('no case json found in directory: %s' % p.name)
+    raise ValueError('cannot read %s: no such file or directory' % p.name)
+
+
+def _read_ref_value(value, base_dir):
+    if not isinstance(value, str):
+        return value
+    s = value.strip()
+    if not s or '\n' in s or len(s) > 260:
+        return value
+    if not re.fullmatch(r'[\w./ -]+\.(?:json|md|txt|csv|tsv)', s, re.I):
+        return value
+    base = Path(base_dir)
+    for root in (base, base / 'materials'):
+        c = root / s
+        if c.is_file():
+            try:
+                raw = c.read_text(encoding='utf-8-sig')
+                return json.loads(raw) if c.suffix.lower() == '.json' else norm(raw)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                return value
+    return value
+
+
+def find_requirements_doc(case_dir):
+    d = Path(case_dir)
+    for _ in range(4):
+        for rel in ('common/output-requirements.md', 'output-requirements.md', 'output_requirements.md'):
+            c = d / rel
+            if c.is_file():
+                return c
+        if d.parent == d:
+            break
+        d = d.parent
+    return None
+
+
 def load_case(case_path, input_dir=None):
-    case = read_json(case_path)
-    if not isinstance(case, dict):
-        raise ValueError('case JSON must be an object at top level, got %s' % type(case).__name__)
+    resolved = resolve_case_path(case_path)
+    base_dir = resolved.parent
+    raw_case = read_json(resolved)
+    if not isinstance(raw_case, dict):
+        raise ValueError('case JSON must be an object at top level, got %s' % type(raw_case).__name__)
+    case = dict(raw_case)
+    for k, v in list(case.items()):
+        if isinstance(v, str) and k not in ('case_id', 'caseId', 'id', 'title', 'name', 'language', 'lang'):
+            resolved_v = _read_ref_value(v, base_dir)
+            if resolved_v is not v:
+                case[k] = resolved_v
     case_id = find_case_id(case)
     fields = contract_fields(case)
     req_text = extract_requirements_text(case)
+    doc = find_requirements_doc(base_dir)
+    if doc is not None:
+        try:
+            doc_text = norm(doc.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeDecodeError):
+            doc_text = ''
+        if doc_text.strip():
+            req_text = (req_text + '\n' + doc_text).strip()
     outline_raw = _search(case, OUTLINE_KEYS)
     records_raw = _search(case, RECORD_KEYS)
     outline_items = extract_outline_items(outline_raw)
@@ -436,6 +531,10 @@ def load_case(case_path, input_dir=None):
         records_text = '\n'.join(norm(s) for s in flatten_strings(rest) if isinstance(s, str))
     lang = _explicit_language(case) or detect_language(req_text, '\n'.join(i['text'] for i in outline_items) + '\n' + records_text[:3000])
     wrange = parse_word_range(req_text)
+    if input_dir is None:
+        mat = base_dir / 'materials'
+        if mat.is_dir():
+            input_dir = str(mat)
     mat_text, mat_files = material_text(case, input_dir)
     return {'case': case, 'case_id': case_id, 'fields': fields, 'requirements_text': req_text,
             'outline_items': outline_items, 'records_raw': records_raw, 'records_text': records_text,

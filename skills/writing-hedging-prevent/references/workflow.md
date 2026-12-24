@@ -2,10 +2,10 @@
 
 ## 1. 材料读取与字段发现（`hp_io.load_case`）
 
-- 主输入是题面给出的 case JSON（CLI 位置参数 `CASE`）。`--input-dir` 可选，缺省取 case 文件所在目录；目录下的 `.md/.txt/.csv/.tsv/.json` 会作为补充材料进入 `materials_text`（用于数字溯源与语言判断），但会跳过 `task.md`、`case.json` 以及文件名含 require/instruction/task 的文件。
-- `outline` 可为字典（含 items/entries/sections 等列表）、列表（元素可为字符串或对象）或字符串（按行拆分）；每条提取 `id`（缺失时按 O01、O02... 编号）、`text` 与元数据。
+- 主输入是题面给出的 case JSON（CLI 位置参数 `CASE`；也可传目录，脚本按 `case.json` -> `input.json` -> 唯一的 `cases/*/input.json` 定位，同一目录下有多个案例时报错并列出候选）。case 中指向同目录或 `materials/` 的字符串文件引用（如 `records.md`、`outline.json`）会被读入并替换为对应内容。`--input-dir` 可选，缺省时若案例目录存在 `materials/` 则读取该子目录；目录下的 `.md/.txt/.csv/.tsv/.json` 会作为补充材料进入 `materials_text`（用于数字溯源与语言判断），但会跳过 `task.md`、`case.json`、`input.json`、`output-requirements.md` 以及文件名含 require/instruction/task 的文件；`common/output-requirements.md`（或同级 `output-requirements.md`，向上查找至 4 层）会并入 `requirements_text`。
+- `outline` 可为字典（含 items/points/entries/outline/claims/sections 等列表；`sections` 下的 `items`/`points`/`entries` 会展开为条目并保留 `section`）、列表（元素可为字符串或对象）或字符串（按行拆分）；每条提取 `id`（缺失时按 O01、O02... 编号）、`text` 与元数据。
 - `research_records` 可为对象、列表或纯文本；`records_text` 由所有字符串值扁平化拼接，`records_raw` 保留对象形态供设计/局限识别。
-- `style_requirements` 可为对象或字符串，扁平化后得到 `requirements_text`，用于提取字数范围、语言、标题与附表要求。
+- `style_requirements` 可为对象或字符串（`style`/`requirements`/`scope`/`constraints`/`brief`/`description`/`notes`/`说明` 等键同样识别；也支持指向同目录文件），扁平化后得到 `requirements_text`，用于提取字数范围、语言、标题与附表要求。
 - `output_contract` 支持三种形态（`parse_contract_spec`）：
   1) 列表：`[{"name": "discussion", "type": "string", "required": true}, ...]`；
   2) 字典：`{"discussion": {"type": "string", ...}, ...}`；
@@ -15,7 +15,7 @@
 
 ## 2. 字数、语言与需求解析
 
-- 字数范围（`parse_word_range`）识别“250–400 字”“250 到 400 字”“不少于 300 字”“不超过 500 字”“约 400 字”“400 字左右”“between 300 and 500 words”“at least 800 words”“no more than 1000 words”等写法，返回 `{lo, hi, kind, raw}`；没有要求时按语言给默认下限/上限参考（仅作提示，不作为硬性范围）。
+- 字数范围（`parse_word_range`）识别“250–400 字”“250 到 400 字”“250 汉字”“字数：300-500”“不少于 300 字”“300 字以上”“不超过 500 字”“500 字以下”“约 400 字”“300 字左右”“between 300 and 500 words”“at least 800 words”“no more than 1000 words”等写法（数量词后可带“个”），返回 `{lo, hi, kind, raw}`；没有要求时按语言给默认下限/上限参考（仅作提示，不作为硬性范围）。
 - 字数单位（`count_units`）：中日韩字符逐字计数，连续的拉丁字母/数字串（含 `7.1`、`95%` 等）计为一个单位，标点与空白不计。
 - 语言（`detect_language`）：需求文本显式声明优先，否则按正文 CJK 字符占比判定 zh/en；`LANGUAGE_MISMATCH` 在正文与要求语言明显不符时给出。
 - 需求文本中的“不使用小标题/不要分节标题”“不附来源表/自评表/核对表”等约束映射为 `plan.no_headings`、`plan.no_appendix_tables`。
@@ -26,7 +26,7 @@
 2. `ledger CASE --out work/ledger.json`：生成材料台账，含每条提纲状态/角色/主题/数字、记录中的边界句（RLxx）与阴性句（RNxx）、设计判断（`causal_allowed`）与 `licensed_topics`。
 3. `plan CASE --ledger work/ledger.json --out work/plan.json`：生成写作计划（角色、必需项、许可主题、标记模式、字数范围）。可按需修订计划（如显式 `contract_values`、`allow_caution_generic`）。
 4. 按计划起草带标记草稿（`[O01:F]`、`[C]` 等），保存为 md/txt。
-5. `lint CASE --ledger ... --plan ... --draft DRAFT.md [--out work/lint_report.json]`：迭代修正 high/medium；可加 `--plan PLAN.json` 校验计划本身。
+5. `lint CASE --ledger ... --plan ... --draft DRAFT.md [--out work/lint_report.json]`：迭代修正 high/medium；可加 `--plan PLAN.json` 校验计划本身。待核实问句若已写成明确的疑问/未知框架（见 `rules.md` 第 3 节 `open_ok`），不会因“混杂/局限”等词被误报为缺陷。
 6. `build CASE --ledger ... --plan ... --draft ... --out out/ [--report-dir work/]`：编译正文、执行 lint、写出 `out/result.json` 与 `out/discussion.md`，并把 `lint_report.json`、`plan_used.json`、`ledger_used.json` 写入 report-dir（默认 `work/`）。
 7. `verify ...`：在临时目录按同样输入重建并逐字节比较 `result.json` 与 `discussion.md`，输出两者 sha256 前 16 位；不一致退出码 1。
 
@@ -49,7 +49,7 @@
 
 ## 5. 异常处理与退出码
 
-- 文件不存在、JSON 解析失败、JSON 顶层不是对象、计划/台账/参数格式错误等均以 `ValueError`/`OSError` 抛出，CLI 捕获后在 stderr 打印 `error: <原因>` 并以退出码 2 结束；不会写出半成品。若 case 可解析但缺少提纲或研究记录，`inspect` 仍会正常输出诊断，后续构建不崩溃，并应由人工按 `uncertainty`/`needs_human_review` 复核。
+- 文件/目录不存在、目录下无 case 文件、目录下存在多个 case 文件、JSON 解析失败、JSON 顶层不是对象、计划/台账/参数格式错误等均以 `ValueError`/`OSError` 抛出，CLI 捕获后在 stderr 打印 `error: <原因>` 并以退出码 2 结束；不会写出半成品。若 case 可解析但缺少提纲或研究记录，`inspect` 仍会正常输出诊断，后续构建不崩溃，并应由人工按 `uncertainty`/`needs_human_review` 复核。
 - `lint` 在存在 high 问题时退出码 1（仍会输出报告）；`verify` 不一致退出码 1；`demo` 仅在成品 high=0 且 verify 一致时退出码 0。
 - 所有输出为 UTF-8 无 BOM；JSON 用 `ensure_ascii=False`、两空格缩进、结尾换行，排序稳定（列表按输入/编号顺序，字典键按写入顺序固定），因此重复运行逐字节一致。
 

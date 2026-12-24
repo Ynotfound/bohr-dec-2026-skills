@@ -466,6 +466,7 @@ class EdgeCaseTests(unittest.TestCase):
     def test_request_classifier_keywords_and_explicit_type(self):
         cases = {
             '合并两条重复词形': 'merge_duplicates',
+            '合并同一论文的两个入口': 'dedupe_sources',
             'S1 与 S2 是同一篇的不同入口': 'dedupe_sources',
             '核对 T-004 的使用边界': 'check_boundary',
             '补充术语：甲（alpha）': 'add_term',
@@ -586,7 +587,9 @@ class EdgeCaseTests(unittest.TestCase):
     def test_request_type_synonyms_and_structured_pairs(self):
         cases = {'verify-mapping': 'verify_mapping', 'deduplicate_sources': 'dedupe_sources',
                  'boundary-check': 'check_boundary', 'add_missing': 'add_term',
-                 'access_review': 'access_impact', 'merge_terms': 'merge_duplicates'}
+                 'access_review': 'access_impact', 'merge_terms': 'merge_duplicates',
+                 'mapping': 'verify_mapping', 'glossary-mapping': 'verify_mapping',
+                 '核对边界': 'check_boundary', '未取得全文': 'access_impact'}
         for explicit, want in cases.items():
             self.assertEqual(OPS.classify_request('', explicit), want, explicit)
         rq = OPS.normalize_request({'requestId': 'RQ9', 'requestType': 'add_term', 'requestText': '补充',
@@ -945,6 +948,98 @@ class EdgeCaseTests(unittest.TestCase):
         p2 = run_cli('verify', '--case', self.tmp / 'nope.json', '--out', out)
         self.assertEqual(p2.returncode, 2)
         self.assertIn('error[case_missing]', p2.stderr)
+
+    def test_bridging_old_row_mapping_corrected_merged_and_generic_request(self):
+        quote = '孔容（pore volume）是指单位质量样品内部孔道的总体积，常用液氮吸附测定。'
+        case = self._mini('mini-bridge', ['孔径分布（pore size distribution）', '孔容（pore volume）'], [
+            self._src('S1', '孔径分布（pore size distribution）是指孔容随孔径的变化关系，可由吸附等温线计算。' + quote),
+        ], requests=[{'id': 'R1', 'text': '合并重复词形'}])
+        case['existing_library'] = {'terms': [
+            {'id': 'T-001', 'zh': '孔容', 'en': 'pore size distribution', 'subfield': '孔结构',
+             'definition': '旧表桥接映射', 'boundary': '', 'evidence_ids': ['OLD-1'], 'status': 'collected',
+             'provenance': '旧表 v1'},
+            {'id': 'T-002', 'zh': '孔容', 'en': 'pore volume', 'subfield': '孔结构',
+             'definition': '单位质量样品内部孔道总体积', 'boundary': '', 'evidence_ids': ['OLD-2'], 'status': 'collected',
+             'provenance': '旧表 v1'},
+        ]}
+        case['existing_evidence'] = [
+            {'id': 'OLD-1', 'source_id': 'S1', 'locator': 'para1#s2', 'quote': quote, 'read_scope': 'full_text'},
+            {'id': 'OLD-2', 'source_id': 'S1', 'locator': 'para1#s2', 'quote': quote, 'read_scope': 'full_text'},
+        ]
+        proc, out = self._build('bridge', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual((payload['ok'], payload['verification']['failed']), (True, 0))
+        r = load(out / 'result.json')
+        terms = {t['id']: t for t in r['terms']}
+        self.assertEqual(sorted(terms), ['T-002', 'T-003'])
+        self.assertEqual((terms['T-002']['zh'], terms['T-002']['en']), ('孔容', 'pore volume'))
+        self.assertNotIn('pore size distribution', terms['T-002']['aliases'])
+        self.assertEqual(r['pending'], [])
+        rows = [(c['id'], c['request_id'], c['action'], c['target_id'], c.get('merged_ids', []), c['result'])
+                for c in r['changes']]
+        self.assertEqual(rows, [
+            ('CH-001', '', 'correct_mapping', 'T-001', [], 'corrected'),
+            ('CH-002', '', 'merge_duplicate', 'T-002', ['T-001'], 'merged'),
+            ('CH-003', 'R1', 'merge_duplicate', 'T-002', ['T-001'], 'already_merged'),
+        ])
+        self.assertEqual(r['changes'][0]['before'], {'zh': '孔容', 'en': 'pore size distribution'})
+        self.assertEqual(r['changes'][0]['after'], {'zh': '孔容', 'en': 'pore volume'})
+        self.assertEqual(r['changes'][2]['before']['requested_ids'], [])
+        self.assertEqual(r['changes'][2]['after']['audit_merges'], [{'target_id': 'T-002', 'merged_ids': ['T-001']}])
+        cm = [i for i in r['audit_issues'] if i.get('row_id') == 'T-001' and i.get('code') == 'concept_mismatch']
+        self.assertEqual(len(cm), 1)
+        self.assertEqual((cm[0]['resolved'], cm[0]['merged_into']), (True, 'T-002'))
+        self.assertTrue(any('existing row seed' in d and 'resolved by row audit' in d
+                            for d in r['uncertainty']['diagnostics']))
+
+    def test_missing_source_legacy_evidence_tolerated_and_recorded(self):
+        src = self._src('S1', '', access='abstract_only')
+        src.pop('text', None)
+        src['abstract'] = '本文讨论多孔材料的吸附行为。'
+        case = self._mini('mini-missing-src', ['微孔（micropore）'], [src])
+        case['existing_library'] = {'terms': [
+            {'id': 'T-006', 'zh': '微孔', 'en': 'micropore', 'subfield': '孔结构',
+             'definition': '孔径小于2 nm的孔（旧笔记）', 'boundary': '', 'evidence_ids': ['OLD-6'],
+             'status': 'collected', 'provenance': '旧笔记（非学术来源）'},
+        ]}
+        case['existing_evidence'] = [
+            {'id': 'OLD-6', 'source_id': 'N1', 'locator': '旧笔记', 'quote': '微孔是小于2纳米的孔。', 'read_scope': 'note'},
+        ]
+        proc, out = self._build('missing-src', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual((payload['ok'], payload['verification']['failed']), (True, 0))
+        r = load(out / 'result.json')
+        self.assertEqual(r['terms'], [])
+        pend = r['pending']
+        self.assertEqual([(p['id'], p['original_id'], p['zh'], p['en'], p['reason']) for p in pend],
+                         [('PEND-001', 'T-006', '微孔', 'micropore', 'missing_source')])
+        self.assertEqual(pend[0]['source_refs'], [{'id': 'N1', 'access': 'missing'}])
+        old = [e for e in r['evidence'] if e['id'] == 'OLD-6']
+        self.assertEqual(len(old), 1)
+        self.assertEqual((old[0]['source_id'], old[0]['quote_status']), ('N1', 'source_missing'))
+        iss = [i for i in r['audit_issues'] if i.get('row_id') == 'T-006' and i.get('code') == 'source_missing']
+        self.assertEqual(len(iss), 1)
+        self.assertEqual([(c['action'], c['result']) for c in r['changes']],
+                         [('replace_evidence', 'dropped'), ('move_to_pending', 'pending')])
+
+    def test_task_sources_file_aliases_and_concept_object_keys(self):
+        dump(self.tmp / 'sources.json', {'items': [
+            self._src('S1', '微孔（micropore）是指孔径小于2 nm的孔。')]})
+        case = {'case_id': 'alias-keys', 'fictional': True,
+                'task': {'domain': '虚构多孔材料', 'subfield': '孔结构', 'target_count': 1,
+                         'concepts': [{'name_zh': '微孔', 'name_en': 'micropore'}]},
+                'sources_file': 'sources.json'}
+        proc, out = self._build('alias-keys', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual((payload['ok'], payload['verification']['failed']), (True, 0))
+        r = load(out / 'result.json')
+        self.assertEqual(r['domain'], '虚构多孔材料')
+        self.assertEqual(r['uncertainty']['target_count'], 1)
+        self.assertEqual([(t['zh'], t['en'], t['origin']) for t in r['terms']],
+                         [('微孔', 'micropore', 'new')])
 
 
 if __name__ == '__main__':

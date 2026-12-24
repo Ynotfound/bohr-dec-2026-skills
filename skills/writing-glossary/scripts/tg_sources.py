@@ -176,7 +176,9 @@ def _load_card(base, sid, card_ref, diagnostics):
 
 
 INDEX_KEYS = ['sources', 'source_index', 'sourceIndex', 'source-index', 'source_cards', 'sourceCards',
-              'source-list', 'sourceList', 'sources_index', 'sourceListPath', 'sourcesPath']
+              'source-list', 'sourceList', 'sources_index', 'sourceListPath', 'sourcesPath',
+              'sources_file', 'sourcesFile', 'sources_file_path', 'sourcesFilePath', 'source_file',
+              'sourceFile', 'source_index_file', 'sourceIndexFile', 'source_list_file', 'sourceListFile']
 WRAP_KEYS = ('items', 'sources', 'entries', 'cards', 'list', 'data', 'records')
 CARD_REF_KEYS = ['card', 'card_ref', 'cardRef', 'card_path', 'cardPath', 'card_file', 'cardFile', 'file', 'file_path',
                  'filePath', 'filename', 'path', 'href', 'ref', 'local_path', 'source']

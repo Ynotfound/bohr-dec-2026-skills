@@ -50,8 +50,8 @@ python -B -X utf8 /skills/weekly-skill/scripts/tg_cli.py demo --out /tmp/tg-demo
 2. 抽取中英对照释义对（`中文（English[, ACR]）` 与 `English（中文）` 两种模式，缩写写入 `acronyms`/`aliases`）。
 3. 汇总种子概念（简报 concepts、旧术语表、维护请求）并与释义对聚类。
 4. 逐概念审计证据：只从学术且全文可读的来源取证；匹配定义线索（DEF_CUES）与边界线索（BOUNDARY_CUES，均由全文可读学术来源触发），校验引文逐字存在且 `read_scope=full_text`；collected 术语只引用 `quote_status=verified`、`read_scope=full_text`、`academic=true` 的证据，不满足则进入待补证表并给出原因。无法读取的来源（`access_failed`/`missing`/`unread`/`metadata_only`）按访问级别映射为 `access_failed`/`missing_source`/`unread_source`/`metadata_only`；其中题名包含某概念名称（中文直接匹配，英文允许复数词形）的受限来源会记入该概念的 `source_refs`（仅用于说明未取得，绝不作为引文或定义依据）。
-5. 清洗旧表：修正中英错配、合并重复词形、替换无法核验的旧引文、把仅来自非学术来源的旧行转入待补证；旧 ID 尽量保留。
-6. 处理维护请求（verify_mapping、merge_duplicates、dedupe_sources、check_boundary、add_term、access_impact）；未识别请求记入变更记录与诊断。`add_term` 在无中英对照对时尝试从请求文本提取单个裸词（如“尝试新增回滞环”），按证据门槛给出 collected 或带原因的待补证（单语词形记为 `unpaired_concept`），不再直接记为无法解析。
+5. 清洗旧表：修正中英错配（中英分别落到不同概念时按全文对照的唯一有效配对归并到正确概念，不产生重复待补证）、合并重复词形、替换无法核验的旧引文、把仅来自非学术来源的旧行转入待补证；旧 ID 尽量保留；缺失来源的旧证据保留为 `source_missing` 并如实转待补证。
+6. 处理维护请求（verify_mapping、merge_duplicates、dedupe_sources、check_boundary、add_term、access_impact）；未识别请求记入变更记录与诊断。`add_term` 在无中英对照对时尝试从请求文本提取单个裸词（如“尝试新增回滞环”），按证据门槛给出 collected 或带原因的待补证（单语词形记为 `unpaired_concept`），不再直接记为无法解析；无显式 ID 的合并请求若审计阶段已完成合并，记录 `already_merged` 并引用审计合并明细。
 7. 计算朴素基线对照、生成摘要 `summary_md`（含 `## 既有词库资源说明`），并运行 V01–V15 自检。
 
 ## 输出（详见 references/contract.md）

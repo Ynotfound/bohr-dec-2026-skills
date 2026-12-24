@@ -203,7 +203,8 @@ def _v06(rep, result, idx, srcinfo):
     for eid, e in idx['evidence'].items():
         p = 'evidence[%s]' % eid
         if e.get('source_id') not in src:
-            rep.err(cid, p + '.source_id', 'unknown source ' + str(e.get('source_id')))
+            if e.get('quote_status') != 'source_missing':
+                rep.err(cid, p + '.source_id', 'unknown source ' + str(e.get('source_id')))
         for f in ('quote', 'locator', 'read_scope', 'language'):
             _need_text(rep, cid, e, p, f)
         if e.get('match_type') not in MATCH_TYPES:
@@ -288,8 +289,11 @@ def _v08(rep, result, idx):
             rep.err(cid, p + '.source_refs', 'source_refs must be a list')
             refs = []
         for r in refs:
-            if not isinstance(r, dict) or r.get('id') not in src:
+            if not isinstance(r, dict):
                 rep.err(cid, p + '.source_refs', 'source_refs entry must reference an existing source id')
+            elif r.get('id') not in src:
+                if r.get('access') != 'missing':
+                    rep.err(cid, p + '.source_refs', 'source_refs entry must reference an existing source id')
             elif r.get('access') not in S.ACCESS_ENUM:
                 rep.err(cid, p + '.source_refs', 'source_refs entry has unknown access ' + str(r.get('access')))
         if pn.get('reason') in BLOCKED_PENDING and not refs:
@@ -316,6 +320,10 @@ def _v10(rep, result, idx):
     orig_ids = {p.get('original_id') for p in idx['pending'].values() if p.get('original_id')}
     ev = idx['evidence']
     changes = result.get('changes', []) if isinstance(result.get('changes'), list) else []
+    merged_all = set()
+    for c in changes:
+        if isinstance(c, dict) and isinstance(c.get('merged_ids'), list):
+            merged_all.update(m for m in c.get('merged_ids') if isinstance(m, str))
     for i, c in enumerate(changes):
         p = 'changes[%d]' % i
         if not isinstance(c, dict):
@@ -338,11 +346,11 @@ def _v10(rep, result, idx):
                 rep.err(cid, p + '.evidence_ids', 'unknown evidence ' + str(eid))
         tt, tid = c.get('target_type'), c.get('target_id')
         if tt == 'term':
-            if tid and tid not in term_ids and tid not in orig_ids:
-                rep.err(cid, p + '.target_id', 'term target %r matches no term id or pending original_id (result=%r)' % (tid, c.get('result')))
+            if tid and tid not in term_ids and tid not in orig_ids and tid not in merged_all:
+                rep.err(cid, p + '.target_id', 'term target %r matches no term id, pending original_id or merged_id (result=%r)' % (tid, c.get('result')))
         elif tt == 'pending':
-            if tid and tid not in pend_ids and tid not in orig_ids:
-                rep.err(cid, p + '.target_id', 'pending target %r matches no pending id or original_id' % tid)
+            if tid and tid not in pend_ids and tid not in orig_ids and tid not in merged_all:
+                rep.err(cid, p + '.target_id', 'pending target %r matches no pending id, original_id or merged_id' % tid)
         elif tt == 'sources':
             if tid != 'sources':
                 rep.err(cid, p + '.target_id', 'sources target must be "sources"')

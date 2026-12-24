@@ -118,17 +118,24 @@ def classify_request(text, explicit=''):
     t = (explicit or '').strip().lower().replace('-', '_').replace(' ', '_')
     m = {'verify': 'verify_mapping', 'verify_mapping': 'verify_mapping', 'check_mapping': 'verify_mapping',
          'mapping_check': 'verify_mapping', 'consistency_check': 'verify_mapping', 'cross_check': 'verify_mapping',
-         'confirm_mapping': 'verify_mapping', 'verification': 'verify_mapping',
+         'confirm_mapping': 'verify_mapping', 'verification': 'verify_mapping', 'mapping': 'verify_mapping',
+         'term_mapping': 'verify_mapping', 'glossary_mapping': 'verify_mapping', 'pair_check': 'verify_mapping',
+         '核对': 'verify_mapping', '核对对应': 'verify_mapping',
          'merge': 'merge_duplicates', 'merge_duplicates': 'merge_duplicates', 'merge_duplicate': 'merge_duplicates',
-         'merge_terms': 'merge_duplicates', 'dedupe_terms': 'merge_duplicates',
+         'merge_terms': 'merge_duplicates', 'dedupe_terms': 'merge_duplicates', '合并': 'merge_duplicates',
+         '合并词形': 'merge_duplicates', '合并重复词形': 'merge_duplicates',
          'dedupe_sources': 'dedupe_sources', 'source_dedupe': 'dedupe_sources', 'dedupe': 'dedupe_sources',
          'deduplicate_sources': 'dedupe_sources', 'source_merge': 'dedupe_sources', 'route_merge': 'dedupe_sources',
+         '同一论文': 'dedupe_sources', '来源去重': 'dedupe_sources', '合并同一论文': 'dedupe_sources',
          'check_boundary': 'check_boundary', 'boundary': 'check_boundary', 'boundary_check': 'check_boundary',
-         'check_boundaries': 'check_boundary', 'usage_boundary': 'check_boundary',
+         'check_boundaries': 'check_boundary', 'usage_boundary': 'check_boundary', '边界': 'check_boundary',
+         '核对边界': 'check_boundary', '边界核对': 'check_boundary',
          'add_term': 'add_term', 'add': 'add_term', 'add_terms': 'add_term', 'new_term': 'add_term', 'add_missing': 'add_term',
+         '新增': 'add_term', '新增术语': 'add_term', '补充术语': 'add_term', '补录': 'add_term',
          'access_impact': 'access_impact', 'access': 'access_impact', 'fulltext': 'access_impact',
          'access_check': 'access_impact', 'access_review': 'access_impact', 'access_restriction': 'access_impact',
-         'fulltext_access': 'access_impact'}
+         'fulltext_access': 'access_impact', '访问影响': 'access_impact', '全文影响': 'access_impact',
+         '未取得全文': 'access_impact'}
     if t in m:
         return m[t]
     for key in sorted(m.keys(), key=len, reverse=True):
@@ -136,10 +143,10 @@ def classify_request(text, explicit=''):
             return m[key]
     s = str(text or '')
     low = s.lower()
+    if any(k in s or k in low for k in ('同一论文', '同一篇', '同一文献', '不同入口', '入口', 'dedupe source', '去重', 'route', '重复来源', '来源重复', 'same paper', 'same work', 'alternate route')):
+        return 'dedupe_sources'
     if any(k in s or k in low for k in ('合并', '重复词形', '重复表达', 'merge', 'duplicate', '同义重复')):
         return 'merge_duplicates'
-    if any(k in s or k in low for k in ('同一论文', '同一文献', '不同入口', '入口', 'dedupe source', '去重', 'route', '重复来源', '来源重复')):
-        return 'dedupe_sources'
     if any(k in s or k in low for k in ('边界', '适用范围', '使用范围', 'boundary')):
         return 'check_boundary'
     if any(k in s or k in low for k in ('新增', '补充', '添加', '补录', 'add term', 'add_term', 'add missing')):

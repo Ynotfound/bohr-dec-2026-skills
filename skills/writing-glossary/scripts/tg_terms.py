@@ -230,11 +230,12 @@ def collect_seeds(brief, rows, requests, srcinfo):
     for i, item in enumerate(U.as_list(concepts)):
         origin = 'brief:concept%d' % (i + 1)
         if isinstance(item, dict):
-            zh = str(U.first(item, ['zh', 'cn', 'chinese', 'term_zh']) or '')
-            en = str(U.first(item, ['en', 'english', 'term_en']) or '')
-            zh = str(U.first(item, ['zh', 'cn', 'chinese', 'term_zh', '中文']) or '')
-            en = str(U.first(item, ['en', 'english', 'term_en', '英文']) or '')
-            label = str(U.first(item, ['label', 'text', 'name', 'term', 'concept', 'title']) or '')
+            zh = str(U.first(item, ['zh', 'cn', 'chinese', 'term_zh', 'zh_name', 'name_zh', 'cn_name',
+                                    'chinese_name', 'term_chinese', '中文', '中文名', '中文术语']) or '')
+            en = str(U.first(item, ['en', 'english', 'term_en', 'en_name', 'name_en', 'en_term',
+                                    'english_name', 'term_english', '英文', '英文名', '英文术语']) or '')
+            label = str(U.first(item, ['label', 'text', 'name', 'term', 'concept', 'title', 'topic', 'theme',
+                                        'subject', '主题', '关键词']) or '')
             if zh or en:
                 _add_seed(seeds, zh, en, origin, 'brief', label)
             elif _seed_from_text(seeds, label, origin, 'brief') == 0:

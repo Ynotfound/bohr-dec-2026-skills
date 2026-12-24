@@ -22,7 +22,8 @@ BRIEF_ALIASES = {
     'concepts': ['concepts', 'concept_list', 'conceptList', 'topics', 'topic_list', 'topicList', 'keywords',
                  'concept_names', 'conceptNames', '候选概念', '概念'],
 }
-BRIEF_KEYS = ['brief', 'task_brief', 'taskBrief', 'brief_path', 'briefPath', 'task_brief_path', 'taskBriefPath']
+BRIEF_KEYS = ['brief', 'task_brief', 'taskBrief', 'brief_path', 'briefPath', 'task_brief_path', 'taskBriefPath',
+              'brief_file', 'briefFile', 'task_brief_file', 'taskBriefFile', 'task_file', 'taskFile', 'task']
 
 
 def _load_brief_file(base, rel, diagnostics):
@@ -641,13 +642,29 @@ def _process_requests(rq_list, terms, pendings, srcinfo, pool, maps, term_ids, p
             else:
                 merged_ids = [tok for tok in rq.get('id_candidates', [])]
                 prior = [c for c in changes if c.get('action') == 'merge_duplicate' and set(c.get('merged_ids', [])) & set(merged_ids)]
+                if not merged_ids:
+                    prior = [c for c in changes if c.get('action') == 'merge_duplicate' and c.get('merged_ids') and c.get('result') in ('merged', 'already_merged')]
                 if prior:
                     c0 = prior[0]
                     extra = [m for m in merged_ids if m != c0['target_id'] and m not in c0.get('merged_ids', [])]
-                    changes.append({'request_id': rqid, 'action': 'merge_duplicate', 'target_type': 'term', 'target_id': c0['target_id'],
-                                    'merged_ids': list(c0.get('merged_ids', [])) + extra,
-                                    'before': {'requested_ids': merged_ids}, 'after': {'merged_into': c0['target_id'], 'status': 'already merged during audit'},
-                                    'reason': 'duplicate already merged by audit; survivor kept stable', 'result': 'already_merged', 'issue_code': 'duplicate_word_form', 'evidence_ids': []})
+                    if not merged_ids:
+                        all_merged = []
+                        for c in prior:
+                            for m in c.get('merged_ids', []):
+                                if m not in all_merged:
+                                    all_merged.append(m)
+                        changes.append({'request_id': rqid, 'action': 'merge_duplicate', 'target_type': 'term', 'target_id': c0['target_id'],
+                                        'merged_ids': all_merged,
+                                        'before': {'requested_ids': [], 'request_text': rq.get('text', '')},
+                                        'after': {'merged_into': c0['target_id'], 'status': 'already merged during audit',
+                                                  'audit_merges': [{'target_id': c['target_id'], 'merged_ids': list(c.get('merged_ids', []))} for c in prior]},
+                                        'reason': 'duplicate word forms already merged by audit; request named no explicit IDs',
+                                        'result': 'already_merged', 'issue_code': 'duplicate_word_form', 'evidence_ids': []})
+                    else:
+                        changes.append({'request_id': rqid, 'action': 'merge_duplicate', 'target_type': 'term', 'target_id': c0['target_id'],
+                                        'merged_ids': list(c0.get('merged_ids', [])) + extra,
+                                        'before': {'requested_ids': merged_ids}, 'after': {'merged_into': c0['target_id'], 'status': 'already merged during audit'},
+                                        'reason': 'duplicate already merged by audit; survivor kept stable', 'result': 'already_merged', 'issue_code': 'duplicate_word_form', 'evidence_ids': []})
                 else:
                     hits = [t for t in terms if t['id'] in merged_ids] + [p for p in pendings if p.get('original_id') in merged_ids or p['id'] in merged_ids]
                     if len(hits) == 1:
@@ -995,6 +1012,10 @@ def run_case(case_path, task_path=None):
         c['blocked'] = T.blocked_from_titles([c.get('zh', ''), c.get('en', '')], srcinfo, blocked)
     concepts = list(clusters)
     for sd, info in conflicts:
+        types = sd.get('origin_types') or []
+        if types and all(t == 'existing' for t in types):
+            diagnostics.append('existing row seed %s / %s conflicts with source glosses; resolved by row audit' % (sd.get('zh', ''), sd.get('en', '')))
+            continue
         c = T.seed_concept(sd, units)
         c['conflict'] = info
         c['blocked'] = T.blocked_from_titles([sd.get('zh', ''), sd.get('en', '')], srcinfo)

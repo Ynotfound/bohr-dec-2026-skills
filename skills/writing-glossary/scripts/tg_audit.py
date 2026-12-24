@@ -112,20 +112,25 @@ def select_evidence(combined, def_ev, bound_ev, limit=8):
     return picked
 
 
-def build_aliases(c, row, zh, en):
+def build_aliases(c, row, zh, en, drop=None):
     zk, ek = U.norm_zh(zh), U.norm_en(en)
     cands = list(c.get('aliases', [])) + list(c.get('acronyms', []))
     if row is not None:
         cands = list(row.get('aliases', [])) + cands + [row.get('zh', ''), row.get('en', '')]
+    drop_zh, drop_en = (drop or ((), ()))
     out = []
     for a in cands:
         a = (a or '').strip()
         if not a or a == zh or a == en:
             continue
-        if U.has_han(a) and U.norm_zh(a) == zk:
-            continue
-        if (not U.has_han(a)) and U.norm_en(a) == ek:
-            continue
+        if U.has_han(a):
+            ka = U.norm_zh(a)
+            if ka == zk or ka in drop_zh:
+                continue
+        else:
+            ka = U.norm_en(a)
+            if ka == ek or ka in drop_en:
+                continue
         if a not in out:
             out.append(a)
     return out
@@ -143,7 +148,7 @@ def _term_eligible(r):
     return True
 
 
-def make_term(c, zh, en, row, decision, combined, row_issues, subfield, origin):
+def make_term(c, zh, en, row, decision, combined, row_issues, subfield, origin, drop=None):
     pool_ev = [r for r in _ev_dedupe(combined) if _term_eligible(r)]
     def_ev = decision.get('definition_ev')
     def_text = ''
@@ -190,20 +195,20 @@ def make_term(c, zh, en, row, decision, combined, row_issues, subfield, origin):
         'definition_evidence_ref': def_ev,
         'boundary': boundary, 'boundary_source': boundary_source, 'boundary_unspecified': boundary_unspecified,
         'boundary_evidence_ref': bound_ev,
-        'aliases': build_aliases(c, row, zh, en), 'acronyms': sorted(set(c.get('acronyms', []))),
+        'aliases': build_aliases(c, row, zh, en, drop), 'acronyms': sorted(set(c.get('acronyms', []))),
         'evidence_refs': ev_refs, 'status': 'collected', 'review_status': 'pending_review',
         'origin': origin, 'audit_issues': row_issues,
         'source_note': (row.get('provenance', '') if row else ''),
     }
 
 
-def make_pending(c, zh, en, row, decision, combined, row_issues, subfield, source_refs):
+def make_pending(c, zh, en, row, decision, combined, row_issues, subfield, source_refs, drop=None):
     evs = select_evidence(combined, None, None, limit=6) if combined else []
     return {
         'concept': c, 'original_id': row['id'] if row is not None else '',
         'zh': zh, 'en': en, 'zh_key': U.norm_zh(zh), 'en_key': U.norm_en(en),
         'subfield': subfield or (row.get('subfield', '') if row else ''),
-        'aliases': build_aliases(c, row, zh, en),
+        'aliases': build_aliases(c, row, zh, en, drop),
         'reason': decision.get('reason') or 'not_in_materials',
         'reason_detail': decision.get('reason_detail') or '',
         'suggested_action': decision.get('suggested_action') or '',
@@ -225,6 +230,31 @@ def _find_gloss_ref(c, zh, en):
     return None
 
 
+def _row_fix(row, maps):
+    """Effective mapping for an old row plus concept_mismatch metadata when sources contradict it."""
+    zh, en = row['zh'], row['en']
+    status = mapping_status(zh, en, maps)
+    if status not in ('mismatch_zh', 'mismatch_en'):
+        return {'zh': zh, 'en': en, 'fix': None, 'ambiguous': None}
+    zk, ek = U.norm_zh(zh), U.norm_en(en)
+    if status == 'mismatch_zh':
+        cands = sorted(maps['full'].get(zk, {}).values()) if zk else []
+        zh_c = zh
+        en_c = cands[0] if len(cands) == 1 else en
+    else:
+        cands = sorted(maps['full_rev'].get(ek, {}).values()) if ek else []
+        zh_c = cands[0] if len(cands) == 1 else zh
+        en_c = en
+    if len(cands) == 1:
+        fix = {'resolved': True, 'before': {'zh': zh, 'en': en}, 'after': {'zh': zh_c, 'en': en_c},
+               'detail': 'existing mapping %s / %s unsupported; full-text gloss indicates %s / %s' % (zh, en, zh_c, en_c)}
+        return {'zh': zh_c, 'en': en_c, 'fix': fix, 'ambiguous': None}
+    ambiguous = list(cands)
+    fix = {'resolved': False, 'before': {'zh': zh, 'en': en}, 'after': None,
+           'detail': 'existing mapping %s / %s conflicts with several source glosses: %s' % (zh, en, ', '.join(ambiguous))}
+    return {'zh': zh, 'en': en, 'fix': fix, 'ambiguous': ambiguous}
+
+
 def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
     issues = []
     changes = []
@@ -234,20 +264,28 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
         c.setdefault('old_rows', [])
         c.setdefault('blocked', [])
         c.setdefault('aliases', [])
+    row_eff = {r['id']: _row_fix(r, maps) for r in rows}
     for row in rows:
-        zk, ek = U.norm_zh(row['zh']), U.norm_en(row['en'])
-        cand = None
+        ef = row_eff[row['id']]
+        zk, ek = U.norm_zh(ef['zh']), U.norm_en(ef['en'])
+        if not zk and not ek:
+            issues.append({'row_id': row['id'], 'code': 'empty_row', 'detail': 'existing row has neither zh nor en'})
+            continue
+        both, zh_hits, en_hits = [], [], []
         for c in concepts:
-            if (zk and zk == c.get('zh_key')) or (ek and ek == c.get('en_key')):
-                cand = c
-                break
+            zmatch = bool(zk and zk == c.get('zh_key'))
+            ematch = bool(ek and ek == c.get('en_key'))
+            if zmatch and ematch:
+                both.append(c)
+            elif zmatch:
+                zh_hits.append(c)
+            elif ematch:
+                en_hits.append(c)
+        cand = (both or zh_hits or en_hits or [None])[0]
         if cand is None:
-            if not zk and not ek:
-                issues.append({'row_id': row['id'], 'code': 'empty_row', 'detail': 'existing row has neither zh nor en'})
-                continue
-            cand = {'zh': row['zh'], 'en': row['en'], 'zh_key': zk, 'en_key': ek, 'aliases': [], 'acronyms': [],
+            cand = {'zh': ef['zh'], 'en': ef['en'], 'zh_key': zk, 'en_key': ek, 'aliases': [], 'acronyms': [],
                     'gloss_edges': [], 'seeds': [], 'seed_only': True, 'refs': [], 'blocked': [], 'old_rows': []}
-            cand['blocked'] = T.blocked_from_titles([row['zh'], row['en']], srcinfo)
+            cand['blocked'] = T.blocked_from_titles([ef['zh'], ef['en']], srcinfo)
             cand['_units'] = []
             cand['evidence'] = []
             concepts.append(cand)
@@ -267,8 +305,8 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
         for i in range(len(rows_c)):
             for j in range(i + 1, len(rows_c)):
                 a, b = rows_c[i], rows_c[j]
-                za, zb = U.norm_zh(a['zh']), U.norm_zh(b['zh'])
-                ea, eb = U.norm_en(a['en']), U.norm_en(b['en'])
+                za, zb = U.norm_zh(row_eff[a['id']]['zh']), U.norm_zh(row_eff[b['id']]['zh'])
+                ea, eb = U.norm_en(row_eff[a['id']]['en']), U.norm_en(row_eff[b['id']]['en'])
                 if (za and za == zb) or (ea and ea == eb):
                     ra, rb = find(a['id']), find(b['id'])
                     if ra != rb:
@@ -276,8 +314,24 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
         comps = {}
         for r in rows_c:
             comps.setdefault(find(r['id']), []).append(r)
+        drop_zh, drop_en = set(), set()
+        for oc in concepts:
+            if oc is c:
+                continue
+            if oc.get('zh_key'):
+                drop_zh.add(oc['zh_key'])
+            if oc.get('en_key'):
+                drop_en.add(oc['en_key'])
+        drop = (drop_zh, drop_en)
+
+        def rank_key(r):
+            ef = row_eff[r['id']]
+            fx = ef['fix']
+            penalty = 1 if (fx is not None and fx['resolved']) else 0
+            return (penalty, RANK.get(mapping_status(ef['zh'], ef['en'], maps), 4), r['id'])
+
         for key in sorted(comps, key=lambda k: min(r['id'] for r in comps[k])):
-            grp = sorted(comps[key], key=lambda r: (RANK.get(mapping_status(r['zh'], r['en'], maps), 4), r['id']))
+            grp = sorted(comps[key], key=rank_key)
             surv, others = grp[0], grp[1:]
             row_issues = []
             comp_ev_ids = []
@@ -285,46 +339,64 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
                 for eid in r['evidence_ids']:
                     if eid not in comp_ev_ids:
                         comp_ev_ids.append(eid)
+            surv_ef = row_eff[surv['id']]
+            fs = surv_ef['fix']
+            old_zh, old_en = surv['zh'], surv['en']
+            zh, en = surv_ef['zh'], surv_ef['en']
+            if fs is not None and fs['resolved']:
+                zh = c['zh'] if U.norm_zh(zh) == c.get('zh_key') else zh
+                en = c['en'] if U.norm_en(en) == c.get('en_key') else en
+            ambiguous = surv_ef['ambiguous'] if (fs is not None and not fs['resolved']) else None
+            if fs is not None:
+                if fs['resolved']:
+                    row_issues.append({'row_id': surv['id'], 'code': 'concept_mismatch',
+                                       'detail': 'existing mapping %s / %s unsupported; full-text gloss indicates %s / %s' % (old_zh, old_en, zh, en),
+                                       'before': {'zh': old_zh, 'en': old_en},
+                                       'after': {'zh': zh, 'en': en}, 'resolved': True})
+                    gref = _find_gloss_ref(c, zh, en)
+                    changes.append({'action': 'correct_mapping', 'target_type': 'term', 'target_id': surv['id'],
+                                    'before': {'zh': old_zh, 'en': old_en}, 'after': {'zh': zh, 'en': en},
+                                    'reason': 'full-text gloss pairs %s with %s; old mapping contradicted by evidence' % (zh, en),
+                                    'result': 'corrected', 'issue_code': 'concept_mismatch', 'request_id': '',
+                                    'evidence_refs': [gref] if gref else []})
+                else:
+                    row_issues.append({'row_id': surv['id'], 'code': 'concept_mismatch',
+                                       'detail': fs['detail'], 'resolved': False})
+            status = mapping_status(zh, en, maps)
             if others:
                 for other in others:
+                    oef = row_eff[other['id']]
+                    ofix = oef['fix']
+                    ofixed = bool(ofix is not None and ofix['resolved'])
+                    if ofixed:
+                        ozh, oen = oef['zh'], oef['en']
+                        ozh = c['zh'] if U.norm_zh(ozh) == c.get('zh_key') else ozh
+                        oen = c['en'] if U.norm_en(oen) == c.get('en_key') else oen
+                        row_issues.append({'row_id': other['id'], 'code': 'concept_mismatch',
+                                           'detail': 'existing mapping %s / %s unsupported; full-text gloss indicates %s / %s' % (other['zh'], other['en'], ozh, oen),
+                                           'before': {'zh': other['zh'], 'en': other['en']},
+                                           'after': {'zh': ozh, 'en': oen},
+                                           'resolved': True, 'merged_into': surv['id']})
+                        ogref = _find_gloss_ref(c, ozh, oen)
+                        changes.append({'action': 'correct_mapping', 'target_type': 'term', 'target_id': other['id'],
+                                        'before': {'zh': other['zh'], 'en': other['en']},
+                                        'after': {'zh': ozh, 'en': oen},
+                                        'reason': 'full-text gloss pairs %s with %s; old mapping contradicted by evidence' % (ozh, oen),
+                                        'result': 'corrected', 'issue_code': 'concept_mismatch', 'request_id': '',
+                                        'evidence_refs': [ogref] if ogref else []})
                     iss = {'row_id': other['id'], 'code': 'duplicate_word_form',
                            'detail': 'duplicate word form of %s; merged into %s' % (surv['id'], surv['id']), 'merged_into': surv['id']}
                     row_issues.append(iss)
-                    for a in [other['zh'], other['en']] + list(other.get('aliases', [])):
+                    alias_src = [ozh, oen] if ofixed else [other['zh'], other['en']]
+                    for a in alias_src + list(other.get('aliases', [])):
                         if a and a not in c['aliases']:
                             c['aliases'].append(a)
                     changes.append({'action': 'merge_duplicate', 'target_type': 'term', 'target_id': surv['id'],
                                     'merged_ids': [other['id']],
                                     'before': {'survivor_id': surv['id'], 'merged_id': other['id'], 'merged_zh': other['zh'], 'merged_en': other['en']},
-                                    'after': {'merged_into': surv['id'], 'aliases_added': [a for a in [other['zh'], other['en']] if a and a not in (surv['zh'], surv['en'])]},
-                                    'reason': 'duplicate word form (same normalized zh or en key)', 'result': 'merged',
-                                    'issue_code': 'duplicate_word_form', 'request_id': '', 'evidence_refs': []})
-            zh, en = surv['zh'], surv['en']
-            status = mapping_status(zh, en, maps)
-            ambiguous = None
-            if status in ('mismatch_zh', 'mismatch_en'):
-                zk, ek = U.norm_zh(zh), U.norm_en(en)
-                cands = sorted(maps['full'][zk].values()) if status == 'mismatch_zh' else sorted(maps['full_rev'][ek].values())
-                if len(cands) == 1:
-                    new_en = cands[0] if status == 'mismatch_zh' else en
-                    new_zh = cands[0] if status == 'mismatch_en' else zh
-                    c_zh = c['zh'] if U.norm_zh(new_zh) == c.get('zh_key') else new_zh
-                    c_en = c['en'] if U.norm_en(new_en) == c.get('en_key') else new_en
-                    row_issues.append({'row_id': surv['id'], 'code': 'concept_mismatch',
-                                       'detail': 'existing mapping %s / %s unsupported; full-text gloss indicates %s / %s' % (zh, en, c_zh, c_en),
-                                       'before': {'zh': zh, 'en': en}, 'after': {'zh': c_zh, 'en': c_en}, 'resolved': True})
-                    gref = _find_gloss_ref(c, c_zh, c_en)
-                    changes.append({'action': 'correct_mapping', 'target_type': 'term', 'target_id': surv['id'],
-                                    'before': {'zh': zh, 'en': en}, 'after': {'zh': c_zh, 'en': c_en},
-                                    'reason': 'full-text gloss pairs %s with %s; old mapping contradicted by evidence' % (c_zh, c_en),
-                                    'result': 'corrected', 'issue_code': 'concept_mismatch', 'request_id': '',
-                                    'evidence_refs': [gref] if gref else []})
-                    zh, en = c_zh, c_en
-                    status = mapping_status(zh, en, maps)
-                else:
-                    ambiguous = cands
-                    row_issues.append({'row_id': surv['id'], 'code': 'concept_mismatch',
-                                       'detail': 'existing mapping %s / %s conflicts with several source glosses: %s' % (zh, en, ', '.join(cands)), 'resolved': False})
+                                    'after': {'merged_into': surv['id'], 'aliases_added': [a for a in alias_src if a and a not in (surv['zh'], surv['en'])]},
+                                    'reason': 'duplicate word form after mapping correction (same normalized zh or en key)' if ofixed else 'duplicate word form (same normalized zh or en key)',
+                                    'result': 'merged', 'issue_code': 'duplicate_word_form', 'request_id': '', 'evidence_refs': []})
             valid_old, dropped, missing_refs = [], [], []
             for eid in comp_ev_ids:
                 rec = old_ev_records.get(eid)
@@ -374,7 +446,7 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
                         if b not in c['blocked']:
                             c['blocked'].append(b)
             decision = T.decide(c, combined)
-            if ambiguous:
+            if ambiguous is not None:
                 decision = {'outcome': 'pending', 'reason': 'concept_mismatch',
                             'reason_detail': 'existing mapping conflicts with several full-text source glosses: ' + ', '.join(ambiguous),
                             'suggested_action': 'choose the intended mapping and confirm against the quoted gloss sentences',
@@ -390,9 +462,9 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
                             'suggested_action': 'supply the missing-language form with a source',
                             'basis': '', 'definition_ev': None, 'boundary_ev': None}
             if decision['outcome'] == 'collected':
-                terms.append(make_term(c, zh, en, surv, decision, combined, row_issues, subfield, 'existing'))
+                terms.append(make_term(c, zh, en, surv, decision, combined, row_issues, subfield, 'existing', drop))
             else:
-                pendings.append(make_pending(c, zh, en, surv, decision, combined, row_issues, subfield, list(c.get('blocked', []))))
+                pendings.append(make_pending(c, zh, en, surv, decision, combined, row_issues, subfield, list(c.get('blocked', [])), drop))
                 if surv.get('status') == 'collected':
                     changes.append({'action': 'move_to_pending', 'target_type': 'pending', 'target_id': surv['id'], 'original_id': surv['id'],
                                     'before': {'status': 'collected'}, 'after': {'status': 'pending', 'reason': decision['reason']},

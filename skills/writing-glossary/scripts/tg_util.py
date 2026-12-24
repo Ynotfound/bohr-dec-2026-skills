@@ -255,7 +255,7 @@ def as_list(v):
 
 
 REF_KEYS = ('path', 'file', 'file_path', 'filepath', 'filename', 'href', 'ref', 'card', 'local_path', 'source')
-NESTED_KEYS = ('inputs', 'input', 'materials', 'files', 'paths', 'documents', 'attachments', 'resources', 'data', 'case')
+NESTED_KEYS = ('inputs', 'input', 'materials', 'files', 'paths', 'documents', 'attachments', 'resources', 'data', 'case', 'task')
 META_KEYS = {'note', 'notes', 'description', 'label', 'type', 'kind', 'role', 'id', 'name', 'title', 'format', 'optional', 'required'}
 
 

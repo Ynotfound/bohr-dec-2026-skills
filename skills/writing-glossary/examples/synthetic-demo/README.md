@@ -13,6 +13,6 @@ Counts in this example: 7 terms, 3 pending items, 7 sources (8 raw entries,
 Self-check: ok = True, checks_run = 15, passed = 15, failed = 0.
 
 Files:
-- result.json: complete result object, including verification report, run_log, baseline, uncertainty
+- result.json: complete result object, including verification report, run_log, baseline, library_info, uncertainty
 - terms.json / pending.json / sources.json / evidence.json / changes.json / run-log.json: side files identical to the matching keys of result.json
-- summary.md: human-readable summary with 术语表 / 待补证表 / 来源卡 / 变更记录 / 不确定性与未完成项
+- summary.md: human-readable summary with 术语表 / 待补证表 / 来源卡 / 变更记录 / 既有词库资源说明 / 不确定性与未完成项

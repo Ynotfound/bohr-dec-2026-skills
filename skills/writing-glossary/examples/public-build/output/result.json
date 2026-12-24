@@ -1,0 +1,859 @@
+{
+  "case_id": "public-build-hard-carbon",
+  "title": "钠离子电池硬碳负极表征术语表（虚构示例，build 模式公开建表任务）",
+  "fictional": true,
+  "note": "全部文献、作者、DOI 与实验数据均为虚构样例，仅用于演示 build 模式的公开建表输入与输出契约；自造样例，不代表官方评分。",
+  "mode": "build",
+  "brief": {
+    "path": "brief.json"
+  },
+  "sources": [
+    {
+      "id": "S1",
+      "work_key": "doi:10.5555/fict-hc-001",
+      "title": "硬碳负极储钠行为表征方法（虚构示例）",
+      "authors": [
+        "虚构作者甲"
+      ],
+      "year": "2023",
+      "language": "zh",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.5555/fict-hc-001",
+      "url": "",
+      "provenance": "",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "引言",
+        "术语定义"
+      ],
+      "readable_text_chars": 284,
+      "routes": [],
+      "raw_ids": [
+        "S1"
+      ]
+    },
+    {
+      "id": "S2",
+      "work_key": "doi:10.5555/fict-hc-002",
+      "title": "硬碳负极首效测试规范（虚构示例）",
+      "authors": [
+        "虚构作者乙"
+      ],
+      "year": "2022",
+      "language": "zh",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.5555/fict-hc-002",
+      "url": "",
+      "provenance": "",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "测试流程"
+      ],
+      "readable_text_chars": 88,
+      "routes": [
+        {
+          "id": "S5",
+          "access": "metadata_only",
+          "url": "https://example.invalid/fict-hc-002"
+        }
+      ],
+      "raw_ids": [
+        "S2",
+        "S5"
+      ]
+    },
+    {
+      "id": "S3",
+      "work_key": "doi:10.5555/fict-hc-003",
+      "title": "钠离子扩散系数测试方法（虚构示例）",
+      "authors": [
+        "虚构作者丙"
+      ],
+      "year": "2021",
+      "language": "zh",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.5555/fict-hc-003",
+      "url": "",
+      "provenance": "",
+      "access": "abstract_only",
+      "access_inferred": false,
+      "section_locators": [
+        "Abstract"
+      ],
+      "readable_text_chars": 62,
+      "routes": [],
+      "raw_ids": [
+        "S3"
+      ]
+    },
+    {
+      "id": "S4",
+      "work_key": "title:实验笔记比表面积估算虚构",
+      "title": "实验笔记：比表面积估算（虚构）",
+      "authors": [
+        "虚构记录人"
+      ],
+      "year": "2024",
+      "language": "zh",
+      "kind": "note",
+      "academic": false,
+      "doi": "",
+      "url": "",
+      "provenance": "",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "实验笔记：比表面积估算（虚构）"
+      ],
+      "readable_text_chars": 55,
+      "routes": [],
+      "raw_ids": [
+        "S4"
+      ]
+    },
+    {
+      "id": "S6",
+      "work_key": "doi:10.5555/fict-hc-006",
+      "title": "Pore size distribution of hard carbon anodes (fictional example)",
+      "authors": [
+        "Fictional Author D"
+      ],
+      "year": "2020",
+      "language": "en",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.5555/fict-hc-006",
+      "url": "",
+      "provenance": "",
+      "access": "access_failed",
+      "access_inferred": false,
+      "section_locators": [],
+      "readable_text_chars": 0,
+      "routes": [],
+      "raw_ids": [
+        "S6"
+      ]
+    }
+  ],
+  "skill": {
+    "name": "writing-glossary",
+    "version": "1.0.0",
+    "language": "zh-en"
+  },
+  "status": "ok",
+  "domain": "钠离子电池硬碳负极表征（虚构示例）",
+  "scope": {
+    "domain": "钠离子电池硬碳负极表征（虚构示例）",
+    "subfield": "电化学表征",
+    "target_count": 4,
+    "concepts": [
+      "储钠容量（sodium storage capacity）",
+      "平台区（plateau region）",
+      "斜坡区（sloping region）",
+      "首次库仑效率（initial Coulombic efficiency，ICE）",
+      "闭孔（closed pore）",
+      "孔径分布（pore size distribution）",
+      "钠离子扩散系数（sodium diffusion coefficient）"
+    ]
+  },
+  "terms": [
+    {
+      "id": "TERM-0001",
+      "zh": "储钠容量",
+      "en": "sodium storage capacity",
+      "subfield": "电化学表征",
+      "definition": "单位质量硬碳负极可逆储存的钠离子所对应的电荷量",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EV-007",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EV-007"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "new",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "TERM-0002",
+      "zh": "平台区",
+      "en": "plateau region",
+      "subfield": "电化学表征",
+      "definition": "恒流放电曲线中电压变化平缓的区段",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EV-003",
+      "boundary": "本文中平台区仅指低电位区段",
+      "boundary_source": "quote",
+      "boundary_unspecified": false,
+      "boundary_evidence_id": "EV-004",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EV-003",
+        "EV-004",
+        "EV-005"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "new",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "TERM-0003",
+      "zh": "斜坡区",
+      "en": "sloping region",
+      "subfield": "电化学表征",
+      "definition": "放电曲线中电压随容量下降较快的区段",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EV-006",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EV-006"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "new",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "TERM-0004",
+      "zh": "首次库仑效率",
+      "en": "initial Coulombic efficiency",
+      "subfield": "电化学表征",
+      "definition": "首次放电容量与首次充电容量之比",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EV-001",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [
+        "ICE"
+      ],
+      "acronyms": [
+        "ICE"
+      ],
+      "evidence_ids": [
+        "EV-001",
+        "EV-002"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "new",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    }
+  ],
+  "pending": [
+    {
+      "id": "PEND-001",
+      "zh": "孔径分布",
+      "en": "pore size distribution",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "access_failed",
+      "reason_detail": "no readable evidence; referenced source(s) S6=access_failed",
+      "suggested_action": "retry access to the referenced source; do not quote from title or metadata only",
+      "evidence_ids": [],
+      "source_refs": [
+        {
+          "id": "S6",
+          "access": "access_failed"
+        }
+      ],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "PEND-002",
+      "zh": "比表面积",
+      "en": "specific surface area",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "no_academic_source",
+      "reason_detail": "evidence only from non-academic sources: S4",
+      "suggested_action": "find an academic source with a verifiable quote",
+      "evidence_ids": [
+        "EV-010"
+      ],
+      "source_refs": [],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "PEND-003",
+      "zh": "钠离子扩散系数",
+      "en": "sodium diffusion coefficient",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "abstract_only",
+      "reason_detail": "evidence limited to abstract-level material: S3",
+      "suggested_action": "obtain and read the full text",
+      "evidence_ids": [
+        "EV-009"
+      ],
+      "source_refs": [],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "PEND-004",
+      "zh": "闭孔",
+      "en": "closed pore",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "gloss_without_definition",
+      "reason_detail": "bilingual gloss in one full-text academic source (S1) but no definition cue and no second work",
+      "suggested_action": "locate a definition sentence or a second independent source",
+      "evidence_ids": [
+        "EV-008"
+      ],
+      "source_refs": [],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    }
+  ],
+  "evidence": [
+    {
+      "id": "EV-001",
+      "source_id": "S1",
+      "locator": "术语定义#s5",
+      "quote": "首次库仑效率（initial Coulombic efficiency，ICE）是指首次放电容量与首次充电容量之比。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0004"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-002",
+      "source_id": "S2",
+      "locator": "测试流程#s1",
+      "quote": "首次库仑效率（initial Coulombic efficiency）的测试需在恒温条件下完成。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0004"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-003",
+      "source_id": "S1",
+      "locator": "术语定义#s2",
+      "quote": "平台区（plateau region）是指恒流放电曲线中电压变化平缓的区段。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0002"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-004",
+      "source_id": "S1",
+      "locator": "术语定义#s3",
+      "quote": "本文中平台区仅指低电位区段。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "usage",
+      "is_gloss": false,
+      "definition_cue": "",
+      "boundary_cue": "仅指",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0002"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-005",
+      "source_id": "S2",
+      "locator": "测试流程#s2",
+      "quote": "平台区（plateau region）的容量占比通常用于区分吸附与插层机制。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0002"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-006",
+      "source_id": "S1",
+      "locator": "术语定义#s4",
+      "quote": "斜坡区（sloping region）是指放电曲线中电压随容量下降较快的区段。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0003"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-007",
+      "source_id": "S1",
+      "locator": "术语定义#s1",
+      "quote": "储钠容量（sodium storage capacity）是指单位质量硬碳负极可逆储存的钠离子所对应的电荷量。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "TERM-0001"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EV-008",
+      "source_id": "S1",
+      "locator": "术语定义#s6",
+      "quote": "在部分样品中可观察到闭孔（closed pore）结构，它会影响低电位区段的容量贡献。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": [
+        "PEND-004"
+      ]
+    },
+    {
+      "id": "EV-009",
+      "source_id": "S3",
+      "locator": "Abstract#s1",
+      "quote": "钠离子扩散系数（sodium diffusion coefficient）通常由恒电流间歇滴定法估算，其数值随荷电状态变化。",
+      "read_scope": "abstract",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": [
+        "PEND-003"
+      ]
+    },
+    {
+      "id": "EV-010",
+      "source_id": "S4",
+      "locator": "实验笔记：比表面积估算（虚构）#s1",
+      "quote": "实验笔记：比表面积（specific surface area）通常按单位质量材料的表面积估算，此处仅作记录。",
+      "read_scope": "full_text",
+      "academic": false,
+      "kind": "note",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": [
+        "PEND-002"
+      ]
+    }
+  ],
+  "changes": [],
+  "audit_issues": [],
+  "library_info": {
+    "present": false,
+    "library_file": "",
+    "provenance_file": "",
+    "version": "",
+    "source": "",
+    "usage": "",
+    "description": "",
+    "rows_total": 0,
+    "rows_digest": "",
+    "original_rows": [],
+    "row_provenance_records": 0,
+    "kept_existing_terms": 0,
+    "pending_from_existing": 0,
+    "merged_existing_ids": [],
+    "new_terms": 4,
+    "request_terms": 0,
+    "pending_new": 4,
+    "usage_note": "原表行按所读来源复核：证据充分者保留原 ID 并标注 origin=existing；证据不足者移入待补证表并保留 original_id；新增与请求新增分别标注 origin=new/request；原表内容完整保存在 original_rows，修改前后值见 changes。"
+  },
+  "run_log": {
+    "skill": "writing-glossary",
+    "version": "1.0.0",
+    "case_id": "public-build-hard-carbon",
+    "mode": "build",
+    "mode_source": "declared",
+    "deterministic": true,
+    "offline": true,
+    "third_party": false,
+    "python": "3.10+",
+    "inputs": {
+      "case_file": "input.json",
+      "task_file": false,
+      "brief": "brief.json",
+      "existing_library": "",
+      "provenance": "",
+      "existing_evidence": "",
+      "change_requests": "",
+      "sources_raw": 6,
+      "sources_merged": 5
+    },
+    "steps": [
+      {
+        "step": 1,
+        "action": "read_inputs",
+        "detail": "normalized brief, sources, existing library, existing evidence, change requests"
+      },
+      {
+        "step": 2,
+        "action": "extract_glosses",
+        "detail": "9 bilingual gloss pairs extracted from readable sources"
+      },
+      {
+        "step": 3,
+        "action": "cluster_terms",
+        "detail": "8 concepts clustered; 0 seed conflicts"
+      },
+      {
+        "step": 4,
+        "action": "audit_existing",
+        "detail": "0 old rows audited; 0 audit issues"
+      },
+      {
+        "step": 5,
+        "action": "decide_inclusion",
+        "detail": "4 terms collected; 4 pending"
+      },
+      {
+        "step": 6,
+        "action": "maintain_requests",
+        "detail": "0 change requests processed"
+      },
+      {
+        "step": 7,
+        "action": "verify_and_write",
+        "detail": "verification report and artifacts written"
+      }
+    ],
+    "counts": {
+      "terms": 4,
+      "pending": 4,
+      "sources": 5,
+      "evidence": 10,
+      "changes": 0,
+      "audit_issues": 0,
+      "gloss_pairs": 9,
+      "target_count": 4,
+      "target_met": true
+    },
+    "tools_used": [
+      "scripts/tg_cli.py build",
+      "tg_util",
+      "tg_sources",
+      "tg_terms",
+      "tg_ops",
+      "tg_audit",
+      "tg_engine",
+      "tg_verify"
+    ],
+    "unfinished": [
+      "merged routes of S2: S5"
+    ]
+  },
+  "summary_md": "# 术语库结果摘要 · public-build-hard-carbon\n\n- 领域：钠离子电池硬碳负极表征（虚构示例） / 电化学表征\n- 模式：build；状态：ok；目标条数：4；实际收录：4；待补证：4\n- 提示：definition 为原文定义句的抽取子句或旧表继承文本，未改写；collected 表示整理者收录，专家复核状态见 review_status。\n\n## 术语表（collected）\n\n| ID | 中文 | English | 子方向 | 定义依据 | 证据数 | 边界来源 | 复核 |\n| --- | --- | --- | --- | --- | ---: | --- | --- |\n| TERM-0001 | 储钠容量 | sodium storage capacity | 电化学表征 | explicit_definition | 1 | none | pending_review |\n| TERM-0002 | 平台区 | plateau region | 电化学表征 | explicit_definition | 3 | quote | pending_review |\n| TERM-0003 | 斜坡区 | sloping region | 电化学表征 | explicit_definition | 1 | none | pending_review |\n| TERM-0004 | 首次库仑效率 | initial Coulombic efficiency | 电化学表征 | explicit_definition | 2 | none | pending_review |\n\n## 待补证表（pending）\n\n| ID | 中文 | English | 原因 | 原 ID | 说明 |\n| --- | --- | --- | --- | --- | --- |\n| PEND-001 | 孔径分布 | pore size distribution | access_failed |  | no readable evidence; referenced source(s) S6=access_failed |\n| PEND-002 | 比表面积 | specific surface area | no_academic_source |  | evidence only from non-academic sources: S4 |\n| PEND-003 | 钠离子扩散系数 | sodium diffusion coefficient | abstract_only |  | evidence limited to abstract-level material: S3 |\n| PEND-004 | 闭孔 | closed pore | gloss_without_definition |  | bilingual gloss in one full-text academic source (S1) but no definition cue and no second work |\n\n## 来源卡与阅读范围\n\n| 来源 | 题名 | 语言 | 类型 | 访问状态 | 路由 |\n| --- | --- | --- | --- | --- | --- |\n| S1 | 硬碳负极储钠行为表征方法（虚构示例） | zh | journal | full_text | - |\n| S2 | 硬碳负极首效测试规范（虚构示例） | zh | journal | full_text | S5 |\n| S3 | 钠离子扩散系数测试方法（虚构示例） | zh | journal | abstract_only | - |\n| S4 | 实验笔记：比表面积估算（虚构） | zh | note | full_text | - |\n| S6 | Pore size distribution of hard carbon anodes (fictional example) | en | journal | access_failed | - |\n\n## 变更记录（changes）\n\n（无）\n\n## 未完成与诊断\n\n- merged routes of S2: S5\n\n## 既有词库资源说明\n\n- 本次未提供既有词库；全部词条与待补证均为新增。\n\n## 统计\n\n- terms：4\n- pending：4\n- sources：5\n- evidence：10\n- changes：0\n- audit_issues：0\n- gloss_pairs：9\n",
+  "baseline": {
+    "naive": {
+      "collected": 7,
+      "grounded": 4,
+      "old_ids_retained": 0,
+      "sources_counted": 6,
+      "pending": 0,
+      "verifiable_quotes_with_locator": 0,
+      "sentences_found": 7,
+      "pending_items_wrongly_collected": 3
+    },
+    "skill": {
+      "collected": 4,
+      "grounded": 4,
+      "old_ids_retained": 0,
+      "sources_counted": 5,
+      "pending": 4,
+      "verifiable_quotes_with_locator": 4,
+      "pending_items_wrongly_collected": 0,
+      "changes_recorded": 0
+    },
+    "old_rows_total": 0,
+    "pending_total": 4,
+    "note": "naive baseline = gloss and seed grep without access or definition checks; dedupe overwrites older IDs; no pending table; rubric recomputed on the same inputs; self-test only"
+  },
+  "uncertainty": {
+    "unfinished": [
+      "merged routes of S2: S5"
+    ],
+    "human_review": [
+      {
+        "target": "TERM-0001",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      },
+      {
+        "target": "TERM-0003",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      },
+      {
+        "target": "TERM-0004",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      }
+    ],
+    "diagnostics": [
+      "merged routes of S2: S5"
+    ],
+    "notes": [
+      "collected means curated by the skill; expert review status is recorded separately in review_status",
+      "definitions are clauses extracted from quoted source sentences or inherited from the old table; they are not paraphrased",
+      "offline run: only provided materials were read; no network search was performed"
+    ],
+    "suspended_requests": [],
+    "scope": {
+      "domain": "钠离子电池硬碳负极表征（虚构示例）",
+      "subfield": "电化学表征",
+      "concepts_declared": 7
+    },
+    "target_count": 4
+  },
+  "contract_preserved": {
+    "sources": {
+      "path": "sources.json"
+    }
+  },
+  "verification": {
+    "ok": true,
+    "skill": "writing-glossary",
+    "checks_run": 15,
+    "passed": 15,
+    "failed": 0,
+    "errors": [],
+    "warnings": [],
+    "checks": [
+      {
+        "id": "V01",
+        "name": "case_fields_preserved",
+        "status": "pass",
+        "errors": 0,
+        "note": "7 raw fields checked"
+      },
+      {
+        "id": "V02",
+        "name": "case_id_present",
+        "status": "pass",
+        "errors": 0,
+        "note": "case_id=public-build-hard-carbon"
+      },
+      {
+        "id": "V03",
+        "name": "required_sections",
+        "status": "pass",
+        "errors": 0,
+        "note": ""
+      },
+      {
+        "id": "V04",
+        "name": "unique_ids",
+        "status": "pass",
+        "errors": 0,
+        "note": " terms=4 pending=4 evidence=10 sources=5 changes=0"
+      },
+      {
+        "id": "V05",
+        "name": "term_fields_and_evidence",
+        "status": "pass",
+        "errors": 0,
+        "note": "4 terms checked"
+      },
+      {
+        "id": "V06",
+        "name": "evidence_records",
+        "status": "pass",
+        "errors": 0,
+        "note": "10 evidence records, verbatim checked"
+      },
+      {
+        "id": "V07",
+        "name": "citations_are_grounded",
+        "status": "pass",
+        "errors": 0,
+        "note": "checked citations of 4 terms"
+      },
+      {
+        "id": "V08",
+        "name": "pending_records",
+        "status": "pass",
+        "errors": 0,
+        "note": "4 pending items checked"
+      },
+      {
+        "id": "V09",
+        "name": "terms_pending_disjoint",
+        "status": "pass",
+        "errors": 0,
+        "note": "checked 4 terms vs 4 pending"
+      },
+      {
+        "id": "V10",
+        "name": "changes_well_formed",
+        "status": "pass",
+        "errors": 0,
+        "note": "0 changes checked"
+      },
+      {
+        "id": "V11",
+        "name": "old_rows_accounted",
+        "status": "pass",
+        "errors": 0,
+        "note": "0 of 0 old rows accounted"
+      },
+      {
+        "id": "V12",
+        "name": "sources_and_routes",
+        "status": "pass",
+        "errors": 0,
+        "note": "5 unique sources, 1 merged routes"
+      },
+      {
+        "id": "V13",
+        "name": "run_log_and_counts",
+        "status": "pass",
+        "errors": 0,
+        "note": "steps=7 counts verified"
+      },
+      {
+        "id": "V14",
+        "name": "summary_baseline_uncertainty",
+        "status": "pass",
+        "errors": 0,
+        "note": ""
+      },
+      {
+        "id": "V15",
+        "name": "side_files_match_result",
+        "status": "skip",
+        "errors": 0,
+        "note": "no output directory supplied"
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "case_id": "public-build-hard-carbon",
+  "title": "钠离子电池硬碳负极表征术语表（虚构示例，build 模式公开建表任务）",
+  "fictional": true,
+  "note": "全部文献、作者、DOI 与实验数据均为虚构样例，仅用于演示 build 模式的公开建表输入与输出契约；自造样例，不代表官方评分。",
+  "mode": "build",
+  "brief": {
+    "path": "brief.json"
+  },
+  "sources": {
+    "path": "sources.json"
+  }
+}

@@ -19,12 +19,12 @@
 | 材料 | `materials` | 列表或 `id -> {status, blocking, kind, locator, note}` 映射 |
 | 来源优先级覆盖 | `source_priority` | `{source: 整数优先级}` |
 | 收敛研究 | `studies`（`convergence`、`convergence_studies`、`grid_studies`、`step_studies`） | 列表或单个对象，字段见 1.5 |
-| 输出契约 | `output_contract`（`contract`） | 结果必须包含的字段名：字符串（逗号/换行分隔）、列表，或对象（取 `required_fields`/`required`/`fields`/`keys`/`output_fields`/`columns` 之一，否则用除元键外的键名） |
+| 输出契约 | `output_contract`（`contract`） | 结果必须包含的字段名：字符串（逗号/分号/换行分隔）、列表（元素可为字符串或含 `name`/`field`/`key`/`id`/`column`/`path` 的对象），或对象（取 `required_fields`/`required`/`fields`/`keys`/`output_fields`/`columns` 之一，否则用除元键外的键名） |
 | 自测标注 | `audit_expected` | 仅自造合成样例使用，供 `baseline` 对照；含 `claims`、`convergence`（研究 id -> `{status, cause}`）与 `overall_verdict` |
 
 未识别的顶层键不会报错，`inspect` 会列出它们，`result.json` 原样保留。
 
-`inspect`/`run`/`verify`/`publish` 的路径参数可以是 case 文件，也可以是输入包目录：目录优先取 `case.json`，否则取排序后第一个顶层 `.json`，都没有时报 `case_json_missing`（退出码 2）。case 没有 `methods`（及其别名）时，`run`/`verify` 调用 `np_intake.build_draft` 探测同目录候选脚本（含 `argparse` 旗标生成的 `command`），探测到则在内存中采用草稿并记录 `_recovery` 块（`note` 与 `methods`）；未探测到按原样运行。
+`inspect`/`run`/`verify`/`publish` 的路径参数可以是 case 文件，也可以是输入包目录：目录优先取 `case.json`，否则取排序后第一个顶层 `.json`，都没有时报 `case_json_missing`（退出码 2）。case 没有 `methods`（及其别名）时，`run`/`verify` 调用 `np_intake.build_draft` 探测同目录候选脚本（含 `argparse` 旗标生成的 `command`），探测到则在内存中采用草稿并记录 `_recovery` 块（`note` 与 `methods`）；未探测到按原样运行。case 已声明 `methods` 但方法缺 `command` 且 `path`/`script`/`entry` 指向存在的脚本时，`_prepare_raw` 调用 `recover_declared_methods` 解析 `argparse` 旗标（输入+输出旗标记 `cli-flags`，仅输入旗标记 `cli-flags-input`，后者调用命令省略输出参数、依赖 stdout JSON），补全 `command`、`interface` 与空 `params`，并写入 `_recovery`（含 `interfaces` 与 `original_methods` 快照）；原始 `methods` 保存在 `result.json.input_preserved` 供 `verify` 核对。
 
 ### 1.1 方法对象
 
@@ -33,7 +33,7 @@
 | `id`（`method_id`、`name`） | 缺失或重复时自动命名 `method_N` / 追加 `#2` |
 | `path`（`script`、`entry`、`file`、`file_path`） | 相对 case 文件目录的脚本路径 |
 | `code` | 内联 Python 源码，运行时写入工作目录执行 |
-| `command` | 自定义命令列表（字符串会按空白切分为列表），支持占位符 `{python}` `{input}` `{output}` `{script}` `{work}` |
+| `command` | 自定义命令列表（字符串会按空白切分为列表），支持占位符 `{python}` `{input}` `{output}` `{script}` `{work}`；缺省为 `[python, -B, script, input, output]`，恢复的 `cli-flags-input` 为 `[python, -B, script, input_flag, input]` |
 | `params`（`parameters`、`needs`） | 该方法需要的参数名列表，用于判断哪些 `self_assigned` 参数属于欠指定 |
 | `timeout` | 秒；仅接受 `0 < timeout <= 300`，否则回退 60 |
 | `env` | 追加到子进程的环境变量（字符串值） |
@@ -64,7 +64,7 @@
 ### 1.4 环境与材料
 
 - `environment.required`：对象 `{key: spec}`，或列表 `{key, spec, severity, affects, locator, note}`。`spec` 可为字符串或 `{spec, severity, affects, locator, note}`。
-- `environment.observed`：实际观测值，支持嵌套对象（如 `packages.numpy`）。
+- `environment.observed`：实际观测值，支持嵌套对象（如 `packages.numpy`）。`run`/`verify` 对 `required` 中缺失的 `observed` 键会用实际运行时补测（`python`/`implementation`/`platform`/`float_mode`/`system`/`os`/`machine`/`arch` 与 `packages.<name>` 的已安装版本）；探测不到的保持缺失，findings 的 `observed_source` 为 `runtime_probe`/`case`/`null`。
 - `materials` 每项识别 `status`（`provided`/`present`/`available` 视为已提供；`missing`/`not_provided`/`unavailable`/`absent` 视为缺失）、`blocking`（布尔或 `true/yes/1` 字符串）、`kind`、`locator`、`note`；清单还会登记 `path`、`sha256`、`bytes`（大文件或二进制可不带哈希）。
 - `audit_expected`（仅 synth 自测）：`{claims: {claim_id: {status, cause}}, convergence: {study_id: {status, cause}}, overall_verdict}`。
 
@@ -118,9 +118,10 @@
 | `change_log` | 处理步骤记录 |
 | `convergence` | 各收敛研究摘要列表（仅当底稿没有同名键时写入） |
 | `confidence` / `summary` / `limitations` | 报告的对应值（仅当底稿没有同名键时写入） |
-| `input_preserved` | 底稿中与上述报告键同名但取值不同的非空原始字段原值（如输入自带的 `status`、`verdict`、`sources`、`uncertainty`）；无冲突时不写 |
+| `input_preserved` | 底稿中与上述报告键同名或与契约回填值不同的非空原始字段原值（如输入自带的 `status`、`verdict`、`sources`、`uncertainty`、恢复前的 `methods`）；无冲突时不写 |
+| `claim_results` / `attributions` / `reproduce` | 底稿没有同名键时写入：`claim_results`=报告 `claims`；`attributions`=非 match 或含备选匹配的归因表；`reproduce`=`{case_sha256, runtime, run_command, verify_command, metric_hash, candidates}`（候选含 `method_id, path, version, commit, script_sha256, script_bytes, output_sha256, status`）；`attributions`/`reproduce` 同时位于 `reproduction` 报告中 |
 
-原始 case（或草稿）的其余字段全部保留，包括题面自定义字段、`id`、`output_contract` 等。`status`、`verdict`、`uncertainty`、`sources`、`change_log` 用报告值覆盖；底稿已有不同的非空值时，原值转入 `input_preserved` 而非丢弃。`verify` 会逐键核对这些字段未被删除、未被改动（`case_id` 除外；覆盖键的原值须完整出现在 `input_preserved` 中）。`output_contract` 声明的字段若在底稿中缺失，会按固定映射从报告回填：`case_id`、`status`、`verdict`、`verdict_label`、`confidence`、`summary`、`claims`、`claim_results`、`comparisons`、`parameters`、`parameter_table`、`environment`、`environment_findings`、`materials`、`method_runs`、`runs`、`convergence`、`convergence_studies`、`sources`、`evidence`、`uncertainty`、`limitations`、`diagnostics`、`change_log`、`runtime`、`executed`、`report`、`reproduction`；未映射字段写 `{"status": "not_produced", "note": ...}` 占位而不伪造内容，草稿已有的字段不会被覆盖。
+原始 case（或草稿）的其余字段全部保留，包括题面自定义字段、`id`、`output_contract` 等。`status`、`verdict`、`uncertainty`、`sources`、`change_log` 用报告值覆盖；底稿已有不同的非空值时，原值转入 `input_preserved` 而非丢弃。`verify` 会逐键核对这些字段未被删除、未被改动（`case_id` 除外；覆盖/替换键的原值须完整出现在 `input_preserved` 中）。`output_contract` 声明的字段若缺失，或（非 `--result` 模式）与 case 原始同名段（如 `claims`/`parameters`）不同，会按固定映射写入报告值并把被替换原值转入 `input_preserved`；`--result` 草稿已有的字段不会被覆盖。映射覆盖：`case_id`、`status`/`conclusion`/`overall_status`/`overall_conclusion`/`reproduction_status`/`reproduction_conclusion`/`final_status`/`run_status`、`verdict`/`verdict_basis`/`verdict_conditions`/`conditions`、`verdict_label`、`confidence`、`summary`、`claims`/`claim_results`/`comparisons`/`claim_comparisons`/`metric_comparisons`/`comparison_table`/`metric_checks`/`results`/`checks`、`parameters`/`parameter_table`/`parameter_resolution`/`parameter_provenance`/`parameter_ledger`/`param_table`/`hyperparameters`、`environment`/`environment_check`/`environment_checks`/`env_check`/`environment_snapshot`、`environment_findings`、`materials`/`material_status`/`materials_status`/`material_inventory`、`method_runs`/`runs`/`method_results`/`method_outputs`/`executions`/`execution_log`/`run_log`、`convergence`/`convergence_studies`/`convergence_results`/`order_studies`、`sources`/`evidence`/`evidence_sources`/`references`/`citations`/`source_locations`、`uncertainty`/`uncertainties`/`open_items`/`open_questions`/`issues`、`limitations`、`diagnostics`/`input_diagnostics`/`warnings`、`change_log`/`changelog`/`change_records`、`runtime`/`runtime_info`、`executed`、`report`、`reproduction`、`attribution`/`attributions`/`attribution_table`/`diff_attribution`/`difference_attribution`/`mismatch_attribution`/`root_causes`/`causes`（归因表）、`reproduce`/`reproduction_commands`/`reproduce_commands`/`rerun_commands`/`commands`（复现信息块）。未映射字段写 `{"status": "not_produced", "note": ...}` 占位而不伪造内容。
 
 ## 3. report.json 结构
 
@@ -128,11 +129,13 @@
 
 - `claims`：逐条比对记录（论文值与区间、实测值、diff/abs_err/rel_err、allowed、margin、half_ulp、decimals、noise_floor、direction、tolerance、tolerance_source、status、cause、attribution `{cause, confidence, evidence, action}`、alternative_matches）。
 - `parameters`：`{entries_total, names, resolved_global, resolved_by_method, conflicts, missing_required, diagnostics}`。
-- `environment`：`{findings}`，每项 `{key, spec, observed, status, severity, affects, locator, locator_text, note}`。
+- `environment`：`{findings}`，每项 `{key, spec, observed, status, severity, affects, locator, locator_text, note, observed_source}`；`observed_source` 为 `runtime_probe`（本次运行时补测）、`case`（case 自带）或 `null`。
 - `materials`：清洗后的材料状态列表。
-- `method_runs`：每次运行一条，字段 `method_id, run_tag, status, exit_code, metrics, metric_issues, blockers, input_sha256, output_sha256, command, stdout_tail, stderr_tail, timeout_s`；收敛研究的每个 level 记为 `run_tag=conv_<study>_L<k>` 的独立记录（全局研究运行预算 16 次）。
+- `method_runs`：每次运行一条，字段 `method_id, run_tag, status, exit_code, metrics, metric_issues, blockers, input_sha256, output_sha256, command, script_sha256, script_bytes, params, implicit_defaults, missing_params, stdout_tail, stderr_tail, timeout_s`；`params` 是本次实际传入的参数快照；`script_sha256`/`script_bytes` 是候选脚本文件哈希与字节数（内联代码为空）；`implicit_defaults` 记录脚本以字面默认值读取但 case 未提供的参数（base 运行另给诊断 `method_default_used` 与 `limitations` 提示），`missing_params` 记录无默认值的未登记读取（诊断 `method_param_unrecorded`）；收敛研究的每个 level 记为 `run_tag=conv_<study>_L<k>` 的独立记录（全局研究运行预算 16 次）。
 - `sensitivity`：反事实重跑记录 `{id, method, parameter, alternative_value, alternative_source, alternative_unit, alternative_locator_text, run_status, claim_results, matches}`。
 - `convergence`：每个研究一条 `{study_id, method, parameter, metric, values_in_order, refine, reference_value, reference_source, claimed_order, order_tolerance, required, status, cause, observed_order, fit_order, order_gap, median_order, orders, stability {monotone, flags}, levels, locator, locator_text, reference_locator, note, action}`；`levels` 逐层记录 `level, parameter_value, run_status, metric_value, error, error_ratio, observed_order, noise_floor, roundoff_limited, run_tag, output_sha256, detail`；`orders` 记录每个相邻层对的 `from_level, to_level, parameter_ratio, error_ratio, observed_order, roundoff_limited, usable`。
+- `attributions`：归因表，逐条列出状态非 `match` 或含备选匹配的 claim：`{claim_id, method, metric, status, cause, confidence, evidence, action, alternative_matches}`。
+- `reproduce`：复现信息块 `{case_sha256, runtime, run_command, verify_command, metric_hash, candidates}`，`candidates` 来自 base `method_runs` 与对应方法规格（`method_id, path, version, commit, script_sha256, script_bytes, output_sha256, status`）。
 - `contract`：`{fields, mapped, unmapped}`，列出题面 `output_contract` 解析出的字段及是否已映射。
 - `verdict`、`confidence`、`summary`（含 `claims_total, required_total, required_matched, match, mismatch, indeterminate_within_paper_rounding, missing_measurement, tolerance_missing, invalid, attributed_confirmed/suspected/open`，以及 `convergence_total, convergence_match, convergence_mismatch, convergence_indeterminate, convergence_missing`）、`uncertainty`（含 `kind: "convergence"` 条目）、`sources`、`limitations`、`change_log`、`diagnostics`。
 
@@ -149,14 +152,14 @@
 | `launch_error` | 子进程启动失败 |
 | `bad_output` | 无 JSON 输出或没有数值指标 |
 
-运行器约定：命令形如 `python -B <script> <input.json> <output.json>`（或自定义 `command`）；环境仅保留最小集合 `PYTHONUTF8=1`、`PYTHONHASHSEED=0`、`PYTHONDONTWRITEBYTECODE=1`、`TMP/TEMP/TMPDIR/PUBLIC_TMP=<workdir>`、`PATH`、`SYSTEMROOT` 以及方法 `env`；报告中的路径用占位符 `<case>`、`<work>`、`<python>` 替换，保证跨目录重放一致。指标先读输出 JSON 文件，再回退扫描 stdout 中的 JSON 对象；非数值/非有限指标记入 `metric_issues`（如 `metric_not_numeric:y`）并被剔除；`output_sha256` 是规范化指标 JSON 的 SHA-256。
+运行器约定：命令形如 `python -B <script> <input.json> <output.json>`（或自定义 `command`，或恢复的 `cli-flags` 旗标命令）；输入 JSON 含 `case_id, method_id, params, seed, run_tag`，并附各参数的顶层扁平同名键（如 `scale`）以兼容直接读取 `payload["name"]` 的脚本；环境仅保留最小集合 `PYTHONUTF8=1`、`PYTHONHASHSEED=0`、`PYTHONDONTWRITEBYTECODE=1`、`TMP/TEMP/TMPDIR/PUBLIC_TMP=<workdir>`、`PATH`、`SYSTEMROOT` 以及方法 `env`；报告中的路径用占位符 `<case>`、`<work>`、`<python>` 替换，保证跨目录重放一致。指标先读输出 JSON 文件，再回退扫描 stdout 中的 JSON 对象；非数值/非有限指标记入 `metric_issues`（如 `metric_not_numeric:y`）并被剔除；`output_sha256` 是规范化指标 JSON 的 SHA-256。
 
 ## 4. 命令行与退出码
 
 ```text
 numrepro.py [--version] inspect CASE [--json]
 numrepro.py intake INPUT OUT [--root ROOT] [--force]
-numrepro.py run CASE OUT [--result DRAFT] [--no-exec] [--no-sensitivity] [--publish DIR]
+numrepro.py run CASE OUT [--result DRAFT] [--no-exec] [--no-sensitivity] [--publish DIR] [--force]
 numrepro.py publish SRC DEST
 numrepro.py demo OUT
 numrepro.py verify CASE OUT
@@ -168,7 +171,7 @@ numrepro.py baseline CASE
 - 退出码 0：成功（包括运行期方法失败但报告已正常写出）。
 - 退出码 2：用法或输入错误（文件不存在、JSON 非法、`methods`/`claims`/`parameters` 形状不对、输出目录非空、`--result` 不是对象）。此时向 stdout 打印 `{error, diagnostics}` JSON，不打印堆栈。
 - 退出码 3：`verify` 未通过（输出 JSON 的 `ok: false` 与 `failure_messages`）。
-- `run`/`demo` 要求 `OUT` 不存在或为空目录；`verify` 会在临时目录重放整个流程，要求重放结果与 `report.json` 规范化后逐字节一致。
+- `run`/`demo` 要求 `OUT` 不存在或为空目录（非空报 `outdir_not_empty` 退出码 2）；`run --force` 允许非空目录，覆盖报告文件、保留其它文件并清理过期 `convergence.csv`。`verify` 会在临时目录重放整个流程，要求重放结果与 `report.json` 规范化后逐字节一致。
 - `run --publish DIR` 在写完输出后调用 `publish`：把 `result.json`、`report.json`、`report.md`、`convergence.csv`（存在者）复制到 `DIR`（不存在则创建，已存在则保留其中其它文件、同名覆盖）。独立的 `publish SRC DEST` 要求 `SRC/result.json` 存在，否则抛 `publish_source_missing`（退出码 2）。
 
 ## 5. verify 检查项

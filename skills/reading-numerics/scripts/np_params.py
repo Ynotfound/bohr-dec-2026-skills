@@ -331,7 +331,13 @@ def reconcile(entries_raw, methods, required_names, aliases, priority_override):
         diags.extend(ds)
         if rec is not None:
             entries.append(rec)
-    names = sorted({r['name'] for r in entries} | set(required_names or []))
+    method_params = set()
+    for method in methods or []:
+        for name in method.get('params') or []:
+            key = norm_name(name)
+            if key:
+                method_params.add((aliases or {}).get(key, key))
+    names = sorted({r['name'] for r in entries} | set(required_names or []) | method_params)
 
     def collect(scopes):
         grouped = {}

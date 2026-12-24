@@ -43,6 +43,8 @@ EXCLUDED_STATUS = {
     "duplicate": "duplicate", "dup": "duplicate",
 }
 VALID_STATUS = ("included", "retracted", "no_fulltext", "unusable", "duplicate")
+RECORD_WRAPPER_KEYS = ("metadata", "bib", "bibliographic", "record", "work", "paper", "csl",
+                       "article", "source_record", "raw_record", "fields", "document")
 
 
 class InputError(ValueError):
@@ -130,16 +132,24 @@ def as_text(value):
 
 
 def extract_year(raw, names):
-    year = norm_year(_pick(raw, names)) if isinstance(raw, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    year = norm_year(_pick_nested(raw, names))
     if year is not None:
         return year
-    if isinstance(raw, dict):
-        for key in ("issued", "published", "published-print", "published-online",
-                    "pubYear", "publication_year", "publication_date", "year", "date"):
-            if key in raw:
-                year = norm_year(raw[key])
-                if year is not None:
-                    return year
+    for key in ("issued", "published", "published-print", "published-online",
+                "pubYear", "publication_year", "publication_date", "year", "date",
+                "pubdate", "pub_date", "dc:date"):
+        if key in raw:
+            year = norm_year(raw[key])
+            if year is not None:
+                return year
+    for wrapper in RECORD_WRAPPER_KEYS:
+        sub_value = raw.get(wrapper)
+        if isinstance(sub_value, dict):
+            year = extract_year(sub_value, names)
+            if year is not None:
+                return year
     return None
 
 
@@ -249,6 +259,14 @@ def parse_authors(value):
     if isinstance(value, str):
         items = split_author_string(value)
     elif isinstance(value, dict):
+        inner = None
+        for key in ("authors", "author", "authorList", "author_list", "creators", "creator", "list"):
+            candidate = value.get(key)
+            if isinstance(candidate, (list, tuple, str, dict)):
+                inner = candidate
+                break
+        if inner is not None:
+            return parse_authors(inner)
         items = [value]
     elif isinstance(value, (list, tuple)):
         for entry in value:
@@ -439,12 +457,15 @@ def positive_terms(ast):
     return found
 REF_ALIASES = {
     "ref_id": ("ref_id", "id", "key", "label", "record_id", "ref"),
-    "title": ("title", "titles", "name", "original-title", "original_title"),
-    "doi": ("doi", "DOI"),
-    "pmid": ("pmid", "PMID", "pubmed_id"),
+    "title": ("title", "titles", "name", "original-title", "original_title", "article-title",
+              "article_title", "dc:title", "dc.title"),
+    "doi": ("doi", "DOI", "prism:doi", "prism_doi"),
+    "pmid": ("pmid", "PMID", "pubmed_id", "uid"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
-    "authors": ("authors", "author", "author_list", "authorString", "creators", "creator"),
-    "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued"),
+    "authors": ("authors", "author", "author_list", "authorString", "creators", "creator",
+                "authorList", "authors_list"),
+    "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued",
+             "pubdate", "pub_date", "dc:date"),
     "status": ("status", "record_status", "availability", "usability"),
     "duplicate_of": ("duplicate_of", "dup_of"),
     "indexed_in": ("indexed_in", "sources", "databases", "available_in", "indexed_sources", "indexed"),
@@ -462,17 +483,20 @@ QUERY_ALIASES = {
     "fields": ("fields", "search_fields", "field_scope", "field", "field_list"),
     "date_from": ("date_from", "from_year", "year_from", "start_year", "year_min", "start_date", "date_start", "from_date"),
     "date_to": ("date_to", "to_year", "year_to", "end_year", "year_max", "end_date", "date_end", "to_date"),
-    "hits": ("hits", "results", "records", "returned", "items", "retrieved", "retrieved_records", "results_list", "response", "api_response", "raw_response", "returned_records", "records_returned", "output"),
+    "hits": ("hits", "results", "records", "returned", "items", "retrieved", "retrieved_records", "results_list", "response", "api_response", "raw_response", "returned_records", "records_returned", "output", "response_file", "hits_file", "api_response_file", "raw_response_file", "response_path", "hits_path"),
 }
+QUERY_WRAPPER_KEYS = ("request", "params", "spec", "definition", "input")
 
 HIT_ALIASES = {
-    "doi": ("doi", "DOI"),
-    "pmid": ("pmid", "PMID", "pubmed_id"),
+    "doi": ("doi", "DOI", "prism:doi", "prism_doi"),
+    "pmid": ("pmid", "PMID", "pubmed_id", "uid"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
-    "title": ("title", "titles", "name", "original-title", "original_title"),
-    "authors": ("authors", "author", "author_list", "authorString", "creator"),
-    "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued"),
-    "source": ("source", "database", "db", "source_name"),
+    "title": ("title", "titles", "name", "original-title", "original_title", "article-title",
+              "article_title", "dc:title", "dc.title"),
+    "authors": ("authors", "author", "author_list", "authorString", "creator", "authorList", "authors_list"),
+    "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued",
+             "pubdate", "pub_date", "dc:date"),
+    "source": ("source", "database", "db", "source_name", "provider", "platform"),
 }
 
 SUPPLEMENT_PHASES = ("supplement", "supplementary", "followup", "follow-up", "补检", "round2")
@@ -485,6 +509,35 @@ def _pick(mapping, names):
         if name in mapping and mapping[name] not in (None, "", []):
             return mapping[name]
     return None
+
+
+def _pick_nested(mapping, names, wrappers=RECORD_WRAPPER_KEYS, depth=0):
+    """Pick a field directly, or fall back to a nested metadata/bibliographic wrapper object."""
+    value = _pick(mapping, names)
+    if value is not None:
+        return value
+    if not isinstance(mapping, dict) or depth >= 2:
+        return None
+    for key in wrappers:
+        sub_value = mapping.get(key)
+        if isinstance(sub_value, dict):
+            value = _pick_nested(sub_value, names, wrappers, depth + 1)
+            if value is not None:
+                return value
+    return None
+
+
+def _raw_flag(raw, key):
+    """Read a boolean-ish flag directly on a record or inside its metadata wrapper."""
+    if not isinstance(raw, dict):
+        return None, False
+    if key in raw and raw.get(key) not in (None, ""):
+        return raw.get(key), True
+    for wrapper in RECORD_WRAPPER_KEYS:
+        sub_value = raw.get(wrapper)
+        if isinstance(sub_value, dict) and key in sub_value and sub_value.get(key) not in (None, ""):
+            return sub_value.get(key), True
+    return None, False
 
 
 def _deep_find(obj, names, depth=0, trail="$", allow_empty=False):
@@ -626,6 +679,82 @@ def collect_state_iterations(raw):
     return None
 
 
+QUERY_EXPR_HINTS = ("query", "expression", "query_string", "string", "text", "terms",
+                     "search_query", "criteria", "query_text")
+QUERY_SOURCE_HINTS = ("source", "database", "db", "source_name", "provider", "platform")
+QUERY_FIELD_HINTS = ("fields", "field", "search_fields", "field_scope", "date_from", "date_to",
+                     "from_year", "to_year", "year_from", "year_to")
+
+
+def _looks_like_query_item(item):
+    if not isinstance(item, dict):
+        return 0
+    low = {str(key).strip().lower(): key for key in item.keys()}
+    score = 0
+    if any(hint in low for hint in QUERY_EXPR_HINTS):
+        score += 3
+    if any(hint in low for hint in QUERY_SOURCE_HINTS):
+        score += 1
+    for hint in QUERY_ALIASES["hits"]:
+        if hint in low:
+            value = item[low[hint]]
+            if isinstance(value, (list, dict)):
+                score += 3 if value else 1
+            else:
+                score += 1
+            break
+    if any(hint in low for hint in QUERY_FIELD_HINTS):
+        score += 1
+    return score
+
+
+def _query_candidate_score(value):
+    if not isinstance(value, list) or not value:
+        return 0
+    if all(isinstance(x, dict) and iteration_queries(x) is not None for x in value):
+        inner = []
+        for group in value[:10]:
+            for q in (iteration_queries(group) or [])[:10]:
+                inner.append(_looks_like_query_item(q))
+        positive = [score for score in inner if score > 0]
+        return 12 + (sorted(positive)[len(positive) // 2] if positive else 0)
+    scores = [_looks_like_query_item(x) for x in value[:10] if isinstance(x, dict)]
+    positive = [score for score in scores if score > 0]
+    if not positive:
+        return 0
+    positive.sort()
+    return 4 + positive[len(positive) // 2]
+
+
+def _query_alias_rank(path):
+    parts = [part for part in re.split(r"[.\[\]]+", str(path or "")) if part]
+    name = parts[-1] if parts else ""
+    for index, key in enumerate(QUERY_LIST_KEYS):
+        if name == key:
+            return index
+    return len(QUERY_LIST_KEYS)
+
+
+def _query_list_candidates(obj, out, depth=0, trail="$"):
+    """Collect every list stored under a query-list alias with its JSON path and depth."""
+    if depth > 4:
+        return
+    if isinstance(obj, dict):
+        for name in QUERY_LIST_KEYS:
+            if name in obj and isinstance(obj[name], list):
+                out.append((obj[name], trail + "." + name, depth))
+        for key in sorted(obj.keys()):
+            if key in QUERY_LIST_KEYS:
+                continue
+            value = obj[key]
+            if isinstance(value, (dict, list)):
+                _query_list_candidates(value, out, depth + 1, trail + "." + key)
+    elif isinstance(obj, list):
+        for index, item in enumerate(obj[:20]):
+            if isinstance(item, (dict, list)):
+                _query_list_candidates(item, out, depth + 1, "%s[%d]" % (trail, index))
+
+
 def locate_lists(raw):
     """Locate the reference list and query list plus their JSON paths."""
     refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS)
@@ -636,37 +765,112 @@ def locate_lists(raw):
             ref_path = path
     if refs_raw is None:
         refs_raw, ref_path = _deep_find(raw, REF_LIST_KEYS, allow_empty=True)
+    candidates = []
+    _query_list_candidates(raw, candidates)
+    non_empty = [item for item in candidates if item[0]]
     queries_raw = None
     query_path = None
-    for key in QUERY_LIST_KEYS:
-        value, path = _deep_find(raw, (key,))
-        if value is not None:
-            queries_raw = value
-            query_path = path
-            break
-    if queries_raw is not None and query_path_in_import(query_path):
-        state_iterations = collect_state_iterations(raw)
-        if state_iterations:
-            return refs_raw, ref_path, state_iterations, query_path
+    if non_empty:
+        best_key = None
+        best_score = None
+        for value, path, depth in non_empty:
+            score = _query_candidate_score(value)
+            in_import = 1 if query_path_in_import(path) else 0
+            key = (in_import, -score, depth, _query_alias_rank(path), path)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_score = score
+                queries_raw = value
+                query_path = path
+        if best_score <= 0:
+            state_iterations = collect_state_iterations(raw)
+            if state_iterations:
+                return refs_raw, ref_path, state_iterations, "$.import_states"
+            container, cpath = _deep_find_container(raw, QUERY_LIST_KEYS)
+            if container is not None:
+                coerced = _coerce_records(container, "query_id")
+                if coerced and any(isinstance(x, dict) and _looks_like_query_item(x) > 0 for x in coerced[:3]):
+                    return refs_raw, ref_path, coerced, cpath
+        elif query_path_in_import(query_path):
+            state_iterations = collect_state_iterations(raw)
+            if state_iterations:
+                return refs_raw, ref_path, state_iterations, query_path
     if queries_raw is None:
         state_iterations = collect_state_iterations(raw)
         if state_iterations:
             return refs_raw, ref_path, state_iterations, "$.import_states"
-    if queries_raw is None:
         container, path = _deep_find_container(raw, QUERY_LIST_KEYS)
         if container is not None:
             coerced = _coerce_records(container, "query_id")
             if coerced:
                 queries_raw = coerced
                 query_path = path
-    if queries_raw is None:
-        for key in QUERY_LIST_KEYS:
-            value, path = _deep_find(raw, (key,), allow_empty=True)
-            if value is not None:
-                queries_raw = value
-                query_path = path
-                break
+    if queries_raw is None and candidates:
+        chosen = sorted(candidates, key=lambda item: (item[2], _query_alias_rank(item[1]), item[1]))[0]
+        queries_raw = chosen[0]
+        query_path = chosen[1]
     return refs_raw, ref_path, queries_raw, query_path
+
+
+def _state_query_hits(raw):
+    """Collect hit payloads attached to queries inside organizer-local import states, keyed by query_id."""
+    mapping = {}
+    iterations = collect_state_iterations(raw)
+    for it in iterations or []:
+        for q in it.get("queries") or []:
+            if not isinstance(q, dict):
+                continue
+            qid = str(_pick(q, QUERY_ALIASES["query_id"]) or "").strip()
+            if not qid or qid in mapping:
+                continue
+            for name in QUERY_ALIASES["hits"]:
+                if name in q and q[name] not in (None, [], {}):
+                    mapping[qid] = q[name]
+                    break
+    return mapping
+
+
+def _merge_one_query_hits(item, state_hits):
+    if not isinstance(item, dict):
+        return item, 0
+    qid = str(_pick(item, QUERY_ALIASES["query_id"]) or "").strip()
+    if not qid or qid not in state_hits:
+        return item, 0
+    for name in QUERY_ALIASES["hits"]:
+        if name in item and item[name] is not None:
+            return item, 0
+    copy_item = dict(item)
+    copy_item["hits"] = state_hits[qid]
+    return copy_item, 1
+
+
+def _merge_state_hits(queries_raw, raw):
+    """Fill empty explicit query entries with hit payloads recorded in import states (same query_id)."""
+    if not isinstance(queries_raw, list):
+        return queries_raw, 0
+    state_hits = _state_query_hits(raw)
+    if not state_hits:
+        return queries_raw, 0
+    merged = 0
+    out = []
+    for item in queries_raw:
+        if isinstance(item, dict) and iteration_queries(item) is not None:
+            copy_item = dict(item)
+            for key in ITER_QUERY_KEYS:
+                if isinstance(item.get(key), list):
+                    new_list = []
+                    for q in item[key]:
+                        new_q, added = _merge_one_query_hits(q, state_hits)
+                        merged += added
+                        new_list.append(new_q)
+                    copy_item[key] = new_list
+                    break
+            out.append(copy_item)
+        else:
+            new_q, added = _merge_one_query_hits(item, state_hits)
+            merged += added
+            out.append(new_q)
+    return out, merged
 
 
 def _deep_pick_scalar(obj, names, depth=0):
@@ -696,25 +900,25 @@ def normalize_refs(raw_refs, warnings):
         if rid in seen_ids:
             raise InputError("duplicate ref_id %r at reference_set[%d] and reference_set[%d]" % (rid, seen_ids[rid], index))
         seen_ids[rid] = index
-        title = as_text(_pick(raw, REF_ALIASES["title"]))
-        doi_raw = _pick(raw, REF_ALIASES["doi"])
+        title = as_text(_pick_nested(raw, REF_ALIASES["title"]))
+        doi_raw = _pick_nested(raw, REF_ALIASES["doi"])
         doi = norm_doi(doi_raw)
         malformed_doi = bool(doi_raw) and not is_valid_doi(doi_raw)
         if malformed_doi:
             warnings.append("reference %s: DOI %r does not match 10.<prefix>/<suffix>; not usable as identifier" % (rid, str(doi_raw)[:80]))
             doi = None
-        pmid = norm_pmid(_pick(raw, REF_ALIASES["pmid"]))
-        arxiv = norm_arxiv(_pick(raw, REF_ALIASES["arxiv"]))
-        authors = parse_authors(_pick(raw, REF_ALIASES["authors"]))
+        pmid = norm_pmid(_pick_nested(raw, REF_ALIASES["pmid"]))
+        arxiv = norm_arxiv(_pick_nested(raw, REF_ALIASES["arxiv"]))
+        authors = parse_authors(_pick_nested(raw, REF_ALIASES["authors"]))
         year = extract_year(raw, REF_ALIASES["year"])
-        status_raw = str(_pick(raw, REF_ALIASES["status"]) or "included").strip().lower()
+        status_raw = str(_pick_nested(raw, REF_ALIASES["status"]) or "included").strip().lower()
         status = EXCLUDED_STATUS.get(status_raw, status_raw)
         duplicate_of = _pick(raw, REF_ALIASES["duplicate_of"])
         status_flag = None
-        if isinstance(raw, dict) and "retracted" in raw and raw.get("retracted") not in (None, ""):
-            if flag_value(raw.get("retracted")) is True and status == "included":
-                status = "retracted"
-                status_flag = "retracted"
+        retracted_raw, has_retracted = _raw_flag(raw, "retracted")
+        if has_retracted and flag_value(retracted_raw) is True and status == "included":
+            status = "retracted"
+            status_flag = "retracted"
         if duplicate_of is not None and str(duplicate_of).strip():
             status = "duplicate"
             duplicate_of = str(duplicate_of).strip()
@@ -724,9 +928,10 @@ def normalize_refs(raw_refs, warnings):
         if status == "included" and isinstance(raw, dict):
             for flag_key in ("fulltext_available", "has_fulltext", "fulltext", "full_text",
                              "retained", "available", "accessible", "in_corpus"):
-                if flag_key not in raw:
+                raw_flag, has_flag = _raw_flag(raw, flag_key)
+                if not has_flag:
                     continue
-                flag = flag_value(raw.get(flag_key))
+                flag = flag_value(raw_flag)
                 if flag is False:
                     status = "no_fulltext"
                     status_flag = flag_key
@@ -753,11 +958,11 @@ def normalize_refs(raw_refs, warnings):
         if not title:
             warnings.append("reference %s: missing title; title-based matching unavailable" % rid)
         indexed_in = []
-        for item in as_list(_pick(raw, REF_ALIASES["indexed_in"])):
+        for item in as_list(_pick_nested(raw, REF_ALIASES["indexed_in"])):
             name = str(item).strip().lower()
             if name and name not in indexed_in:
                 indexed_in.append(name)
-        keywords = " ".join(as_text(k) for k in as_list(_pick(raw, REF_ALIASES["keywords"])))
+        keywords = " ".join(as_text(k) for k in as_list(_pick_nested(raw, REF_ALIASES["keywords"])))
         ref = {
             "ref_id": rid,
             "title": title,
@@ -774,11 +979,11 @@ def normalize_refs(raw_refs, warnings):
             "duplicate_reason": duplicate_reason,
             "indexed_in": indexed_in,
             "id_conflict": bool(_pick(raw, REF_ALIASES["id_conflict"])),
-            "include_reason": str(_pick(raw, REF_ALIASES["include_reason"]) or ""),
+            "include_reason": str(_pick_nested(raw, REF_ALIASES["include_reason"]) or ""),
             "notes": str(_pick(raw, REF_ALIASES["notes"]) or ""),
             "fields_text": {
                 "title": title,
-                "abstract": as_text(_pick(raw, REF_ALIASES["abstract"])),
+                "abstract": as_text(_pick_nested(raw, REF_ALIASES["abstract"])),
                 "keywords": keywords,
             },
         }
@@ -793,18 +998,40 @@ def normalize_hit(raw, warnings, qid):
         warnings.append("query %s: hit %r is not an object; treated as empty" % (qid, type(raw).__name__))
         raw = {}
     return {
-        "doi": norm_doi(_pick(raw, HIT_ALIASES["doi"])),
-        "pmid": norm_pmid(_pick(raw, HIT_ALIASES["pmid"])),
-        "arxiv": norm_arxiv(_pick(raw, HIT_ALIASES["arxiv"])),
-        "title": as_text(_pick(raw, HIT_ALIASES["title"])),
-        "authors": parse_authors(_pick(raw, HIT_ALIASES["authors"])),
+        "doi": norm_doi(_pick_nested(raw, HIT_ALIASES["doi"])),
+        "pmid": norm_pmid(_pick_nested(raw, HIT_ALIASES["pmid"])),
+        "arxiv": norm_arxiv(_pick_nested(raw, HIT_ALIASES["arxiv"])),
+        "title": as_text(_pick_nested(raw, HIT_ALIASES["title"])),
+        "authors": parse_authors(_pick_nested(raw, HIT_ALIASES["authors"])),
         "year": extract_year(raw, HIT_ALIASES["year"]),
-        "source": str(_pick(raw, HIT_ALIASES["source"]) or "").strip().lower(),
+        "source": str(_pick_nested(raw, HIT_ALIASES["source"]) or "").strip().lower(),
     }
 
 
-RECORD_MARKERS = ("title", "titles", "DOI", "doi", "pmid", "PMID", "arxiv", "arxiv_id", "authorString")
+RECORD_MARKERS = ("title", "titles", "DOI", "doi", "pmid", "PMID", "arxiv", "arxiv_id", "authorString",
+                  "article-title", "dc:title", "prism:doi", "uid")
 ENVELOPE_KEYS = ("items", "records", "results", "result", "works", "data", "hits", "docs", "documents", "retrieved", "entries", "messages", "list")
+WRAPPER_SIBLING_CONTAINER_KEYS = ("records", "items", "results", "hits", "queries", "documents",
+                                  "entries", "works", "messages", "data")
+
+
+def _is_record_object(value):
+    # True for a record dict, including one wrapped in metadata/bib/record/csl style objects.
+    if not isinstance(value, dict):
+        return False
+    markers = any(key in value for key in RECORD_MARKERS)
+    has_container = any(key in value for key in WRAPPER_SIBLING_CONTAINER_KEYS)
+    if markers:
+        if has_container and not any(key in value for key in ("DOI", "doi", "pmid", "PMID", "arxiv", "arxiv_id", "prism:doi")):
+            return False
+        return True
+    if has_container:
+        return False
+    for key in RECORD_WRAPPER_KEYS:
+        sub_value = value.get(key)
+        if isinstance(sub_value, dict) and any(marker in sub_value for marker in RECORD_MARKERS):
+            return True
+    return False
 
 
 def extract_records(value, depth=0, out=None):
@@ -812,7 +1039,7 @@ def extract_records(value, depth=0, out=None):
     if out is None:
         out = []
     if isinstance(value, dict):
-        if any(key in value for key in RECORD_MARKERS):
+        if _is_record_object(value):
             out.append(value)
             return out
         if depth >= 5:
@@ -822,7 +1049,7 @@ def extract_records(value, depth=0, out=None):
                 extract_records(value[key], depth + 1, out)
     elif isinstance(value, list) and depth < 5:
         for item in value:
-            if isinstance(item, dict) and any(key in item for key in RECORD_MARKERS):
+            if isinstance(item, dict) and _is_record_object(item):
                 out.append(item)
             elif isinstance(item, (dict, list)):
                 extract_records(item, depth + 1, out)
@@ -834,7 +1061,7 @@ def flatten_hits(value):
     if isinstance(value, list):
         out = []
         for item in value:
-            if isinstance(item, dict) and any(key in item for key in RECORD_MARKERS):
+            if isinstance(item, dict) and _is_record_object(item):
                 out.append(item)
             elif isinstance(item, (dict, list)):
                 nested = extract_records(item)
@@ -846,10 +1073,117 @@ def flatten_hits(value):
                 out.append(item)
         return out
     if isinstance(value, dict):
-        if any(key in value for key in RECORD_MARKERS):
+        if _is_record_object(value):
             return [value]
         return extract_records(value)
     return []
+
+
+SOURCE_FAIL_VALUES = ("error", "failed", "failure", "timeout", "timed_out", "timedout", "unavailable",
+                      "denied", "forbidden", "unauthorized", "rate_limited", "throttled", "exception",
+                      "server_error", "client_error", "bad_request", "invalid", "expired", "aborted")
+SOURCE_OK_VALUES = ("ok", "okay", "success", "succeeded", "successful", "completed", "complete",
+                    "done", "zero_results", "empty", "passed", "valid")
+SOURCE_ERROR_HINTS = ("timeout", "timed out", "timed_out", "deadline", "rate limit", "rate_limit",
+                      "too many requests", "throttl", "quota", "connection reset", "connectionerror",
+                      "connection refused", "unavailable", "overloaded", "permission denied",
+                      "access denied", "not authorized", "unauthorized", "forbidden", "interrupted")
+SOURCE_ERROR_VALUE_KEYS = ("error", "errors", "error_message", "err", "failure", "failed", "exception", "fault")
+SOURCE_STATUS_KEYS = ("status", "source_status", "response_status", "outcome", "state")
+
+
+def _source_error_text(value):
+    if value is None or value in ("", [], {}):
+        return ""
+    if value is True:
+        return "reported error"
+    if value is False:
+        return ""
+    if isinstance(value, dict):
+        for key in ("message", "msg", "detail", "error", "errors", "reason", "code", "type", "status"):
+            if key in value:
+                text = _source_error_text(value[key])
+                if text:
+                    return text
+        return ""
+    if isinstance(value, (list, tuple)):
+        for item in value[:3]:
+            text = _source_error_text(item)
+            if text:
+                return text
+        return ""
+    return str(value).strip()[:160]
+
+
+def _status_error_label(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in SOURCE_FAIL_VALUES:
+        return str(value).strip()
+    if text in SOURCE_OK_VALUES:
+        return None
+    if re.fullmatch(r"[45]\d\d", text):
+        return "HTTP " + text
+    if re.fullmatch(r"[1-3]\d\d", text):
+        return None
+    if any(hint in text for hint in SOURCE_ERROR_HINTS):
+        return str(value).strip()
+    return None
+
+
+def _detect_error_mapping(mapping):
+    if not isinstance(mapping, dict):
+        return None
+    for key in SOURCE_ERROR_VALUE_KEYS:
+        value = mapping.get(key)
+        if value not in (None, "", [], {}, False):
+            if value is True:
+                return "%s=True" % key
+            text = _source_error_text(value)
+            if text:
+                return text
+    for key in ("ok", "success"):
+        if mapping.get(key) is False:
+            for other in ("status", "error", "error_message", "message", "reason"):
+                if other in mapping:
+                    text = _status_error_label(mapping.get(other)) or _source_error_text(mapping.get(other))
+                    if text:
+                        return text
+            return "%s=False" % key
+    for key in SOURCE_STATUS_KEYS:
+        if key in mapping:
+            label = _status_error_label(mapping.get(key))
+            if label:
+                if label.lower() in ("error", "failed", "failure", "exception", "aborted"):
+                    for other in ("message", "msg", "detail", "error", "error_message", "reason"):
+                        if other in mapping:
+                            detail = _source_error_text(mapping.get(other))
+                            if detail:
+                                return "%s: %s" % (label, detail)
+                return label
+    for key in ("http_status", "http_status_code", "status_code"):
+        value = mapping.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        text = str(value).strip()
+        if re.fullmatch(r"[45]\d\d", text):
+            return "HTTP " + text
+    return None
+
+
+def detect_source_error(raw_query, hits_raw):
+    """Detect an explicit source failure (timeout/rate limit/permission/HTTP error) reported in the input."""
+    label = _detect_error_mapping(raw_query)
+    if label:
+        return label[:160]
+    if isinstance(hits_raw, dict):
+        label = _detect_error_mapping(hits_raw)
+        if label:
+            return label[:160]
+    return None
 
 
 def normalize_query(raw, iteration_id, warnings, counter):
@@ -857,8 +1191,8 @@ def normalize_query(raw, iteration_id, warnings, counter):
         raise InputError("query entry must be an object, got %s" % type(raw).__name__)
     counter[0] += 1
     qid = str(_pick(raw, QUERY_ALIASES["query_id"]) or ("Q%02d" % counter[0])).strip()
-    source = str(_pick(raw, QUERY_ALIASES["source"]) or "unknown").strip().lower()
-    expr = _pick(raw, QUERY_ALIASES["expression"])
+    source = str(_pick_nested(raw, QUERY_ALIASES["source"], QUERY_WRAPPER_KEYS) or "unknown").strip().lower()
+    expr = _pick_nested(raw, QUERY_ALIASES["expression"], QUERY_WRAPPER_KEYS)
     if isinstance(expr, (list, tuple)):
         expr = " AND ".join(str(item) for item in expr)
     expr = "" if expr is None else str(expr).strip()
@@ -868,7 +1202,7 @@ def normalize_query(raw, iteration_id, warnings, counter):
         ast = parse_query(expr)
     except QueryError as exc:
         error = str(exc)
-    fields_raw = _pick(raw, QUERY_ALIASES["fields"])
+    fields_raw = _pick_nested(raw, QUERY_ALIASES["fields"], QUERY_WRAPPER_KEYS)
     fields = []
     for item in as_list(fields_raw) if fields_raw is not None else []:
         for part in re.split(r"[,+;]", str(item)):
@@ -886,8 +1220,8 @@ def normalize_query(raw, iteration_id, warnings, counter):
     for field in deduped:
         if field not in ("title", "abstract", "keywords") and warnings is not None:
             warnings.append("query %s: field %r is not one of title/abstract/keywords; kept empty" % (qid, field))
-    date_from = norm_year(_pick(raw, QUERY_ALIASES["date_from"]))
-    date_to = norm_year(_pick(raw, QUERY_ALIASES["date_to"]))
+    date_from = norm_year(_pick_nested(raw, QUERY_ALIASES["date_from"], QUERY_WRAPPER_KEYS))
+    date_to = norm_year(_pick_nested(raw, QUERY_ALIASES["date_to"], QUERY_WRAPPER_KEYS))
     if date_from is not None and date_to is not None and date_from > date_to:
         warnings.append("query %s: date_from %d is after date_to %d" % (qid, date_from, date_to))
     hits_key = None
@@ -895,15 +1229,17 @@ def normalize_query(raw, iteration_id, warnings, counter):
         if name in raw:
             hits_key = name
             break
+    hits_raw = raw.get(hits_key) if hits_key is not None else None
+    source_error = detect_source_error(raw, hits_raw)
     hits = []
-    if hits_key is None or raw.get(hits_key) is None:
-        warnings.append("query %s: no hits list; treated as zero returned records" % qid)
+    if hits_key is None or hits_raw is None:
+        if source_error is None:
+            warnings.append("query %s: no hits list; treated as zero returned records" % qid)
     else:
-        hits_raw = raw.get(hits_key)
         if isinstance(hits_raw, (list, dict)):
             for item in flatten_hits(hits_raw):
                 hits.append(normalize_hit(item, warnings, qid))
-        else:
+        elif source_error is None:
             warnings.append("query %s: hits is not a list; treated as zero returned records" % qid)
     return {
         "query_id": qid,
@@ -915,6 +1251,7 @@ def normalize_query(raw, iteration_id, warnings, counter):
         "iteration_id": iteration_id,
         "ast": ast,
         "error": error,
+        "source_error": source_error,
         "hits": hits,
     }
 
@@ -1010,6 +1347,7 @@ def normalize_case(raw):
         raise InputError("case input must be a JSON object, got %s" % type(raw).__name__)
     warnings = []
     refs_raw, ref_path, queries_raw, query_path = locate_lists(raw)
+    queries_raw, merged_state_hits = _merge_state_hits(queries_raw, raw)
     if refs_raw is None:
         raise InputError("no reference list found; expected one of keys %s (top level or nested)" % ", ".join(REF_LIST_KEYS))
     if queries_raw is None:
@@ -1043,6 +1381,7 @@ def normalize_case(raw):
         "import_state": summarize_import_state(raw),
         "quality": extract_quality_review(raw),
         "input_scan": scan,
+        "state_hits_merged": merged_state_hits,
     }
 
 
@@ -1191,7 +1530,7 @@ def classify_miss(ref, analyses, conflicts):
             "note": "存在标题高度相似但 DOI 冲突的检索记录，未按同一条目计为命中",
         }
     if not analyses:
-        return "compound_or_unclear", {"note": "没有可回放的合法初始查询"}
+        return "compound_or_unclear", {"note": "没有可回放的初始查询（表达式非法或来源报错），无法归因"}
     ranged = [a for a in analyses if a["date_range_defined"] and a["date_ok"] is not None]
     if ranged and all(a["date_ok"] is False for a in ranged):
         return "date_window", {
@@ -1330,12 +1669,8 @@ def _node_sample(item, index):
         if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
             rid = str(value).strip()
             break
-    title = ""
-    for key in ("title", "titles", "name", "label"):
-        if key in item:
-            title = as_text(item.get(key))
-            if title:
-                break
+    title = as_text(_pick_nested(
+        item, ("title", "titles", "name", "label", "original-title", "article-title", "dc:title")))
     year = extract_year(item, ("year", "pub_year", "publication_year", "published", "issued", "date"))
     out = {"id": rid or ("node-%d" % (index + 1)), "title": title[:90], "year": year}
     for key in ("degree", "in_degree", "out_degree", "retained"):
@@ -1790,7 +2125,13 @@ def run_case(raw):
                 q_reports.append(report)
                 query_stats.append(report)
                 continue
-            queries_ok += 1
+            if q.get("source_error"):
+                errors.append({
+                    "query_id": q["query_id"], "iteration_id": it["iteration_id"],
+                    "type": "source_error", "source": q["source"], "error": q["source_error"],
+                })
+            else:
+                queries_ok += 1
             signature = tuple(sorted({key for hit in q["hits"] for key in hit_keys(hit)}))
             redundant_of = None
             if signature:
@@ -1899,11 +2240,14 @@ def run_case(raw):
             report = {
                 "query_id": q["query_id"], "iteration_id": it["iteration_id"], "source": q["source"],
                 "expression": q["expression"], "fields": list(q["fields"]),
-                "date_from": q["date_from"], "date_to": q["date_to"], "status": "ok",
+                "date_from": q["date_from"], "date_to": q["date_to"],
+                "status": "source_error" if q.get("source_error") else "ok",
                 "hits_total": len(q["hits"]), "new_record_count": q_new_records,
                 "new_refs_resolved": q_new_refs, "mapped_refs": q_mapped,
                 "redundant_signature_of": redundant_of,
             }
+            if q.get("source_error"):
+                report["source_error"] = q["source_error"]
             q_reports.append(report)
             query_stats.append(report)
         eligible_n = len(eligible)
@@ -1953,8 +2297,10 @@ def _build_report(case, state, iteration_reports, query_stats, excluded_hits, ex
             "first_match": first_match, "matched_by": st["matched_by"] if st["matched"] is not None else [],
             "needs_review_candidate": st["review"], "identifier_conflicts": st["conflicts"],
         })
-    initial_ok = [q for it in iterations if it["phase"] == "initial" for q in it["queries"] if q["ast"] is not None]
-    all_ok = [q for it in iterations for q in it["queries"] if q["ast"] is not None]
+    initial_ok = [q for it in iterations if it["phase"] == "initial" for q in it["queries"]
+                  if q["ast"] is not None and not (q.get("source_error") and not q["hits"])]
+    all_ok = [q for it in iterations for q in it["queries"]
+              if q["ast"] is not None and not (q.get("source_error") and not q["hits"])]
     replay_queries = initial_ok or all_ok
     misses = []
     for ref in eligible:
@@ -2030,6 +2376,11 @@ def _build_report(case, state, iteration_reports, query_stats, excluded_hits, ex
         elif not residual:
             stop = {"decision": "stop_complete", "iteration_id": supplement_rounds[-1]["iteration_id"],
                     "reason": "参考集全部命中，残余遗漏为 0", "residual_misses": 0}
+        elif supplement_rounds[-1].get("queries_ok", 0) == 0:
+            stop = {"decision": "continue", "iteration_id": supplement_rounds[-1]["iteration_id"],
+                    "reason": "最后一轮补检没有成功执行的查询（表达式非法或来源报错），不能判定为空转；"
+                              "仍有 %d 条残余遗漏，建议修正后重试或改用其他来源" % len(residual),
+                    "residual_misses": len(residual)}
         else:
             stop = {"decision": "continue", "iteration_id": supplement_rounds[-1]["iteration_id"],
                     "reason": "仍有 %d 条残余遗漏，且最后一轮有新增，建议按遗漏类别定向补检" % len(residual),
@@ -2403,8 +2754,12 @@ def build_result(raw, report):
     qr = report.get("quality_review") or {}
     imp = report.get("import_state") or {}
     reasons = []
-    if diag["errors"]:
-        reasons.append("%d 条非法查询被跳过" % len(diag["errors"]))
+    invalid_errors = [err for err in diag["errors"] if (err.get("type") or "invalid_query") != "source_error"]
+    source_errors = [err for err in diag["errors"] if err.get("type") == "source_error"]
+    if invalid_errors:
+        reasons.append("%d 条非法查询被跳过" % len(invalid_errors))
+    if source_errors:
+        reasons.append("%d 条查询来源报错（超时/限流/权限等），仅按已返回记录计入" % len(source_errors))
     if cov["needs_review"]:
         reasons.append("%d 条近似匹配处于待人工复核区间" % cov["needs_review"])
     unclear = [m["ref_id"] for m in report["misses"] if m["category"] == "compound_or_unclear"]
@@ -2412,6 +2767,8 @@ def build_result(raw, report):
         reasons.append("%d 条遗漏无法归入单一可操作类别（compound_or_unclear）" % len(unclear))
     if qr.get("disagreed"):
         reasons.append("%d 条人工裁决与自动判定不一致（见 quality_review）" % qr["disagreed"])
+    if imp.get("present"):
+        reasons.append("使用组织方本地增量导入状态（organizer_local_incremental），结论仅限已导入范围")
     if diag["warnings"]:
         reasons.append("%d 条输入诊断告警（见 uncertainties/diagnostics）" % len(diag["warnings"]))
     status = "partial" if reasons else "completed"
@@ -2426,7 +2783,13 @@ def build_result(raw, report):
         if miss["category"] in ("compound_or_unclear", "match_review"):
             uncertainties.append({"type": miss["category"], "ref_id": miss["ref_id"], "evidence": miss["evidence"]})
     for err in diag["errors"]:
-        uncertainties.append({"type": "invalid_query", "query_id": err.get("query_id"), "error": err.get("error")})
+        kind = err.get("type") or "invalid_query"
+        if kind == "source_error":
+            uncertainties.append({"type": "source_error", "query_id": err.get("query_id"),
+                                  "source": err.get("source"), "error": err.get("error"),
+                                  "note": "来源返回报错/超时，未按正常检索计入空转与停止判断"})
+        else:
+            uncertainties.append({"type": kind, "query_id": err.get("query_id"), "error": err.get("error")})
     for warn in diag["warnings"]:
         uncertainties.append({"type": "warning", "detail": warn})
     if imp.get("present"):
@@ -2746,8 +3109,13 @@ def inspect_case(raw):
                 {"query_id": q["query_id"], "error": q["error"]}
                 for it in case["iterations"] for q in it["queries"] if q["error"] is not None
             ]
+            info["source_errors"] = [
+                {"query_id": q["query_id"], "source": q["source"], "error": q.get("source_error")}
+                for it in case["iterations"] for q in it["queries"] if q.get("source_error")
+            ]
             info["quality_review_rows"] = len((case.get("quality") or {}).get("rows") or [])
             info["import_state_states"] = len(case["import_state"]["states"])
+            info["state_hits_merged"] = case.get("state_hits_merged", 0)
             info["ready_to_run"] = True
         except InputError as exc:
             info["problems"].append(str(exc))

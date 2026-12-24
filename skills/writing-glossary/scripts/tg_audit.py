@@ -247,6 +247,7 @@ def audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield):
                 continue
             cand = {'zh': row['zh'], 'en': row['en'], 'zh_key': zk, 'en_key': ek, 'aliases': [], 'acronyms': [],
                     'gloss_edges': [], 'seeds': [], 'seed_only': True, 'refs': [], 'blocked': [], 'old_rows': []}
+            cand['blocked'] = T.blocked_from_titles([row['zh'], row['en']], srcinfo)
             cand['_units'] = []
             cand['evidence'] = []
             concepts.append(cand)

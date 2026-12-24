@@ -70,19 +70,21 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 操作要点：
 
 - **最终落盘（必做）**：运行契约要求最终结果位于 `/app/output/result.json`（以题面为准）。`run` 的目标目录必须为空，不要直接写入可能非空的 `/app/output`：用 `run ... --publish <最终目录>`，或事后执行 `python3 -B scripts/numrepro.py publish /app/work/out /app/output`。`publish` 只复制 `result.json`、`report.json`、`report.md`、`convergence.csv`，保留目标目录中已有其它文件；发布后立即 `verify /input/case.json <最终目录>` 复核。
-- `run` 的输入既可是 case 文件也可是目录（目录内优先 `case.json`）。`parameters`/`claims` 写成映射（按参数名或 claim id 为键）时会确定性地展开为条目列表并记 `parameters_coerced`/`claims_coerced` 诊断；case 缺少 `methods` 段时会在同目录探测候选脚本（含 `__main__`/`json`/`sys.argv`），若脚本用 `argparse` 的 `--params/--out` 类旗标则自动生成 `command`，并把来源记在 `_recovery`（草稿核对规则不变）。
-- `run` 的输出目录必须不存在或为空；已有产物先换新目录，不要覆盖旧证据。
+- `run` 的输入既可是 case 文件也可是目录（目录内优先 `case.json`）。`parameters`/`claims` 写成映射（按参数名或 claim id 为键）时会确定性地展开为条目列表并记 `parameters_coerced`/`claims_coerced` 诊断；case 缺少 `methods` 段时会在同目录探测候选脚本（含 `__main__`/`json`/`sys.argv`），若脚本用 `argparse` 的 `--params/--out` 类旗标则自动生成 `command`，并把来源记在 `_recovery`（草稿核对规则不变）。已在 `methods` 中声明但未写 `command` 的脚本同样会解析 `argparse` 旗标（输出旗标可选）补全 `command` 并嗅探 `params`，`_recovery` 记录 `interfaces` 与 `original_methods`，原 `methods` 保存在 `input_preserved`。
+- `run` 的输出目录必须不存在或为空（非空报 `outdir_not_empty`）；确需复用目录时加 `--force`：覆盖报告文件、保留目录内其它文件并清理过期 `convergence.csv`。仍建议优先换新目录保留旧证据。
 - `--no-exec` 用于审阅参数与环境；此时所有方法记为 `blocked`（`execution_disabled`），结论只能是 `cannot_determine`。
 - 候选方法由 case 声明：`path` 指向相对 case 的脚本，或 `code` 内联源码。执行前人工看一眼这些代码，确认没有网络、删除、凭据访问等行为；运行器只设置最小环境变量并把 TMP 指向工作目录。
+- 运行器给候选脚本的输入 JSON 同时提供 `params` 对象与同名顶层扁平键（如 `payload["scale"]`）；运行记录保存解析后的 `params` 与脚本 `script_sha256`/`script_bytes`。脚本用 `params.get(name, default)` 读取 case 未提供的参数时，`implicit_defaults` 记录该默认值并给诊断 `method_default_used`，无默认值的未登记参数记 `missing_params`/`method_param_unrecorded`；脚本默认值不会被当成论文参数值。方法 `params` 声明的参数名自动进入参数台账（未提供时为 `missing_optional`）。
 - 有题面草稿时用 `--result draft.json`：草稿里的全部字段（含题面自定义字段）原样保留，只追加 `case_id` 与 `reproduction` 块；不要凭空删改题面字段。
-- `intake <输入目录或case.json> <输出目录>` 只做结构适配，不改写论文数值：映射常见别名（如 `reported_results→claims`、`candidate_methods→methods`、`contract→output_contract`），为输入包内文件登记 sha256/字节数，探测含 `__main__`/`json`/`sys.argv`/`metrics` 的候选脚本并嗅探其读取的参数名，补全 `environment.observed`，所有改动记在 `_intake` 块。生成的 `case.draft.json` 必须人工核对后再 `run`；非空输出目录需 `--force`。
+- `intake <输入目录或case.json> <输出目录>` 只做结构适配，不改写论文数值：映射常见别名（如 `reported_results→claims`、`candidate_methods→methods`、`contract→output_contract`），为输入包内文件登记 sha256/字节数，探测含 `__main__`/`json`/`sys.argv`/`metrics` 的候选脚本并嗅探其读取的参数名与 `argparse` 旗标；对已声明的脚本补全 `command`/`params`、把 `path` 改写为相对草稿目录并记录 `package_path`；补全 `environment.observed`，所有改动记在 `_intake` 块。生成的 `case.draft.json` 必须人工核对后再 `run`；非空输出目录需 `--force`。
 - `studies`（别名 `convergence`/`convergence_studies`/`grid_studies`）声明收敛研究：`method`、`parameter`、`metric`、`values`（至少两个互异正数）、`reference`（省略则用最细层作参考）、`claimed_order`、`order_tolerance`。每个 level 是独立 `method_runs` 记录（`run_tag=conv_<study>_L<k>`），全局研究运行预算 16 次；结果写入 `report.json.convergence` 与 `convergence.csv`。未声明容差、容差非法、研究规格不全分别落 `tolerance_missing`/`tolerance_invalid`/`invalid_study`，不会默认放行。
-- 题面 `output_contract` 字段：`result.json` 保留原始 `output_contract`，缺少的契约字段按映射（`verdict`、`summary`、`claims`、`method_runs`、`convergence`、`sources`、`uncertainty` 等）从报告回填；未知字段写入 `{"status": "not_produced", ...}` 占位，不伪造内容。草稿已提供的字段优先，不被覆盖。
+- 题面 `output_contract` 字段：支持字符串（逗号/分号/换行）、列表（元素可为字符串或含 `name`/`field`/`key`/`column`/`path` 的对象）与对象写法；常见别名如 `conclusion`/`overall_status`/`reproduction_status` → 结论标签，`attribution`/`root_causes` → 归因列表，`claim_comparisons`/`comparison_table` → 逐条比对，`parameter_provenance`/`param_table` → 参数台账，`environment_checks`、`reproduction_commands` 等均映射到报告对应块。`result.json` 保留原始 `output_contract`；缺失字段从报告回填，契约字段与 case 原始同名段（如 `claims`/`parameters`）取值不同时写入规范化报告值并把原值保存在 `input_preserved`，未知字段写 `{"status": "not_produced", ...}` 占位。`--result` 草稿已提供的字段优先，不被覆盖。`result.json` 另固定提供顶层 `claim_results`、`attributions` 与 `reproduce`（case 哈希、候选脚本哈希、重放与自查命令）。
 - 先交付部分结果：分析到一半被打断时，把已确认的参数表、冲突清单与未决项写入草稿，不要编造未运行得到的数值。
 
 ## 5. 判定摘要（完整规则见 `references/rules.md`）
 
 - 参数优先级：`paper_body(40) > appendix(30) > repo_config(20) > code_default(10) > assumption(0)`；同优先级冲突记为 `unresolved_conflict`，不得私选。
+- 环境核验：`environment.required` 中缺失的 `observed` 值由实际运行时补测（`python`/`implementation`/`platform`/`float_mode` 与 `packages.<name>` 的已安装版本）；探测不到保持 `unknown`，findings 的 `observed_source` 标注 `case`/`runtime_probe`/`null`，不伪造。
 - 单位换算用精确有理数：时间/长度/内存/比例/计数等已有别名表；未知单位产生诊断并保留原值，绝不静默换算。
 - 容差比较基于十进制字面量的精确分数：`abs`、`rel`（相对论文值）、`mode=sum|max`、`direction=two_sided|upper_bound|lower_bound`；恰好落在容差边界算 `match`。容差也可直接写标量（`"tolerance": 1e-9` 等价 `{"abs": 1e-9}`）；`abs_tol`/`atol`/`abs_error`、`rel_tol`/`rtol`、`direction` 别名 `upper`/`<=`/`lower`/`>=`/`abs` 均会归一；claim 顶层的 `abs`/`rel` 也可作为容差来源，容差键还可写作 `pre_registered_tolerance` 等。
 - 声称值带显示位数时计算半 ulp：超出容差但在半 ulp 内记 `indeterminate_within_paper_rounding`（原因 `paper_rounding`），不硬判 match/mismatch。
@@ -95,9 +97,9 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 
 `run` 在输出目录写出：
 
-- `result.json`：以题面/草稿为基础保留**全部**原始字段，必有 `case_id`、`run_status`（诚实运行结论）与 `confidence`/`summary`/`limitations`，并嵌入 `status`、`verdict`、`reproduction`（含完整 report 摘要与自检信息）、`uncertainty`、`sources`、`change_log`、`convergence`（各研究摘要）；若原始字段与上述工具字段同名且非空（例如输入自带的 `status` 或 `sources`），原值保存在 `input_preserved` 中不丢失，`verify` 会据此核对字段保留；缺少的 `output_contract` 字段从报告回填（未知字段写占位），已有字段不覆盖。claim 的 `quote`/`evidence_quote` 原文引用会随记录保留在 `claims[].quote`。
-- `report.json`：完整机器可读报告（参数台账、冲突、方法运行记录含哈希、敏感性重跑、收敛研究 `convergence`、契约映射 `contract`、环境比对、逐条比对与归因、诊断、局限）。
-- `report.md`：供人读的同一结论（含 `## Convergence studies` 表与 `Order summary:` 行）。
+- `result.json`：以题面/草稿为基础保留**全部**原始字段，必有 `case_id`、`run_status`（诚实运行结论）与 `confidence`/`summary`/`limitations`，并嵌入 `status`、`verdict`、`reproduction`（含完整 report 摘要与自检信息）、`uncertainty`、`sources`、`change_log`、`convergence`（各研究摘要）；若原始字段与上述工具字段同名且非空（例如输入自带的 `status` 或 `sources`），原值保存在 `input_preserved` 中不丢失，`verify` 会据此核对字段保留；缺少的 `output_contract` 字段从报告回填（未知字段写占位），与报告冲突的同名原始段转入 `input_preserved`，草稿已有字段不覆盖；固定提供 `claim_results`、`attributions`、`reproduce`。claim 的 `quote`/`evidence_quote` 原文引用会随记录保留在 `claims[].quote`。
+- `report.json`：完整机器可读报告（参数台账、冲突、方法运行记录含 `params`/`script_sha256`/`implicit_defaults`/`missing_params` 与指标哈希、敏感性重跑、收敛研究 `convergence`、归因表 `attributions`、复现信息 `reproduce`、契约映射 `contract`、环境比对、逐条比对与归因、诊断、局限）。
+- `report.md`：供人读的同一结论（含 `## Convergence studies` 表、`Order summary:` 行与 `## Reproduce` 段）。
 - `convergence.csv`：存在收敛研究时写出逐层误差表（`study_id,method,parameter,metric,level,parameter_value,run_status,metric_value,error,error_ratio,observed_order,noise_floor,roundoff_limited,study_status,cause`）。
 - `runs/`：每次运行的输入快照与输出文件。
 
@@ -111,4 +113,5 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 - 中文参数名/指标名、带空格或中文的路径在参数归一（保留 Unicode 字母数字）、CSV 输出与子进程参数传递中均可用；奇异矩阵/除零等运行期异常落为运行状态 `error` 与 `method_run_failed` 归因，CLI 本身不打印堆栈。
 - 空 case（`{}`）可 `inspect`/`run`/`verify`：结论 `cannot_determine`，无收敛研究时不写 `convergence.csv`。
 - `publish` 失败（源目录没有 `result.json`）退出码 2 并给出 `publish_source_missing` 诊断；`run --publish` 的发布目标允许非空目录。
+- 环境探测只覆盖上述运行时键与常见包版本元数据；方法参数/默认值嗅探是正则启发式（`argparse` 旗标与 `params.get`/`params[...]`），动态构造的参数访问需人工核对；脚本缺省默认值仅记录为 `implicit_defaults`，不会自动升级为参数条目或影响裁定。
 - 演示样例 `assets/demo_case.json` 为自造合成数据，仅用于自测，不代表官方评分。

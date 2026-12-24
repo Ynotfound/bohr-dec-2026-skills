@@ -1,0 +1,113 @@
+[
+  {
+    "id": "TERM-0001",
+    "zh": "储钠容量",
+    "en": "sodium storage capacity",
+    "subfield": "电化学表征",
+    "definition": "单位质量硬碳负极可逆储存的钠离子所对应的电荷量",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EV-007",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EV-007"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "new",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "TERM-0002",
+    "zh": "平台区",
+    "en": "plateau region",
+    "subfield": "电化学表征",
+    "definition": "恒流放电曲线中电压变化平缓的区段",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EV-003",
+    "boundary": "本文中平台区仅指低电位区段",
+    "boundary_source": "quote",
+    "boundary_unspecified": false,
+    "boundary_evidence_id": "EV-004",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EV-003",
+      "EV-004",
+      "EV-005"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "new",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "TERM-0003",
+    "zh": "斜坡区",
+    "en": "sloping region",
+    "subfield": "电化学表征",
+    "definition": "放电曲线中电压随容量下降较快的区段",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EV-006",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EV-006"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "new",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "TERM-0004",
+    "zh": "首次库仑效率",
+    "en": "initial Coulombic efficiency",
+    "subfield": "电化学表征",
+    "definition": "首次放电容量与首次充电容量之比",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EV-001",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [
+      "ICE"
+    ],
+    "acronyms": [
+      "ICE"
+    ],
+    "evidence_ids": [
+      "EV-001",
+      "EV-002"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "new",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  }
+]

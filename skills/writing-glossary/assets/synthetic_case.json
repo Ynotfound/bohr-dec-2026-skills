@@ -230,7 +230,9 @@
         "status": "collected",
         "provenance": "旧术语表 v1"
       }
-    ]
+    ],
+    "source": "虚构示例：round1 手工整理的旧术语表（非真实文献）",
+    "usage": "作为被审计的旧表输入：逐行核对中英对应与引文，证据充分者保留原 ID，不足者移入待补证表"
   },
   "existing_evidence": [
     {
@@ -304,6 +306,20 @@
       ]
     }
   ],
+  "provenance": {
+    "rows": [
+      {
+        "id": "T-001",
+        "origin": "第一版整理（虚构）",
+        "note": "旧表原行"
+      },
+      {
+        "id": "T-005",
+        "origin": "第二版补录（虚构）",
+        "note": "中英对应待核，引用旧记录 EXEV-05"
+      }
+    ]
+  },
   "change_requests": [
     {
       "id": "R1",

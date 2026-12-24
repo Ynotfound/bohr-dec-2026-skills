@@ -49,6 +49,7 @@
 - 冲突记录列表 `conflicts` 每项包含 `name`、`resolution`（`resolved`/`unresolved`）与各候选。
 - `alternatives`：代表值以外的其他不同取值，按优先级从高到低，附来源、原始文本、单位、位置。
 - `required_params`（或别名 `required`）列出必须给出的参数：完全缺失时状态 `missing_required`、分类 `missing_required`，进入 `missing_required` 列表并阻塞相关方法运行；可选缺失为 `missing_optional`。
+- 方法 `params` 声明的参数名即使没有条目也会进入参数台账（`missing_optional`；若同名在 `required_params` 则为 `missing_required`）。
 - 未提供显式作用域的参数归入 `global`；带 `scope`/`method` 的参数与该方法的全局参数放入同一组，按同样的「归一化 + 单位换算 + 优先级」规则解析，解析结果与全局不同的方法记入 `resolved_by_method`，并单独生成该上下文下的冲突记录。若任一方法上下文中某必需参数缺失，该参数进入 `missing_required`。
 
 ## 2. 声称值、预注册容差与比较（np_compare.py）
@@ -105,6 +106,8 @@
 - 结果状态：`match`、`mismatch`、`unknown`（observed 缺失或为 null）、`invalid_spec`（规格无法解析）。
 - 严重度默认：key 含 `python`、`seed`、`numpy`、`scipy`、`torch`、`float`、`backend`、`device`、`cuda`、`package` 之一为 `high`，其余 `medium`；可显式覆盖。
 - `affects` 为空表示影响所有 claim；否则只影响列出的 claim id / 指标名 / 方法 id（或 `*`、`all`）。
+- 运行时补测（`with_runtime_probe`）：`required` 中缺失的 `observed` 键按实际运行时填写——`python`/`python_version` → `platform.python_version()`，`implementation` → `platform.python_implementation()`，`platform` → `sys.platform`，`float_mode`/`floating_point_mode` → `ieee754-binary64`，`system`/`os` → `platform.system()`，`machine`/`arch`/`architecture` → `platform.machine()`；`packages.<name>`/`package.<name>`/`packages_<name>`/`package_<name>` 或常见包名（numpy、scipy、pandas、torch、sklearn、scikit-learn、matplotlib、sympy、mpmath）→ `importlib.metadata.version(name)`。探测不到不写入（保持 `unknown`），已有 `observed` 值不覆盖。
+- 每条 finding 附 `observed_source`：`runtime_probe`（本次补测）、`case`（case 自带 observed）或 `null`（缺失或未知）。
 
 ## 4. 归因规则
 
@@ -189,8 +192,18 @@
 
 - 别名映射（仅当主键不存在时使用，原键仍保留在草稿中）：`candidate_methods`/`method_list`/`candidates`/`implementations` → `methods`；`paper_claims`/`reported_results`/`reported_values`/`paper_results`/`table_values`/`reported_metrics`/`expected_metrics`/`targets` → `claims`；`parameter_entries`/`paper_parameters`/`params`/`hyperparameters` → `parameters`；`required_parameter_names` → `required_params`；`parameter_aliases` → `param_aliases`；`tolerances`/`default_tolerance`/`tolerance_default` → `tolerance_policy`；`env`/`runtime_environment` → `environment`；`files`/`artifacts`/`resources`/`inputs` → `materials`；`convergence_studies`/`grid_studies`/`studies`/`step_studies` → `convergence`；`source_ranks` → `source_priority`；`expected_audit` → `audit_expected`；`contract`/`output_requirements` → `output_contract`；`caseId` → `case_id`。
 - 扫描规则：`os.walk` 输入包根（默认输入目录或 case 文件所在目录），跳过隐藏文件/目录（`.` 开头）、`__pycache__`、`node_modules`、符号链接与 case 文件自身，按名称排序累计最多 200 个文件，超出时停止并在 `warnings` 记录；对每个文件生成 `materials` 条目 `{id, kind, status: "provided", blocking: false, path, sha256, bytes, locator: {source: "input package", path}, note}`（`note` 为首行非空文本摘录；超过 4 MiB 的文件 `sha256` 为空串、只记字节数；已出现的同路径不重复登记）；`kind` 按扩展名映射为 `code`/`document`/`paper_or_document`/`table_or_data`/`config_or_data`/`config`/`notebook`/`log`/`file`。
-- 候选脚本探测：`.py` 文件中同时出现（`__main__` 或 `def main`）、`json`、（`sys.argv` 或 `argparse`）、（`metrics` 或 `output`）的视为候选方法；方法 `path` 为相对草稿输出目录的路径（跨目录时可能以 `../` 开头，另存包内相对路径 `package_path`），`id` 取文件名主干，`params` 用正则嗅探 `params.get("name")` / `params["name"]` / `payload.get("params", ...).get("name")` 形式读取的参数名（最多 12 个）。仅当原 case 未声明 `methods` 时才用探测结果填充 `methods`。
-- 接口嗅探：候选中匹配 `add_argument('--flag')` 的旗标里，名称含 `out`/`result`/`metric` 的取作输出旗标、含 `param`/`input`/`case`/`config` 的取作输入旗标；两者不同且都存在时，方法规格写入 `interface: "cli-flags"` 与 `command: ["{python}", "{script}", <输入旗标>, "{input}", <输出旗标>, "{output}"]`，`_intake.methods_in_draft` 同步记录 `command`。
+- 候选脚本探测：`.py` 文件中同时出现（`__main__` 或 `def main`）、`json`、（`sys.argv` 或 `argparse`）、（`metrics` 或 `output`）的视为候选方法；方法 `path` 为相对草稿输出目录的路径（跨目录时可能以 `../` 开头，另存包内相对路径 `package_path`），`id` 取文件名主干，`params` 用正则嗅探 `params.get("name")` / `params["name"]` / `payload.get("params", ...).get("name")` 形式读取的参数名（最多 12 个）。仅当原 case 未声明 `methods` 时才用探测结果填充 `methods`。若 case 已声明 `methods`，`intake` 不做候选探测，但对缺 `command` 的声明方法读取脚本源码嗅探接口与参数名（补全 `command`/`params`），提供输出路径时把 `path` 改写为相对草稿输出目录（`_relative_method_path`）并记录包内相对路径 `package_path`，推断结果写入 `notes`。
+- 接口嗅探：候选中匹配 `add_argument('--flag')` 的旗标里，名称含 `out`/`result`/`metric` 的取作输出旗标、含 `param`/`input`/`case`/`config` 的取作输入旗标；两者不同且都存在时写入 `interface: "cli-flags"` 与 `command: ["{python}", "{script}", <输入旗标>, "{input}", <输出旗标>, "{output}"]`；只有输入旗标时写入 `interface: "cli-flags-input"` 与 `command: ["{python}", "{script}", <输入旗标>, "{input}"]`（输出从 stdout JSON 解析）。`_intake.methods_in_draft` 同步记录 `command`。
 - 草稿构建时 `claims` 映射由 `claims_from_mapping` 转成条目，`parameters` 映射由 `np_params.coerce_entries` 展开；`run` 阶段对未先跑 `intake` 的原始输入也会做同样归一，并在 `diagnostics` 记 `claims_coerced`/`parameters_coerced`。
 - 补全 `environment.observed`（`python`、`implementation`、`platform`、`float_mode`，仅在缺失或为空时写入），保留已有 `required`；没有 claims 时写入提醒性 `notes`；草稿生成后必须人工核对 `_intake` 块（`source_case`、`scanned_files`、`methods_in_draft`、`discovered_candidate_scripts`、`discovered_material_ids`、`observed_env_filled`、`aliases_applied`、`notes`、`warnings`）再用于 `run`。
 - 诊断：输入不存在或输入目录无 JSON 抛 `NumReproError`（退出码 2，`input_missing`/`case_json_missing`）；输出路径是文件抛 `intake_out_invalid`；非空输出目录未加 `--force` 抛 `intake_out_exists`。
+
+## 9. 方法接口、参数嗅探与默认值审计（np_intake.py / np_runner.py）
+
+- 运行器写入候选输入 JSON 时，除 `case_id, method_id, params, seed, run_tag` 外，还为每个参数附同名顶层扁平键（如 `payload['scale']`），兼容直接读取扁平键的脚本；运行记录新增 `params`（本次解析后的实际入参快照）、`script_sha256`/`script_bytes`（脚本文件内容哈希与字节数；内联代码为空）、`implicit_defaults`、`missing_params`。
+- 已声明方法缺 `command` 时由 `recover_declared_methods` 解析 `argparse` 旗标：`cli-flags` → `["{python}", "{script}", in_flag, "{input}", out_flag, "{output}"]`；`cli-flags-input` → `["{python}", "{script}", in_flag, "{input}"]`（输出走 stdout JSON）。恢复结果写入 `_recovery`（`interfaces` 与 `original_methods`），原始 `methods` 保存在 `result.json.input_preserved`。
+- 参数嗅探（`sniff_params`）只从 `params.get("name")`、`params["name"]`、`payload.get("params", ...).get("name")` 提取参数名（最多 12 个），用于补全空 `params`；不解析默认值。
+- 参数使用审计（`sniff_param_usage`）额外识别默认值：正则匹配 `params.get("name", default)`、`payload.get("params", ...).get("name", default)` 与 `params["name"]`；`default` 经 `ast.literal_eval` 仅接受标量字面量（数字/布尔/字符串/None，非有限浮点忽略），否则视为无默认值。
+- 审计在全部运行完成后对每个已运行方法执行（跳过 `blocked`/`missing_script`/`bad_spec`）：将嗅探到的参数名与本次 `params` 键按参数名归一规则比较。case 未提供且有字面默认值 → 写入 `implicit_defaults[name] = default`；未提供且无默认值 → 写入 `missing_params`。
+- base 运行额外产生诊断：`method_default_used`（使用脚本默认值，附参数名与默认值文本）与 `method_param_unrecorded`（读取无默认值且未登记的参数）；存在默认值的 base 方法还会在报告 `limitations` 追加 `Implicit script defaults: ...` 一行。脚本默认值仅作审计提示，不写入参数台账、不参与优先级裁定，也不影响 verdict。
+

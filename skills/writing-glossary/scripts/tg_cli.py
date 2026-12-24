@@ -6,6 +6,7 @@ Exit codes: 0 ok; 1 verification failed or partial fallback; 2 bad input or usag
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -81,8 +82,8 @@ def _fallback_result(case_path, err, task_path=None):
     msg = U.safe_msg(err)
     run_log = {'skill': U.SKILL_NAME, 'version': U.SKILL_VERSION, 'case_id': case_id, 'mode': 'build',
                'mode_source': 'fallback', 'deterministic': True, 'offline': True, 'third_party': False, 'python': '3.10+',
-               'inputs': {'task_file': bool(task_path and Path(task_path).is_file()), 'brief': '',
-                          'existing_library': '', 'existing_evidence': '', 'change_requests': '',
+               'inputs': {'case_file': cp.name, 'task_file': bool(task_path and Path(task_path).is_file()), 'brief': '',
+                          'existing_library': '', 'provenance': '', 'existing_evidence': '', 'change_requests': '',
                           'sources_raw': 0, 'sources_merged': 0},
                'steps': [{'step': 1, 'action': 'read_inputs', 'detail': 'fallback: inputs could not be fully processed'},
                          {'step': 2, 'action': 'extract_glosses', 'detail': 'fallback: 0 bilingual gloss pairs extracted'},
@@ -115,6 +116,11 @@ def _fallback_result(case_path, err, task_path=None):
             'mode': 'build', 'status': 'partial', 'domain': domain,
             'scope': {'domain': domain, 'subfield': subfield, 'target_count': None, 'concepts': []},
             'terms': [], 'pending': [], 'sources': [], 'evidence': [], 'changes': [], 'audit_issues': [],
+            'library_info': {'present': False, 'library_file': '', 'provenance_file': '', 'version': '', 'source': '',
+                             'usage': '', 'description': '', 'rows_total': 0, 'rows_digest': '', 'original_rows': [],
+                             'row_provenance_records': 0, 'kept_existing_terms': 0, 'pending_from_existing': 0,
+                             'merged_existing_ids': [], 'new_terms': 0, 'request_terms': 0, 'pending_new': 0,
+                             'usage_note': 'fallback run: no existing library was processed'},
             'run_log': run_log, 'summary_md': summary_md, 'baseline': baseline, 'uncertainty': uncertainty,
             'verification': {'ok': False, 'checks_run': 0, 'passed': 0, 'failed': 0,
                              'errors': ['not run: pipeline stopped before verification'],
@@ -156,38 +162,93 @@ def _fallback_cmd(args, err):
     return 1
 
 
-def cmd_build(args):
+def _case_label(case_path, idx):
+    p = Path(case_path)
+    name = p.parent.name if p.parent.name else ''
+    if not name or name.lower() in ('input', 'inputs', 'cases', 'case', 'environment', 'app', 'tmp', 'temp'):
+        name = p.stem
+    label = re.sub(r'[^A-Za-z0-9._-]+', '-', name).strip('-') or ('case%d' % idx)
+    return label[:40]
+
+
+def _run_extra(cp, task_path, out_root, idx, extras):
+    base = _case_label(cp, idx)
+    label, n = base, 2
+    used = {x['label'] for x in extras}
+    while label in used:
+        label = '%s-%d' % (base, n)
+        n += 1
+    sub = Path(out_root) / 'cases' / label
+    entry = {'case_file': cp.name, 'label': label, 'out_subdir': 'cases/' + label}
     try:
-        out = build(args.case, args.task, args.out)
+        o = build(cp, task_path, sub)
+        rep = o['verification']
+        entry.update({'ok': bool(rep['ok']), 'case_id': o['result'].get('case_id'), 'counts': o['run_log']['counts'],
+                      'verification': {'ok': rep['ok'], 'checks_run': rep['checks_run'], 'passed': rep['passed'],
+                                       'failed': rep['failed']},
+                      'result_sha256': _sha256_file(sub / 'result.json')})
+    except U.GlossaryError as e:
+        entry.update({'ok': False, 'case_id': '', 'error': {'type': e.code, 'message': e.message}})
+    except Exception as e:
+        res = _fallback_result(cp, e, task_path)
+        try:
+            _write_side(sub, res)
+        except Exception:
+            pass
+        entry.update({'ok': False, 'case_id': res['case_id'],
+                      'error': {'type': type(e).__name__, 'message': U.safe_msg(e)}})
+    return entry
+
+
+def cmd_build(args):
+    prime, others = U.resolve_case(args.case)
+    if getattr(args, '_others', None):
+        others = list(args._others) + [x for x in others if x not in args._others]
+    try:
+        out = build(prime, args.task, args.out)
     except U.GlossaryError:
         raise
     except Exception as e:
-        return _fallback_cmd(args, e)
+        fb_args = argparse.Namespace(case=str(prime), task=args.task, out=args.out)
+        return _fallback_cmd(fb_args, e)
     rep = out['verification']
-    payload = {'ok': bool(rep['ok']), 'case_id': out['result'].get('case_id'),
+    overall = bool(rep['ok'])
+    payload = {'ok': overall, 'case_id': out['result'].get('case_id'), 'case_file': prime.name,
                'out_dir': str(args.out) if args.out else '', 'counts': out['run_log']['counts'],
                'verification': {'ok': rep['ok'], 'checks_run': rep['checks_run'], 'passed': rep['passed'], 'failed': rep['failed']}}
     if args.out:
         payload['result_sha256'] = _sha256_file(Path(args.out) / 'result.json')
         payload['files'] = [fn for _, fn in SIDE] + ['summary.md', 'result.json']
+        if others:
+            extras = []
+            for i, cp in enumerate(others):
+                extras.append(_run_extra(cp, args.task, args.out, i + 1, extras))
+            payload['extra_cases'] = extras
+            overall = bool(overall and all(x.get('ok') for x in extras))
+            payload['ok'] = overall
+            payload['all_ok'] = overall
     else:
         payload['result'] = out['result']
     _print_json(payload)
-    return 0 if rep['ok'] else 1
+    return 0 if overall else 1
 
 
 def cmd_run(args):
-    case = args.case or '/input/case.json'
+    prime, others = U.resolve_case(args.case)
     task = args.task
     if task is None:
-        tp = Path('/input/task.md')
-        task = str(tp) if tp.is_file() else None
+        for cand in (Path('/input/task.md'), prime.parent / 'task.md'):
+            if cand.is_file():
+                task = str(cand)
+                break
     out = args.out or '/app/output'
-    return cmd_build(argparse.Namespace(case=case, task=task, out=out))
+    ns = argparse.Namespace(case=str(prime), task=task, out=out, _others=others if args.case is None else [])
+    return cmd_build(ns)
 
 
 def cmd_audit(args):
-    _print_json(E.inspect_case(args.case))
+    cp, _ = U.resolve_case(args.case)
+    _print_json(E.inspect_case(cp))
     return 0
 
 
@@ -195,13 +256,15 @@ def cmd_verify(args):
     if not args.out:
         sys.stderr.write('error[usage]: verify requires --out <dir>\n')
         return 2
-    rep = V.verify_output(args.out, args.case)
+    cp, _ = U.resolve_case(args.case)
+    rep = V.verify_output(args.out, cp)
     _print_json(rep)
     return 0 if rep['ok'] else 1
 
 
 def cmd_baseline(args):
-    out = build(args.case, args.task, None)
+    cp, _ = U.resolve_case(args.case)
+    out = build(cp, args.task, None)
     _print_json({'case_id': out['result'].get('case_id'), 'baseline': out['baseline']})
     return 0
 
@@ -210,8 +273,9 @@ def cmd_demo(args):
     out_dir = args.out
     if not out_dir:
         out_dir = tempfile.mkdtemp(prefix='tg-demo-')
-    out = build(args.case, args.task, out_dir)
-    rep = V.verify_output(out_dir, args.case)
+    cp, _ = U.resolve_case(args.case)
+    out = build(cp, args.task, out_dir)
+    rep = V.verify_output(out_dir, cp)
     payload = {'ok': bool(rep['ok']), 'case_id': out['result'].get('case_id'), 'out_dir': out_dir,
                'counts': out['run_log']['counts'], 'baseline': out['baseline'],
                'verification': {'ok': rep['ok'], 'checks_run': rep['checks_run'], 'passed': rep['passed'],
@@ -233,11 +297,11 @@ def main(argv=None):
     for name in sorted(COMMANDS):
         p = sub.add_parser(name)
         if name == 'run':
-            p.add_argument('--case', default=None, help='path to the case JSON file (default /input/case.json)')
+            p.add_argument('--case', default=None, help='path to a case JSON file or a directory containing input.json/case.json (default: auto-discover /input/case.json, then */input.json under /input, /app/input, /app/environment, environment, cases, inputs)')
             p.add_argument('--task', default=None, help='optional task markdown (default /input/task.md when present)')
             p.add_argument('--out', default=None, help='output directory (default /app/output)')
         else:
-            p.add_argument('--case', required=True, help='path to the case JSON file')
+            p.add_argument('--case', required=True, help='path to a case JSON file or a directory containing input.json/case.json')
             p.add_argument('--task', default=None, help='optional task markdown, context only')
             p.add_argument('--out', default=None, help='output directory for artifacts')
     argv2 = list(sys.argv[1:] if argv is None else argv)

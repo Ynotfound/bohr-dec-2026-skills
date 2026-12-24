@@ -35,20 +35,21 @@
 | 停止补检依据 | `supplement.recommended_stop`（`decision`、`iteration_id`、`reason`、`residual_misses`） |
 | 排序/筛选依据 | `query_stats[]`（查询式、字段、时间窗、来源、命中数、新解决条目） |
 | 候选文献与来源定位 | `diagnostics.extra_candidates`、各 `mapped_refs`、`excluded_record_hits` |
+| 查询来源报错与超时 | `diagnostics.errors[]`（`type=source_error`、`query_id`、`iteration_id`、`source`、`error`）、`query_stats[].status`（`source_error`）与 `source_error`、`queries[].status` |
 | 置信度/不确定性 | `coverage.needs_review`、`needs_review_candidate`、`compound_or_unclear` 证据、`diagnostics.warnings/errors`、`quality_review` 不一致与 `unmatched_ids` |
 | 对照基线 | `baseline.naive_result_defined` 与 `baseline.verified_reference_denominator` |
 | 人工复核对照 | `quality_review`（`agreement_rate`、`agreed`/`disagreed`/`pending_resolved`、`disagreements`、`unmatched_ids`、`coverage_adjudicated`、`coverage_adjudicated_delta`） |
 | 工作流回显 | `workflows`（`found`、`executed=false`、`sections[]`） |
 | 导入范围 | `import_state`（`present`、`scope`、`sections`、`states[]`） |
 | 参考关系图 | `reference_graph`（`nodes`、`edges`、`node_sample`、`edge_sample`、`used_as_reference_list`、`applied=false`） |
-| 输入清点与扫描 | `input_sections`、`input_scan`（`scanned[]`、`skipped[]`、`note`） |
+| 输入清点与扫描 | `input_sections`、`input_scan`（`scanned[]`、`skipped[]`、`note`；原位解析的显式指针含 `in_place=true`，跳过的指针含 `pointer`） |
 
 若契约要求额外字段（如 `candidates`、`queries`、`uncertainties`、`status`、`change_log`），在 `result.json` 中按原字段名补齐，值从上述路径摘取；不要删除或重命名契约原有键。使用 `result` 子命令时，上表内容已自动落入 `result.json` 对应字段；`contract_fields_status.missing` 列出未覆盖的契约字段名。
 
 ## 3. 状态、不确定性与变更记录
 
-- `status` 建议取值：`completed`（全部参考条目已判定且无诊断错误）、`partial`（存在 `needs_review`、`compound_or_unclear`、非法查询、缺失字段、复核不一致或使用组织方本地增量导入状态）、`failed`（输入无法解析，写出可读错误说明）。
-- 不确定性至少列出：`needs_review` 条目及候选相似度、`compound_or_unclear` 条目、因材料缺失（无 `indexed_in`/年份/标题）而无法细分的归因、非法查询与告警；新增类型：`organizer_local_import_scope`（结论仅限组织方本地增量状态）、`quality_review_disagreement`（人工与自动判定不一致）、`review_band_adjudicated`（待复核被人工裁决）、`quality_review_unmatched_ids`（复核 id 在参考集中不存在）。
+- `status` 建议取值：`completed`（全部参考条目已判定且无诊断错误）、`partial`（存在 `needs_review`、`compound_or_unclear`、非法查询、来源报错、缺失字段、复核不一致或使用组织方本地增量导入状态）、`failed`（输入无法解析，写出可读错误说明）。`result` 子命令在存在导入状态或来源报错/非法查询等 `partial` 情形时会自动把 `completed` 降为 `partial` 并写入 `status_reasons`。
+- 不确定性至少列出：`needs_review` 条目及候选相似度、`compound_or_unclear` 条目、因材料缺失（无 `indexed_in`/年份/标题）而无法细分的归因、非法查询与告警；来源报错与告警（报错查询以 `{"type": "source_error", "query_id": ..., "source": ..., "error": ..., "note": "来源返回报错/超时，未按正常检索计入空转与停止判断"}` 形式列出）；新增类型：`organizer_local_import_scope`（结论仅限组织方本地增量状态）、`quality_review_disagreement`（人工与自动判定不一致）、`review_band_adjudicated`（待复核被人工裁决）、`quality_review_unmatched_ids`（复核 id 在参考集中不存在）。
 - `limitations` 列出本工具边界（不做在线覆盖、全局新颖性、最新发表、全文可得性或撤稿实时状态声明；导入状态仅本地增量范围等）。
 - 来源定位保留原始查询编号、来源库、字段范围、时间窗与命中标识符；不要补造未在输入中出现的记录。
 - 变更记录只在真实发生修订时追加（时间可用输入材料中的版本号/轮次标识，不编造系统时间）。
@@ -78,17 +79,19 @@
 | --- | --- | --- |
 | 缺参考集列表 | `run`/`inspect` 退出码 2，stderr 列出候选键名 | 不写 0% 覆盖率；在 `result.json` 说明缺少参考集、列出已读到的键 |
 | 查询式非法 | 记入 `diagnostics.errors` 并跳过该查询，退出码 0 | 状态标 `partial`，说明被跳过的查询与原因 |
+| 查询来源超时/限流/无权限（输入显式标注报错） | 记入 `diagnostics.errors`（`type=source_error`），查询状态 `source_error`，不产生“无命中列表”告警，不计入成功查询与空转判定；已返回记录照常匹配 | 状态标 `partial`，在 `uncertainties` 列出报错查询与原因；无返回记录时不当作数据库零命中，不归因为同义词或字段问题 |
 | 参考条目缺标题/年份/DOI 非法 | 告警；缺年份/非法 DOI 在归因中记 `identifier_anomaly` | 在不确定性中列出该条目 |
 | 待复核条目 | 不计入分子，单列 `needs_review` 与候选证据 | 报告时同时给 `coverage` 与 `coverage_upper_with_review` |
 | 无法归类 | `compound_or_unclear` 并给最接近查询 | 如实列为需人工复核，不要硬套原因 |
 | 参考集含撤稿/无全文/重复（含标记字段推导） | 排除出分母并单列原因、`derived_from_flag` 与 `duplicate_of` | 分母只写合格条目数，并附排除清单 |
 | 补检空转 | `idle` 标记、`idle_queries`、`recommended_stop=stop` | 明确写“补检未新增参考命中，残余遗漏 n 条” |
 | 输入不是 UTF-8 或以 BOM 开头 | BOM 可读；非 UTF-8 报可读错误 | 状态标 `failed` 并说明编码问题 |
-| 输入 `hits` 是原始 Crossref/EuropePMC 响应或分批导入对象 | 递归收集全部记录并展平，修正 `titles` 列表/`authorString`/`issued` | 在 `evidence.query_records` 保留查询式、来源、字段与返回数 |
-| 同目录/子目录有附带材料 | 默认扫描并合并（角色分类、显式指针优先、去重），`input_scan` 记录已读/跳过 | 在结果 `input_scan` 说明用了哪些材料；不想扫描时用 `--no-scan` |
+| 输入 `hits` 是原始 Crossref/EuropePMC 响应或分批导入对象 | 递归收集全部记录并展平（带子容器键的对象须含强标识才按记录收取），修正 `titles` 列表/`authorString`/`issued` | 在 `evidence.query_records` 保留查询式、来源、字段与返回数 |
+| `iterations` 仅含轮次汇总，或查询/记录包在 `metadata`/`record`/`request` 包装对象中 | 查询列表按条目得分择优选 `queries`，汇总摘要不遮蔽真实查询；读取字段穿透包装对象并兼容 `article-title`/`dc:title`/`prism:doi`/`pubdate`/`uid`/`authorList` 等别名 | 在 `evidence.query_records` 保留实际查询式、来源、字段与返回数 |
+| 同目录/子目录有附带材料 | 默认扫描并合并（角色分类、结构键与命中字段的显式路径指针原位解析并记 `in_place=true`、其余按角色挂载、去重），`input_scan` 记录已读/跳过（指针失败带原因与 `pointer`） | 在结果 `input_scan` 说明用了哪些材料；不想扫描时用 `--no-scan` |
 | 含质量复核/人工裁决 | 生成 `quality_review` 对照（一致率、裁决口径覆盖率与差值），不改自动判定 | 在 uncertainties 中列出不一致与无法对应的 id，不静默改写 |
 | 含工作流说明或参考关系图 | 只回显 `workflows`（`executed=false`）与 `reference_graph` 统计（`applied=false`） | 明确写未执行工作流、关系图不参与覆盖率 |
-| 含组织方本地增量导入状态 | 作为迭代重放其查询，`import_state.scope=organizer_local_incremental` | 注明结论仅限组织方本地增量范围，不代表远程实时状态 |
+| 含组织方本地增量导入状态 | 无显式查询时作为迭代重放其查询；与显式查询并存时仅按 `query_id` 补全缺少 `hits` 的查询（不改写显式命中，补全数见 `inspect.state_hits_merged`）；`import_state.scope=organizer_local_incremental`，结果状态至少为 `partial` | 注明结论仅限组织方本地增量范围，不代表远程实时状态 |
 | `output_contract` 是字典或包装对象 | 抽取字段名作为必填字段，跳过元信息键 | 按 `contract_fields_status.missing` 补齐或如实说明缺口 |
 | 输入段或结果过大 | 大段以占位说明替代；结果超 120000 字符时按序裁剪，记录写入 `output_budget` | 在交付说明中写明被占位/裁剪的段名与原因 |
 

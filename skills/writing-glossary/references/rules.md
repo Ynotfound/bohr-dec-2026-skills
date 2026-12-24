@@ -8,6 +8,8 @@
 - `brief` 可内联、`{path/file/...}` 引用或指向相对 case 文件的路径，回退到同目录 `brief.json`；字段接受别名（field/discipline、direction/focus、targetCount/quantity、topics/keywords、中文键）以及 case 顶层或 `inputs`/`materials` 等嵌套对象同名键；`domain` 缺失记为 `未声明领域` 并写入诊断。
 - 来源字段 `access` 归一化为 `full_text`、`abstract_only`、`metadata_only`、`unread`、`access_failed`、`missing`，接受变体与中文值（全文/仅摘要/仅元数据/未读/未提供/获取失败）。未声明时按内容推断：存在正文（`text` 或非空 `sections`）→ `full_text`，仅有 `abstract` → `abstract_only`，否则 `metadata_only`，并置 `access_inferred=true`。声明 `full_text` 但无正文时：有摘要降级为 `abstract_only`，否则降级为 `unread`，均写入诊断；声明 `abstract_only` 但无摘要降级为 `metadata_only`。非 `full_text`/`abstract_only` 的来源不保留可读 sections；`title` 缺失记为 `未命名来源 <id>`。
 - 来源类型 `kind` 分为学术（`journal`、`review`、`article`、`research_article`、`preprint`、`book`、`chapter`、`conference` 等）与非学术（`note`、`reading_note`、`webpage`、`blog`、`news`、`slides`、`forum`、`wiki` 等）。枚举值之外，按类型/来源字符串中的提示词归类：含 note/blog/web/slide/forum/wiki/lecture/handout/笔记/博客/网页/讲义 等归为非学术 `note`；含 journal/review/article/paper/preprint/book/conference/thesis/report/期刊/论文/综述 等归为学术；含 DOI/journal/venue 字段视为学术。非学术来源可作线索，但不能支撑 collected 术语。
+- case 路径解析：显式参数为文件时直接读取；为目录时递归查找 `input.json`/`case.json`（深度 ≤4，按路径排序，命中即不再下探，跳过 `common`/`output`/`outputs`/`templates`/`__pycache__`/`.git`/`node_modules` 与隐藏目录）；`run` 未给 `--case` 时按 `/input`、`/app/input`、`/app/environment`、`environment`、`cases`、`inputs` 顺序扫描，再查当前目录的 `input.json`/`case.json`/`case_input.json`。目录中多个 case：第一个写入 `--out` 根目录，其余写入 `--out/cases/<标签>/`（标签为 case 所在目录名或文件名，非 `[A-Za-z0-9._-]` 字符替换为 `-`，重名加序号），全部结果在 stdout `extra_cases` 中列出。
+- 既有词库资源说明：`provenance`（或 `provenance.json` 等）优先于 `existing_library` 自身字段提供 `version`/`source`/`usage`/`description`；`rows`（列表或字典）的逐行 `origin`/`source`/`note`/`provenance`/`status` 拼入旧表行 `provenance`（已有内容则追加去重），随 `source_note` 进入术语或待补证项。`library_info` 记录规范化后的原表快照 `original_rows` 与 `rows_digest`（sha256 前 16 位），并按 `origin`、`original_id`、`merged_existing_ids` 拆分 `kept_existing_terms`/`pending_from_existing`/`merged_existing_ids`/`new_terms`/`request_terms`/`pending_new`。
 
 ## 2. 来源卡去重
 
@@ -37,6 +39,9 @@
 
 待补证项字段：`id`、`zh`、`en`、`subfield`、`aliases`、`reason`、`reason_detail`、`suggested_action`、`evidence_ids`、`source_refs`（`[{id, access}]`）、`status=pending`、`review_status`、`original_id`、`audit_issues`、`source_note`。`access_failed`/`missing_source`/`unread_source`/`metadata_only` 类必须给出非空 `source_refs`（V08 检查）。术语表与待补证表按归一化中英文互斥（V09 检查）。
 
+- 受限来源到待补证原因的映射：没有可读证据且引用了受限来源时，按该来源的 `access` 映射 `access_failed→access_failed`、`missing→missing_source`、`unread→unread_source`、`metadata_only→metadata_only`（不再一律记为 `access_failed`）。
+- 受限来源题名匹配：对 `access_failed`/`missing`/`unread`/`metadata_only` 来源，若其题名包含概念的中文名，或包含按空白切分且允许复数词形（`s`/`es`）的英文名，则把该来源加入该概念的 `source_refs`（仅用于说明“有此来源但未取得/未读”，不产生引文、不触发 collected，定义与边界仍只来自全文可读学术来源）。该规则用于简报概念、旧表行、冲突概念与 `add_term` 新增词。
+
 ## 6. 旧表清洗与变更记录
 
 审计问题写入 `audit_issues`（含 `row_id`、`code`、`detail`、`before`/`after` 等）：如 `concept_mismatch`（中英错配）、`duplicate_word_form`（重复词形）、`quote_not_found`（旧引文无法核验）。
@@ -56,7 +61,7 @@
 | `access_impact` | 请求：说明获取受限的影响 | `reported` |
 | `unrecorded_request` | 无法识别的请求（同时写入诊断） | `unresolved` |
 
-请求类型识别：显式 `type`（或 `request_type`/`requestType`/`action_type`/`op`/`操作`）优先，接受同义词（verify-mapping/consistency_check、deduplicate_sources/source_merge、boundary-check/usage_boundary、add_missing/add_terms、access_review/access_restriction 等，先精确匹配再按最长子串匹配）；否则按关键词顺序 合并 → 同论文/入口去重 → 边界 → 新增/补充 → 全文/获取/影响 → 核对/对应 → 未识别。请求 id 接受 `requestId`/`rid`；文本接受 `request_text`/`requestText`；`pairs` 支持字符串、`{zh,en}` 对象与二元组，`term` 对象可提供 `zh`/`en`。
+请求类型识别：显式 `type`（或 `request_type`/`requestType`/`action_type`/`op`/`操作`）优先，接受同义词（verify-mapping/consistency_check、deduplicate_sources/source_merge、boundary-check/usage_boundary、add_missing/add_terms、access_review/access_restriction 等，先精确匹配再按最长子串匹配）；否则按关键词顺序 合并 → 同论文/入口去重 → 边界 → 新增/补充 → 全文/获取/影响 → 核对/对应 → 未识别。请求 id 接受 `requestId`/`rid`；文本接受 `request_text`/`requestText`；`pairs` 支持字符串、`{zh,en}` 对象与二元组，`term` 对象可提供 `zh`/`en`。`add_term` 在既无 `pairs`/`zh`/`en` 也无对照写法时，从请求文本提取单个裸词：优先引号内词（中文 2–12 字或英文 ≤6 词），其次“新增/补充/添加/补录/加入/纳入/增加/收录/提取 + 可选‘术语/词条/概念’ + 可选冒号”后的中文或英文词，或英文 add/insert/include/append 后的词；随后按同一套证据门槛判定（有全文定义证据才 `added`，否则 `pending_only`，单语词形记 `unpaired_concept`，已存在记 `already_exists` 或指向既有待补证），不再直接输出 `unparsed_term`。
 
 ## 7. ID 稳定与确定性
 

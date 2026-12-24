@@ -1,0 +1,28 @@
+{
+  "sources": [
+    {
+      "id": "S1",
+      "card": "source-cards/S1.md"
+    },
+    {
+      "id": "S2",
+      "card": "source-cards/S2.md"
+    },
+    {
+      "id": "S3",
+      "card": "source-cards/S3.md"
+    },
+    {
+      "id": "S4",
+      "card": "source-cards/S4.md"
+    },
+    {
+      "id": "S5",
+      "card": "source-cards/S5.md"
+    },
+    {
+      "id": "S6",
+      "card": "source-cards/S6.md"
+    }
+  ]
+}

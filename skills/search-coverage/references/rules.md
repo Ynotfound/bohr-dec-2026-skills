@@ -4,15 +4,15 @@
 
 ## 1. 输入结构
 
-工具接受一个 JSON 对象（例如 `/input/case.json`）。必需的是参考集列表，查询列表可缺省（缺省表示零命中）。字段名支持别名，且允许嵌套在 `input`、`case`、`materials` 等对象中（最多向下找 4 层）。参考集与查询列表也可以是“键→记录”映射对象，或包在含 `nodes`/`records`/`items` 等键的容器对象中；参考条目的 `title`/`titles`、摘要、关键词可以是字符串或列表，作者支持 Crossref `{family, given}` 对象列表与 EuropePMC `authorString`（`Voss L, Keller T`），年份可从 `year`/`pubYear`/`issued`（含 `date-parts`）提取。明确给出空列表（如 `reference_set: []`、`queries: []`、`hits: []`）按“存在且为空”处理，不当作缺失。
+工具接受一个 JSON 对象（例如 `/input/case.json`）。必需的是参考集列表，查询列表可缺省（缺省表示零命中）。字段名支持别名，且允许嵌套在 `input`、`case`、`materials` 等对象中（最多向下找 4 层）。参考集与查询列表也可以是“键→记录”映射对象，或包在含 `nodes`/`records`/`items` 等键的容器对象中；单个参考条目、查询或命中记录还可包在 `metadata`/`bib`/`bibliographic`/`record`/`work`/`paper`/`csl`/`article`/`source_record`/`raw_record`/`fields`/`document` 等包装对象里（字段读取时向下穿透至多两层）。参考条目的 `title`/`titles`、摘要、关键词可以是字符串或列表，作者支持 Crossref `{family, given}` 对象列表与 EuropePMC `authorString`（`Voss L, Keller T`），`author` 为 `{"author": [...]}` 包装字典时递归解包，年份可从 `year`/`pubYear`/`pubdate`/`issued`（含 `date-parts`）提取。明确给出空列表（如 `reference_set: []`、`queries: []`、`hits: []`）按“存在且为空”处理，不当作缺失。
 
 ### 1.1 同目录与子目录材料扫描
 
 主输入是 JSON 对象时，`inspect`/`run`/`result`/`verify`/`baseline` 默认扫描同目录与 `materials/`、`attachments/`、`inputs/`、`data/`、`materials/data/`、`inputs/materials/` 子目录（深度 ≤5）中的 `.json`/`.jsonl`/`.csv`/`.tsv` 材料文件，单个 ≤500KB、最多 24 个，跳过主文件及 `task.md`、`result.json`、`report.json`、`summary.md`、`normalized_case.json`。`--no-scan` 关闭全部扫描。
 
-- 显式指针优先：主输入中值为路径字符串的字段（如 `"quality_review": "materials/quality_review.json"`）指向的文件按字段名对应的角色挂载，覆盖原字符串占位。
-- 隐式发现：其余文件按文件名/顶层键名判定角色，附加为独立顶层段（重名键加 `_2` 等后缀；参考集类合并入 `reference_set` 并重命名冲突的 `ref_id`；查询类合并入 `queries`）。
-- 每次扫描结果记录在 `input_scan`：`scanned[]`（`name`、`role`、`bytes`、`attached_as`、`explicit`）、`skipped[]`（`name`、`reason`）、`note`，并体现在报告 `input_scan`、`inspect.input_scan_scanned` 与 `summary.md` 中。
+- 显式指针原位解析：结构键（`queries`/`reference_set`/`import_states`/`quality_review`/`reference_graph`/`concepts` 等）或命中/响应类字段（`response`、`response_file`、`hits_file`、`api_response`、`api_response_file`、`raw_response`、`raw_response_file`、`hits_path`、`response_path`、`hits` 等）的值为路径字符串时，若路径不含 `://`、`..`、前导 `/` 或盘符，以主输入所在目录解析后仍在输入目录内、不是主输入本身、文件存在且 ≤500KB、扩展名受支持、内容非空，就把该节点原位替换为文件内容（`hits_file`/`response` 等写在查询对象里即补全该查询的命中/响应，写在顶层 `queries`/`reference_set` 等结构键上则整段由文件提供；嵌套迭代对象内层以 `*_file` 结尾且键名含 `hit`/`query`/`ref`/`import`/`quality`/`review`/`graph` 的也按指针处理）。成功解析的记入 `input_scan.scanned[]`：`in_place=true`、`explicit=true`、`attached_as` 为原字段名、`role` 为 `hits`/`classify_material`/`pointer`，最多解析 50 个指针文件；失败时保留原字符串并记入 `skipped[]`（带 `pointer` 字段，原因 `outside_input_dir`、`main_input_reference`、`explicit_material_not_found`、`unsupported_extension`、`too_large`、`unreadable`、`empty`、`stat_failed`）。`note`/`title`/`abstract`/`expression`/`query`/`text`/`url`/`status`/`source`/`role`/`name`/`label` 等普通文本键（以及 `case_id`/`ids` 等标识键）不按指针解析。
+- 其余路径字符串与隐式发现：未被原位解析的显式路径字符串（如未知结构键或解析失败的指针）与扫描到的其余文件，按字段名/文件名/顶层键名判定角色后附加为独立顶层段（`explicit=true/false`；重名键加 `_2` 等后缀；参考集类合并入 `reference_set` 并重命名冲突的 `ref_id`；查询类合并入 `queries`；无法识别角色的非显式文件记 `unrecognized_role` 跳过）。
+- 每次扫描结果记录在 `input_scan`：`scanned[]`（`name`、`role`、`bytes`、`attached_as`、`explicit`，原位解析的指针另有 `in_place=true`）、`skipped[]`（`name`、`reason`，指针失败另有 `pointer`）、`note`，并体现在报告 `input_scan`、`inspect.input_scan_scanned` 与 `summary.md` 中。
 
 ### 1.2 逻辑对象与别名
 
@@ -33,11 +33,11 @@
 | 字段 | 别名 | 说明 |
 | --- | --- | --- |
 | `ref_id` | `id`、`key`、`label`、`record_id`、`ref` | 缺省自动编号 `R01` 起；重复 `ref_id` 报错 |
-| `title` | `titles`、`name`、`original-title`、`original_title` | 缺失给警告，不做标题匹配 |
-| `doi` | `DOI` | 归一化后须匹配 `^10\.\d{4,9}/\S+$`，否则记 `malformed_doi` 并告警 |
-| `pmid` / `arxiv` | `PMID`、`pubmed_id` / `arxiv_id`、`arXiv` | 数值化 / 去版本后缀 |
-| `authors` | `author`、`author_list`、`creators`、`creator` | 字符串按 `;` 分隔，或对象含 `family`/`last` |
-| `year` | `pub_year`、`publication_year`、`published`、`date`、`pubYear`、`issued` | 提取四位年份 |
+| `title` | `titles`、`name`、`original-title`、`original_title`、`article-title`、`article_title`、`dc:title`、`dc.title` | 缺失给警告，不做标题匹配 |
+| `doi` | `DOI`、`prism:doi`、`prism_doi` | 归一化后须匹配 `^10\.\d{4,9}/\S+$`，否则记 `malformed_doi` 并告警 |
+| `pmid` / `arxiv` | `PMID`、`uid`、`pubmed_id` / `arxiv_id`、`arXiv` | 数值化 / 去版本后缀（`uid` 仅用于 PMID） |
+| `authors` | `author`、`author_list`、`authors_list`、`authorList`、`creators`、`creator` | 字符串按 `;` 分隔，或对象含 `family`/`last`；值为 `{"author": [...]}` 等包装字典时递归解包 |
+| `year` | `pub_year`、`publication_year`、`published`、`date`、`pubYear`、`pubdate`、`pub_date`、`dc:date`、`issued` | 提取四位年份 |
 | `status` | `record_status`、`availability`、`usability` | 未知值按 `included` 处理并告警 |
 | `duplicate_of` | `dup_of` | 强制标为重复并排除 |
 | `indexed_in` | `sources`、`databases`、`available_in`、`indexed_sources`、`indexed` | 归一化为小写；用于来源库归因 |
@@ -46,18 +46,22 @@
 
 状态映射：`retracted`/`withdrawn`/`撤稿` → `retracted`；`no_fulltext`/`unavailable`/`无法获取全文` → `no_fulltext`；`unusable`/`excluded` → `unusable`；`duplicate` → `duplicate`。
 
-**标记字段推导状态**：布尔/文本标记按真值表解析（`true`/`yes`/`1`/`y`/`available`/`retained`/`fulltext`/`full_text`/`included` 为真；`false`/`no`/`0`/`n`/`none`/`unavailable`/`not_retained`/`missing`/`absent`/`excluded`/`no_fulltext`/`unusable` 为假）。`retracted` 明显为真且未显式给状态 → `retracted`；全文可得类标记（`fulltext_available`、`has_fulltext`、`fulltext`、`full_text`、`retained`、`available`、`accessible`、`in_corpus`）显式为假且状态仍为 `included` → `no_fulltext`。推导来源写入条目 `status_flag`，并在 `reference_summary.excluded[]` 的 `derived_from_flag` 字段中保留原始标记名，不覆盖显式 `status`。
+**标记字段推导状态**：布尔/文本标记按真值表解析（`true`/`yes`/`1`/`y`/`available`/`retained`/`fulltext`/`full_text`/`included` 为真；`false`/`no`/`0`/`n`/`none`/`unavailable`/`not_retained`/`missing`/`absent`/`excluded`/`no_fulltext`/`unusable` 为假）。`retracted` 明显为真且未显式给状态 → `retracted`；全文可得类标记（`fulltext_available`、`has_fulltext`、`fulltext`、`full_text`、`retained`、`available`、`accessible`、`in_corpus`）显式为假且状态仍为 `included` → `no_fulltext`。推导来源写入条目 `status_flag`，并在 `reference_summary.excluded[]` 的 `derived_from_flag` 字段中保留原始标记名，不覆盖显式 `status`。标记字段既可写在条目顶层，也可写在 `metadata`/`record` 等包装对象内。
 
-查询条目字段别名：`query_id`（`id`、`qid`、`label`）、`source`（`database`、`db`、`provider`、`platform`、`source_name`）、`query`（`expression`、`query_string`、`terms`、`query_text`、`search_query`、`criteria`；列表会以 `AND` 连接）、`fields`（`search_fields`、`field_scope`、`field_list`；默认 `title,abstract`，`all` 展开为三者）、`date_from`/`date_to`（`from_year`、`start_year`、`start_date`、`from_date` 等）、`hits`（`results`、`records`、`returned`、`items`、`retrieved`、`retrieved_records`、`results_list`、`response`、`api_response`、`raw_response`、`returned_records`、`records_returned`、`output`）。`hits` 可以是原始接口响应（Crossref `{"message": {"items": [...]}}`、EuropePMC `{"resultList": {"result": [...]}}`、按批次/导入状态嵌套的对象），脚本按记录特征（`title`/`titles`/`DOI`/`doi`/`pmid`/`authorString` 等）递归收集全部记录并展平；`hits: []` 是明确的零返回，不产生告警。
+查询条目字段别名：`query_id`（`id`、`qid`、`label`）、`source`（`database`、`db`、`provider`、`platform`、`source_name`）、`query`（`expression`、`query_string`、`terms`、`query_text`、`search_query`、`criteria`；列表会以 `AND` 连接）、`fields`（`search_fields`、`field_scope`、`field_list`；默认 `title,abstract`，`all` 展开为三者）、`date_from`/`date_to`（`from_year`、`start_year`、`start_date`、`from_date` 等）、`hits`（`results`、`records`、`returned`、`items`、`retrieved`、`retrieved_records`、`results_list`、`response`、`response_file`、`api_response`、`api_response_file`、`raw_response`、`raw_response_file`、`response_path`、`returned_records`、`records_returned`、`output`）、`hits_file`/`hits_path`（命中文件指针）。查询本身也可包在 `request`/`params`/`spec`/`definition`/`input` 对象内（如 `{"query_id": "Q1", "request": {"database": ..., "query_string": ...}, "response": {...}}`）。`hits` 可以是原始接口响应（Crossref `{"message": {"items": [...]}}`、EuropePMC `{"resultList": {"result": [...]}}`、按批次/导入状态嵌套的对象），脚本用 `_is_record_object` 按记录特征（`title`/`titles`/`DOI`/`doi`/`pmid`/`PMID`/`arxiv`/`arxiv_id`/`authorString`、`article-title`、`dc:title`、`prism:doi`、`uid` 等）递归收集全部记录并展平；若对象带这些标记但同时含有 `records`/`items`/`results`/`hits`/`queries`/`documents`/`entries`/`works`/`messages`/`data` 等子容器键，则只有同时含强标识（DOI/PMID/arXiv 类键）时才当作记录，避免把容器对象误收；`metadata`/`bib`/`record`/`csl`/`article` 等包装对象内的记录整条收取。`hits: []` 是明确的零返回，不产生告警。
 
 查询列表支持三种布局：
 - 扁平列表：用 `phase: "supplement"` 或 `iteration`/`round` 分组，第 0 组为初始轮，其余按编号为补检轮。
 - 迭代对象列表：每项含 `queries` 列表（也支持 `search_queries`、`query_list`、`queries_run`、`round_queries`、`search_log`），第一组为初始轮，其余为补检轮。扁平布局的 `iteration`/`round` 含任意数字（如 `"I2"`、`"Round 2"`）都按数字分组。
-- 导入状态重放：没有显式查询列表，或查询只存在于导入状态里时，按 `import_states`（及别名）中各状态的顺序收集其中的查询作为迭代，状态标识作为 `iteration_id`；首个状态为 `initial`，其余为 `supplement`。
+- 导入状态重放：没有显式查询列表，或显式查询列表为空/不含查询条目时，按 `import_states`（及别名）中各状态的顺序收集其中的查询作为迭代，状态标识作为 `iteration_id`；首个状态为 `initial`，其余为 `supplement`。
+- 列表选择：`locate_lists` 枚举候选列表并按“查询条目得分”择优——条目含查询式（+3）、来源（+1）、命中类键（非空 +3 / 空 +1）或字段/时间键（+1）时计分；嵌套迭代列表取 12 加内层条目中位正分，扁平列表取 4 加中位正分（无正分则 0）；排序键为（非导入状态优先，得分更高，层数更浅，首选别名序 `queries` 先于 `iterations`/`search_queries`/`search_log`，路径字典序）。因此只含 `newly_matched`/`coverage` 等汇总字段的 `iterations` 摘要不会被误当作查询列表；若没有任何查询条目，空列表候选（如 `queries: []`）仍按“存在且为空”处理；若全部候选为空，再尝试导入状态重放或容器内的查询式字典对象。
+- 导入状态补全命中：显式查询与 `import_states` 并存时，对缺少 `hits`（或其值为 `null`）的显式查询，用导入状态里同一 `query_id` 的首个非空命中列表补全（不改写显式给出的 `hits`，包括显式 `hits: []`），不新增查询、不改变查询与迭代结构；补全数写入归一化结果的 `state_hits_merged`，并显示在 `inspect.state_hits_merged`。
 
 ## 2. 查询式语法
 
 支持 `AND`/`OR`/`NOT`（大小写不敏感，亦支持 `&&`、`||`、`!`）、括号、双引号短语、词尾 `*` 前缀通配、相邻词隐式 `AND`。优先级 `NOT` > `AND` > `OR`。文本归一化：NFKD 去重音、小写、标点转空格、合并空白。短语与单词按空白分词边界匹配；通配符按 token 前缀匹配。空表达式、未闭合引号或括号、悬空 `NOT`、意外操作符都会产生可读的 `QueryError`；在 `run` 中该查询被标记为 `skipped_invalid_query` 写入 `diagnostics.errors`，其余查询继续执行，不整体崩溃。
+
+来源报错（不做网络探测，只看输入显式标注）：查询对象或其 `hits` 对象含非空的 `error`/`errors`/`error_message`/`err`/`failure`/`failed`/`exception`/`fault`，或 `ok`/`success` 为假，或 `status`/`source_status`/`response_status`/`outcome`/`state` 为 `error`/`failed`/`failure`/`timeout`/`timed_out`/`rate_limited`/`throttled`/`unauthorized`/`forbidden`/`unavailable`/`denied` 等失败词，或状态文本含 `timeout`/`rate limit`/`too many requests`/`unauthorized`/`forbidden`/`permission denied`/`not authorized`/`connection refused`/`service unavailable`/`gateway` 等错误线索，或 `http_status`/`status_code` 为 400–599，即判为来源报错。报错标签取 `status: message` 形式（如 `error: request timed out`、`HTTP 429`、`timeout`，≤160 字符）；报错查询的 `source_error` 写入归一化结果，且不产生“无命中列表 / `hits` 不是列表”告警；在 `run` 中记入 `diagnostics.errors`（`type=source_error`、`query_id`、`iteration_id`、`source`、`error`），`query_stats`/`queries` 状态为 `source_error`，不计入 `queries_ok`，也不作为空转依据；若仍返回了记录，照常参与匹配、遗漏归因与去重。
 
 ## 3. 命中判定
 
@@ -94,19 +98,20 @@
 5. `synonym_gap`（查询词未覆盖同义表达）：概念词表中某概念已被查询的某个词覆盖，但该词不在记录已检字段中，且记录正文出现同一概念下查询未使用的其他词。
 6. `retrieval_gap`（查询应命中但结果未返回）：某查询按原字段回放记录成立，时间与来源约束也通过，但返回记录中没有它（执行/索引或来源实际覆盖异常）。
 7. `match_review`：处于近似匹配复核区间的条目（只在 `needs_review` 时使用）。
-8. `compound_or_unclear`：以上都不成立（例如多条查询各自卡在不同约束，或完全没有可回放的合法初始查询），证据给出最接近的查询与缺失词。
+8. `compound_or_unclear`：以上都不成立（例如多条查询各自卡在不同约束，或没有可回放的初始查询：表达式全部非法，或来源报错且未返回任何记录），证据给出最接近的查询与缺失词；空分析的说明会区分“表达式非法”与“来源报错未返回记录”。
 
 分类优先级顺序同时保存在报告 `rules.miss_priority` 中，可被 `verify` 复核。
 
 ## 6. 补检评估与停止规则
 
-- 每条查询记录：`hits_total`、去重后新增记录数 `new_record_count`、新解决的参考条目 `new_refs_resolved`、映射明细 `mapped_refs`、与更早查询命中集合完全相同的 `redundant_signature_of`。
+- 每条查询记录：`hits_total`、去重后新增记录数 `new_record_count`、新解决的参考条目 `new_refs_resolved`、映射明细 `mapped_refs`、与更早查询命中集合完全相同的 `redundant_signature_of`；`status` 取值 `ok`（合法且来源未报错）、`skipped_invalid_query`（表达式非法）、`source_error`（输入显式标注来源超时/限流/无权限等），来源报错查询另给 `source_error` 文本。
 - 有效补检查询：`new_refs_resolved` 非空。空转补检：补检查询 `new_refs_resolved` 为空，原因分为 `no_new_records`（连新记录都没有，含重复命中集合）与 `new_records_no_reference_gain`（有新记录但不属于参考集）。
-- 补检轮次 `idle=true`：该轮至少有一条合法查询且未新增任何参考命中。`marginal_gain` 只按新增参考命中比例计算，不会因返回记录变多而虚增。
+- 补检轮次 `idle=true`：该轮至少有一条成功执行的查询（合法且来源未报错，即 `queries_ok > 0`）且未新增任何参考命中；`marginal_gain` 只按新增参考命中比例计算，不会因返回记录变多而虚增。
 - 停止建议 `supplement.recommended_stop`：
   - 无补检轮 → `no_supplement_rounds`；
   - 第一个空转补检轮 → `stop`，`iteration_id` 指向该轮；
   - 全部命中 → `stop_complete`；
+  - 最后一轮补检 `queries_ok == 0`（全部查询非法或来源报错）→ `continue`，说明该轮没有成功执行的查询、不能判定为空转，提示修正后重试或改用其他来源；
   - 最后一轮有新增且仍有残余遗漏 → `continue`，并给出残余数量。
 
 ## 7. 朴素基线对照
@@ -140,3 +145,4 @@
 - 单次分析假定参考集已冻结；重复条目按“先出现者保留”处理并单列，不会静默合并。
 - 参考关系图、工作流、导入状态只做统计、回显与范围标注，不执行图算法或工作流；质量复核只做对照不改写自动判定。
 - 材料扫描只读取受限扩展名与大小，不执行扫描到的内容；`--no-scan` 可完全关闭。未消费段落保留在 `result.json` 的 `preserved_input_sections`，超出预算时以占位说明替代（保留原段大小与原因）。
+- 来源报错仅根据输入中的显式报错标记（错误键、`ok: false`、失败状态词、HTTP 4xx/5xx）识别，不做网络探测，也不推断未标注的限流或超时；`source_error` 查询已返回的记录仍计入匹配，但没有返回记录的报错不视为数据库“零命中”。

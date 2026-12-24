@@ -1,6 +1,7 @@
 '''Subprocess runner for candidate numerical methods (offline, deterministic env).'''
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -42,6 +43,8 @@ def _base_record(method, run_tag):
         'method_id': method.get('id', ''), 'run_tag': run_tag, 'status': 'pending',
         'exit_code': None, 'metrics': {}, 'metric_issues': [], 'blockers': [],
         'input_sha256': None, 'output_sha256': None, 'command': [],
+        'script_sha256': None, 'script_bytes': None, 'params': {},
+        'implicit_defaults': {}, 'missing_params': [],
         'stdout_tail': '', 'stderr_tail': '', 'timeout_s': timeout,
     }
 
@@ -105,6 +108,10 @@ def run_method(method, params, case_id, seed, case_dir, workdir, run_tag='base')
     input_path = os.path.join(runs_dir, stem + '.input.json')
     output_path = os.path.join(runs_dir, stem + '.output.json')
     payload = {'case_id': case_id, 'method_id': mid, 'params': params, 'seed': seed, 'run_tag': run_tag}
+    rec['params'] = dict(params)
+    for pname in sorted(params):
+        if pname not in payload:
+            payload[pname] = params[pname]
     U.write_json(input_path, payload, pretty=False)
     rec['input_sha256'] = U.sha256_text(U.canonical_json(payload))
     script_path = None
@@ -116,6 +123,14 @@ def run_method(method, params, case_id, seed, case_dir, workdir, run_tag='base')
         raw_path = method.get('path') or method.get('script') or method.get('entry') or method.get('file') or method.get('file_path')
         if raw_path:
             script_path = str(raw_path) if os.path.isabs(str(raw_path)) else os.path.join(case_dir, str(raw_path))
+    if script_path and os.path.isfile(script_path):
+        try:
+            with open(script_path, 'rb') as handle:
+                blob = handle.read()
+            rec['script_sha256'] = hashlib.sha256(blob).hexdigest()
+            rec['script_bytes'] = len(blob)
+        except OSError:
+            pass
     base_cmd = method.get('command')
     if isinstance(base_cmd, str):
         base_cmd = [part for part in base_cmd.split() if part]

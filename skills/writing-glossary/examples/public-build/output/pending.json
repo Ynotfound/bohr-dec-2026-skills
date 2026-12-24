@@ -1,0 +1,81 @@
+[
+  {
+    "id": "PEND-001",
+    "zh": "孔径分布",
+    "en": "pore size distribution",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "access_failed",
+    "reason_detail": "no readable evidence; referenced source(s) S6=access_failed",
+    "suggested_action": "retry access to the referenced source; do not quote from title or metadata only",
+    "evidence_ids": [],
+    "source_refs": [
+      {
+        "id": "S6",
+        "access": "access_failed"
+      }
+    ],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "PEND-002",
+    "zh": "比表面积",
+    "en": "specific surface area",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "no_academic_source",
+    "reason_detail": "evidence only from non-academic sources: S4",
+    "suggested_action": "find an academic source with a verifiable quote",
+    "evidence_ids": [
+      "EV-010"
+    ],
+    "source_refs": [],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "PEND-003",
+    "zh": "钠离子扩散系数",
+    "en": "sodium diffusion coefficient",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "abstract_only",
+    "reason_detail": "evidence limited to abstract-level material: S3",
+    "suggested_action": "obtain and read the full text",
+    "evidence_ids": [
+      "EV-009"
+    ],
+    "source_refs": [],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "PEND-004",
+    "zh": "闭孔",
+    "en": "closed pore",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "gloss_without_definition",
+    "reason_detail": "bilingual gloss in one full-text academic source (S1) but no definition cue and no second work",
+    "suggested_action": "locate a definition sentence or a second independent source",
+    "evidence_ids": [
+      "EV-008"
+    ],
+    "source_refs": [],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  }
+]

@@ -1,10 +1,13 @@
 '''Claim comparison, environment checks, attribution and verdict rules for numrepro.'''
 from __future__ import annotations
 
+import copy
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from fractions import Fraction
 import math
+import platform
 import re
+import sys
 
 import np_util as U
 
@@ -282,6 +285,113 @@ def evaluate_claim(claim, lookup, tol_default, default_direction=None):
     return rec
 
 
+RUNTIME_PROBES = {
+    'python': lambda: platform.python_version(),
+    'python_version': lambda: platform.python_version(),
+    'implementation': lambda: platform.python_implementation(),
+    'platform': lambda: sys.platform,
+    'float_mode': lambda: 'ieee754-binary64',
+    'floating_point_mode': lambda: 'ieee754-binary64',
+    'system': lambda: platform.system(),
+    'os': lambda: platform.system(),
+    'machine': lambda: platform.machine(),
+    'arch': lambda: platform.machine(),
+    'architecture': lambda: platform.machine(),
+}
+PROBE_PACKAGES = ('numpy', 'scipy', 'pandas', 'torch', 'sklearn', 'scikit-learn', 'matplotlib', 'sympy', 'mpmath')
+
+
+def _default_version_lookup(name):
+    try:
+        import importlib.metadata as metadata
+        return metadata.version(name)
+    except Exception:
+        return None
+
+
+def _probe_value(key, version_lookup=None):
+    raw = str(key).strip()
+    low = raw.lower()
+    if low in RUNTIME_PROBES:
+        try:
+            return RUNTIME_PROBES[low]()
+        except Exception:
+            return None
+    package = None
+    if low.startswith('packages.') or low.startswith('package.'):
+        package = raw.split('.', 1)[1]
+    elif low.startswith('packages_') or low.startswith('package_'):
+        package = raw.split('_', 1)[1]
+    elif low in PROBE_PACKAGES:
+        package = low
+    if package:
+        lookup = version_lookup or _default_version_lookup
+        try:
+            value = lookup(package)
+        except Exception:
+            value = None
+        if value in (None, ''):
+            return None
+        return str(value)
+    return None
+
+
+def _observed_get(observed, key):
+    if not isinstance(observed, dict):
+        return None
+    if key in observed:
+        return observed[key]
+    node = observed
+    for part in str(key).split('.'):
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            return None
+    return node
+
+
+def _observed_set(observed, key, value):
+    parts = str(key).split('.')
+    node = observed
+    for part in parts[:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
+    node[parts[-1]] = value
+
+
+def with_runtime_probe(env_raw, version_lookup=None):
+    # Fill missing required environment observables from the actual runtime.
+    if not isinstance(env_raw, dict):
+        return env_raw, {}
+    required = env_raw.get('required', env_raw.get('requirements', {}))
+    keys = []
+    if isinstance(required, dict):
+        keys = sorted(str(item) for item in required)
+    elif isinstance(required, list):
+        keys = [str(item.get('key')) for item in required if isinstance(item, dict) and item.get('key') is not None]
+    observed = env_raw.get('observed', env_raw.get('snapshot', env_raw.get('actual', {})))
+    if not keys or not isinstance(observed, dict):
+        return env_raw, {}
+    observed_copy = copy.deepcopy(observed)
+    sources = {}
+    for key in keys:
+        if _observed_get(observed_copy, key) is not None:
+            continue
+        value = _probe_value(key, version_lookup)
+        if value is None:
+            continue
+        _observed_set(observed_copy, key, value)
+        sources[key] = 'runtime_probe'
+    if not sources:
+        return env_raw, {}
+    copied = dict(env_raw)
+    copied['observed'] = observed_copy
+    return copied, sources
+
+
 def _parse_version(value):
     if value is None:
         return None
@@ -376,7 +486,7 @@ def compare_spec(observed, spec):
 HIGH_KEYS = ('python', 'seed', 'numpy', 'scipy', 'torch', 'float', 'backend', 'device', 'cuda', 'package')
 
 
-def evaluate_environment(env_raw):
+def evaluate_environment(env_raw, observed_sources=None):
     diags = []
     findings = []
     if not env_raw:
@@ -444,6 +554,7 @@ def evaluate_environment(env_raw):
             'key': key, 'spec': str(spec), 'observed': obs_val, 'status': status,
             'severity': str(severity), 'affects': affects, 'locator': locator,
             'locator_text': U.locator_label(locator), 'note': U.clean_text(note, 240),
+            'observed_source': (observed_sources or {}).get(key) or ('case' if obs_val is not None else None),
         })
     return findings, diags
 

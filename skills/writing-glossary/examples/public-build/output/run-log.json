@@ -1,0 +1,83 @@
+{
+  "skill": "writing-glossary",
+  "version": "1.0.0",
+  "case_id": "public-build-hard-carbon",
+  "mode": "build",
+  "mode_source": "declared",
+  "deterministic": true,
+  "offline": true,
+  "third_party": false,
+  "python": "3.10+",
+  "inputs": {
+    "case_file": "input.json",
+    "task_file": false,
+    "brief": "brief.json",
+    "existing_library": "",
+    "provenance": "",
+    "existing_evidence": "",
+    "change_requests": "",
+    "sources_raw": 6,
+    "sources_merged": 5
+  },
+  "steps": [
+    {
+      "step": 1,
+      "action": "read_inputs",
+      "detail": "normalized brief, sources, existing library, existing evidence, change requests"
+    },
+    {
+      "step": 2,
+      "action": "extract_glosses",
+      "detail": "9 bilingual gloss pairs extracted from readable sources"
+    },
+    {
+      "step": 3,
+      "action": "cluster_terms",
+      "detail": "8 concepts clustered; 0 seed conflicts"
+    },
+    {
+      "step": 4,
+      "action": "audit_existing",
+      "detail": "0 old rows audited; 0 audit issues"
+    },
+    {
+      "step": 5,
+      "action": "decide_inclusion",
+      "detail": "4 terms collected; 4 pending"
+    },
+    {
+      "step": 6,
+      "action": "maintain_requests",
+      "detail": "0 change requests processed"
+    },
+    {
+      "step": 7,
+      "action": "verify_and_write",
+      "detail": "verification report and artifacts written"
+    }
+  ],
+  "counts": {
+    "terms": 4,
+    "pending": 4,
+    "sources": 5,
+    "evidence": 10,
+    "changes": 0,
+    "audit_issues": 0,
+    "gloss_pairs": 9,
+    "target_count": 4,
+    "target_met": true
+  },
+  "tools_used": [
+    "scripts/tg_cli.py build",
+    "tg_util",
+    "tg_sources",
+    "tg_terms",
+    "tg_ops",
+    "tg_audit",
+    "tg_engine",
+    "tg_verify"
+  ],
+  "unfinished": [
+    "merged routes of S2: S5"
+  ]
+}

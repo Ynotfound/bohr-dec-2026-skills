@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -1170,6 +1171,202 @@ class InputAdaptationTests(NumReproTestBase):
         cp2 = self.run_cli('verify', path, out)
         self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
         self.assertIn('input_fields_preserved', json.loads(cp2.stdout)['checks'])
+
+
+    def test_declared_method_interface_and_flat_params(self):
+        pkg = self.tmp / 'pkg-interface'
+        (pkg / 'methods').mkdir(parents=True)
+        source = (
+            'import argparse, json\n'
+            'def main():\n'
+            '    ap = argparse.ArgumentParser()\n'
+            '    ap.add_argument("--params", required=True)\n'
+            '    ap.add_argument("--out", required=True)\n'
+            '    args = ap.parse_args()\n'
+            '    with open(args.params, encoding="utf-8") as fh:\n'
+            '        payload = json.load(fh)\n'
+            '    params = payload.get("params") or {}\n'
+            '    scale = float(payload.get("scale", params.get("scale", 1.0)))\n'
+            '    with open(args.out, "w", encoding="utf-8") as fh:\n'
+            '        json.dump({"status": "ok", "metrics": {"y": 3.0 * scale}}, fh)\n'
+            'if __name__ == "__main__":\n'
+            '    main()\n'
+        )
+        (pkg / 'methods' / 'argm.py').write_text(source, encoding='utf-8')
+        raw = {'case_id': 'IF-1',
+               'methods': [{'id': 'argm', 'path': 'methods/argm.py', 'timeout': 20}],
+               'parameters': [{'name': 'scale', 'value': 2, 'source': 'paper_body', 'locator': 'Table 1'}],
+               'required_params': ['scale'],
+               'claims': [{'id': 'K1', 'method': 'argm', 'metric': 'y', 'value': 6.0, 'value_text': '6.0',
+                           'tolerance': {'abs': 1e-9}, 'locator': 'Table 2'}]}
+        (pkg / 'case.json').write_text(json.dumps(raw), encoding='utf-8')
+        out = self.tmp / 'out-if'
+        cp = self.run_cli('run', pkg, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        run = report['method_runs'][0]
+        self.assertIn('--params', run['command'])
+        self.assertIn('--out', run['command'])
+        self.assertEqual(run['params'], {'scale': 2})
+        self.assertEqual(len(run['script_sha256']), 64)
+        self.assertEqual(run['implicit_defaults'], {})
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertEqual(result['_recovery']['interfaces'][0]['interface'], 'cli-flags')
+        cp2 = self.run_cli('verify', pkg, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_method_param_defaults_and_missing_declared_names(self):
+        source = (
+            'import json, sys\n'
+            'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+            '    payload = json.load(fh)\n'
+            'params = payload.get("params") or {}\n'
+            'scale = float(params.get("scale", 1.0))\n'
+            'extra = float(params.get("extra", 5))\n'
+            'metrics = {"y": 2.0 * scale + 0.0 * extra}\n'
+            'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+            '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+        )
+        case = self.base_case(methods=[{'id': 'M', 'code': source, 'params': ['scale', 'extra'], 'timeout': 20}])
+        path = self.write_case(case)
+        out = self.tmp / 'out-defaults'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        self.assertIn('extra', report['parameters']['names'])
+        extra = [rec for rec in report['parameters']['resolved_global'] if rec['name'] == 'extra'][0]
+        self.assertEqual(extra['status'], 'missing_optional')
+        run = report['method_runs'][0]
+        self.assertEqual(run['implicit_defaults'], {'extra': 5})
+        self.assertEqual(run['missing_params'], [])
+        codes = [d['code'] for d in report['diagnostics']]
+        self.assertIn('method_default_used', codes)
+        self.assertTrue(any('Implicit script defaults' in item for item in report['limitations']))
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_runtime_probe_records_observed_source(self):
+        lookup = lambda name: {'numpy': '1.26.4'}.get(name)
+        env = {'required': {'python': '>=3.0', 'float_mode': 'ieee754-binary64',
+                            'packages.numpy': '==1.26.4', 'packages.scipy': '>=1.0'},
+               'observed': {'python': platform.python_version()}}
+        probed, sources = C.with_runtime_probe(env, version_lookup=lookup)
+        self.assertEqual(sources, {'float_mode': 'runtime_probe', 'packages.numpy': 'runtime_probe'})
+        self.assertEqual(probed['observed']['float_mode'], 'ieee754-binary64')
+        self.assertEqual(probed['observed']['packages'], {'numpy': '1.26.4'})
+        self.assertNotIn('scipy', probed['observed']['packages'])
+        self.assertNotIn('float_mode', env['observed'])
+        findings, _ = C.evaluate_environment(probed, sources)
+        by_key = {f['key']: f for f in findings}
+        self.assertEqual(by_key['float_mode']['observed_source'], 'runtime_probe')
+        self.assertEqual(by_key['python']['observed_source'], 'case')
+        self.assertIsNone(by_key['packages.scipy']['observed_source'])
+        case = self.base_case(environment={'required': {'python': '>=3.0', 'float_mode': 'ieee754-binary64', 'packages.absent_pkg_xyz': '==1.0'}})
+        path = self.write_case(case)
+        out = self.tmp / 'out-env'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        fmap = {f['key']: f for f in report['environment']['findings']}
+        self.assertEqual(fmap['python']['status'], 'match')
+        self.assertEqual(fmap['python']['observed_source'], 'runtime_probe')
+        self.assertEqual(fmap['float_mode']['observed_source'], 'runtime_probe')
+        self.assertEqual(fmap['packages.absent_pkg_xyz']['status'], 'unknown')
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_contract_list_objects_override_and_derived_fields(self):
+        case = self.base_case(output_contract=[{'name': 'conclusion'}, {'field': 'claims'}, {'key': 'attribution'}, {'column': 'answer'}])
+        path = self.write_case(case)
+        cp_in = self.run_cli('inspect', path, '--json')
+        self.assertEqual(cp_in.returncode, 0, cp_in.stdout + cp_in.stderr)
+        self.assertEqual(json.loads(cp_in.stdout)['output_contract_fields'], ['conclusion', 'claims', 'attribution', 'answer'])
+        out = self.tmp / 'out-contract2'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertEqual(report['contract']['mapped'], ['conclusion', 'claims', 'attribution'])
+        self.assertEqual(result['conclusion'], 'reproduced')
+        self.assertEqual(result['claims'], report['claims'])
+        self.assertEqual(result['input_preserved']['claims'], case['claims'])
+        self.assertEqual(result['attribution'], [])
+        self.assertEqual(result['answer']['status'], 'not_produced')
+        self.assertEqual(result['claim_results'], report['claims'])
+        self.assertEqual(result['reproduce']['case_sha256'], report['case']['sha256'])
+        self.assertEqual(result['reproduce']['candidates'][0]['method_id'], 'M')
+        self.assertTrue(result['reproduce']['run_command'])
+        self.assertIn('## Reproduce', (out / 'report.md').read_text('utf-8'))
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        checks = json.loads(cp2.stdout)['checks']
+        self.assertIn('input_fields_preserved', checks)
+        self.assertIn('output_contract_fields', checks)
+
+    def test_run_force_non_empty_and_stale_csv_cleanup(self):
+        path = self.write_case(self.base_case())
+        out = self.tmp / 'out-force'
+        out.mkdir()
+        (out / 'keep.txt').write_text('keep me', encoding='utf-8')
+        (out / 'convergence.csv').write_text('stale\n', encoding='utf-8')
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+        self.assertIn('outdir_not_empty', cp.stdout)
+        cp = self.run_cli('run', path, out, '--force')
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        self.assertEqual((out / 'keep.txt').read_text('utf-8'), 'keep me')
+        self.assertFalse((out / 'convergence.csv').exists())
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['verdict']['label'], 'reproduced')
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_intake_rewrites_declared_method_and_interface(self):
+        pkg = self.tmp / 'pkg-decl'
+        (pkg / 'methods').mkdir(parents=True)
+        source = (
+            'import argparse, json\n'
+            'def main():\n'
+            '    ap = argparse.ArgumentParser()\n'
+            '    ap.add_argument("--params", required=True)\n'
+            '    ap.add_argument("--out", required=True)\n'
+            '    args = ap.parse_args()\n'
+            '    with open(args.params, encoding="utf-8") as fh:\n'
+            '        payload = json.load(fh)\n'
+            '    params = payload.get("params") or {}\n'
+            '    scale = float(params.get("scale", 1.0))\n'
+            '    with open(args.out, "w", encoding="utf-8") as fh:\n'
+            '        json.dump({"status": "ok", "metrics": {"y": 3.0 * scale}}, fh)\n'
+            'if __name__ == "__main__":\n'
+            '    main()\n'
+        )
+        (pkg / 'methods' / 'decl.py').write_text(source, encoding='utf-8')
+        raw = {'case_id': 'DECL-1',
+               'methods': [{'id': 'decl', 'path': 'methods/decl.py'}],
+               'parameters': [{'name': 'scale', 'value': 2, 'source': 'paper_body', 'locator': 'p1'}],
+               'claims': [{'id': 'K1', 'method': 'decl', 'metric': 'y', 'value': 6.0, 'value_text': '6.0',
+                           'tolerance': {'abs': 1e-9}, 'locator': 'p2'}]}
+        (pkg / 'case.json').write_text(json.dumps(raw), encoding='utf-8')
+        draft_dir = self.tmp / 'decl-draft'
+        cp = self.run_cli('intake', pkg, draft_dir)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        draft_path = draft_dir / 'case.draft.json'
+        draft = json.loads(draft_path.read_text('utf-8'))
+        method = draft['methods'][0]
+        self.assertEqual(method['interface'], 'cli-flags')
+        self.assertEqual(method['params'], ['scale'])
+        self.assertEqual(method['package_path'], 'methods/decl.py')
+        self.assertEqual((draft_dir / method['path']).resolve(), (pkg / 'methods' / 'decl.py').resolve())
+        self.assertTrue(any('inferred cli-flags interface' in note for note in draft['_intake']['notes']))
+        out = self.tmp / 'decl-out'
+        cp2 = self.run_cli('run', draft_path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        cp3 = self.run_cli('verify', draft_path, out)
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
 
 
 if __name__ == '__main__':

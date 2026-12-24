@@ -13,7 +13,7 @@ description: "面向科研检索的覆盖率与遗漏分析：冻结参考集、
 
 若运行环境提供 `/input/case.json`、`task.md` 和材料目录，实际打开这些文件并读完 `output_contract`。在 `/app/work` 工作，把可交付文件放入 `/app/output`，最终写入 `/app/output/result.json`。先写一份如实说明进展、缺口与不确定性的结果，再用完整计算更新；不要编造缺失数据或未返回的命中。
 
-**附带材料**：真实案例常把补充材料放在 `case.json` 同目录或 `materials/`、`attachments/`、`inputs/`、`data/` 子目录（JSON / JSONL / CSV / TSV，单文件 ≤500KB，最多 24 个）。脚本默认自动扫描并与主输入合并：显式路径指针优先，其余按文件名/键名判定角色（参考关系图、导入状态、质量复核、参考集、概念词表、迭代、查询、原始响应）。加 `--no-scan` 可关闭扫描，只看主文件。
+**附带材料**：真实案例常把补充材料放在 `case.json` 同目录或 `materials/`、`attachments/`、`inputs/`、`data/` 子目录（JSON / JSONL / CSV / TSV，单文件 ≤500KB，最多 24 个）。脚本默认自动扫描并与主输入合并：显式路径指针优先——查询的 `response`/`hits_file`/`api_response_file` 等、以及 `queries`/`reference_set`/`import_states`/`quality_review` 等结构键写成相对路径时，若目标文件位于输入目录内且存在，就原位替换为该文件内容（`input_scan.scanned[].in_place=true`，`attached_as` 为原字段名；最多 50 个指针文件），`note`/`title`/`query`/`url` 等普通文本键不按指针解析；未命中或越界的指针记入 `skipped` 并保留原字符串。其余路径字符串与文件按文件名/键名判定角色挂载（参考关系图、导入状态、质量复核、参考集、概念词表、迭代、查询、原始响应）。加 `--no-scan` 可关闭扫描，只看主文件。
 
 ## 2. 先定分母与命中口径
 
@@ -37,18 +37,18 @@ python3 -B "$S/scripts/coverage.py" baseline /app/work/normalized_case.json
 
 普通环境把 `S` 指向本目录。不带参数时 `inspect`/`baseline` 默认读 `/input/case.json`，`run`/`result`/`verify` 默认输入 `/input/case.json`、输出目录 `/app/output`；所有子命令均接受 `--no-scan`。工作副本放在 `/app/work`，每次选一个新的输出目录；不要往 skill 目录写任何临时文件。
 
-1. **识别结构**：`inspect` 报告找到的参考集/查询路径、实际字段名、扁平或迭代布局、无效查询与待解决问题；还给出 `output_contract_fields`（契约要求的字段名，支持字符串/列表/字典三种契约写法）、`unmapped_section_keys`、`input_sections`（各顶层段大小与角色）、`input_scan_scanned`、`reference_graph_detected`、`quality_sections`、`quality_review_rows`、`import_state_present`/`import_state_scope` 与 `import_state_states`。官方 `case.json` 的键名未知时，先用 `inspect` 看 `problems` 与 `reference_field_names`/`query_field_names`，再把材料整理成规范 JSON（未知别名见规则表）。
-2. **运行计算**：`run` 生成 `report.json` 与人工可读 `summary.md`。检查 `coverage`（分母、分子、标识/近似/待复核构成）、`references` 逐条状态、`misses` 逐条类别与证据、`iterations` 每轮边际增益、`supplement.recommended_stop` 与 `diagnostics`；新增 `input_sections`、`input_scan`、`reference_graph`、`workflows`、`import_state`、`quality_review`。非法查询会被跳过并记入错误，其余查询继续。`hits` 可直接是 Crossref `message.items`、EuropePMC `resultList.result` 或按批次/导入状态分组的原始响应对象（任意嵌套），脚本按记录特征递归收集并归一化 `titles` 列表、`author` 对象/`authorString`、`issued`/`pubYear`、`original-title`/`abstractText`/`keywordList`；`hits: []` 表示明确的零返回，不产生告警。
+1. **识别结构**：`inspect` 报告找到的参考集/查询路径、实际字段名、扁平或迭代布局、无效查询与待解决问题；还给出 `output_contract_fields`（契约要求的字段名，支持字符串/列表/字典三种契约写法）、`unmapped_section_keys`、`input_sections`（各顶层段大小与角色）、`input_scan_scanned`、`reference_graph_detected`、`quality_sections`、`quality_review_rows`、`import_state_present`/`import_state_scope`/`import_state_states`、`source_errors`（输入中显式标注来源报错的查询）与 `state_hits_merged`（从导入状态补全命中的查询数）。官方 `case.json` 的键名未知时，先用 `inspect` 看 `problems` 与 `reference_field_names`/`query_field_names`，再把材料整理成规范 JSON（未知别名见规则表）。
+2. **运行计算**：`run` 生成 `report.json` 与人工可读 `summary.md`。检查 `coverage`（分母、分子、标识/近似/待复核构成）、`references` 逐条状态、`misses` 逐条类别与证据、`iterations` 每轮边际增益、`supplement.recommended_stop` 与 `diagnostics`；新增 `input_sections`、`input_scan`、`reference_graph`、`workflows`、`import_state`、`quality_review`。非法查询会被跳过并记入错误，其余查询继续。查询列表按“真正的查询条目得分”挑选：带查询式/来源/命中结构的列表优先，只有轮次汇总字段（`newly_matched`/`coverage` 等）的摘要 `iterations` 不会遮蔽 `queries`，同分时非导入状态的顶层查询列表优先。参考条目、查询、命中记录可包在 `metadata`/`bib`/`record`/`work`/`paper`/`csl`/`article` 等包装对象中（向下穿透至多两层），兼容发布商/PubMed 别名 `article-title`/`dc:title`、`prism:doi`、`pubdate`、`uid`、`authorList`，`author` 为 `{"author":[...]}` 包装字典时递归解包。`hits` 可直接是 Crossref `message.items`、EuropePMC `resultList.result` 或按批次/导入状态分组的原始响应对象（任意嵌套），脚本按记录特征递归收集并归一化 `titles` 列表、`author` 对象/`authorString`、`issued`/`pubYear`、`original-title`/`abstractText`/`keywordList`；`hits: []` 表示明确的零返回，不产生告警。查询（或 `hits` 对象）带 `error`/`errors`、`ok: false`、`status: "error"/"timeout"/"failed"` 或 `http_status` 4xx/5xx 等显式报错标记时，判为来源报错（`source_error`），不产生“无命中列表”告警，也不计入成功执行的查询；报错原因可读呈现为 `status: message`。
 3. **漏检归因**：优先级为 记录标识异常 → 时间窗截断 → 来源库未收录/未检索 → 检索字段过窄 → 查询词未覆盖同义表达 → 查询应命中但未返回 → 待复核 → 复合/原因不明。每条证据包含回放查询、缺失词、命中字段或冲突记录；不要为了“分全”把 `compound_or_unclear` 硬改成某类。
-4. **补检评估**：只按新解决的参考条目计算边际收益；命中集合与更早查询完全相同或未新增参考命中的补检标为 `idle`（空转），并给出停止轮次与残余遗漏数。若材料没有显式查询列表而只有导入状态，按状态顺序重放其中的查询作为迭代（首个状态为初始轮，其余为补检轮）。`baseline` 同时给出“结果定义分母”的朴素口径用于对照。
+4. **补检评估**：只按新解决的参考条目计算边际收益；命中集合与更早查询完全相同或未新增参考命中的补检标为 `idle`（空转），并给出停止轮次与残余遗漏数。若材料没有显式查询列表而只有导入状态，按状态顺序重放其中的查询作为迭代（首个状态为初始轮，其余为补检轮）；若显式查询与导入状态并存，只对缺少 `hits`（或 `hits` 为 `null`）的显式查询按 `query_id` 补全导入状态中记录的命中，不新增查询、不覆盖显式给出的命中（含显式 `hits: []`），补全数见 `inspect.state_hits_merged`。若最后一轮补检没有一条成功执行的查询（全部非法或来源报错），不判定为空转：停止建议为 `continue`，说明无法评估并提示修正后重试或改用其他来源。`baseline` 同时给出“结果定义分母”的朴素口径用于对照。
 
 ## 4. 回填和复核
 
-按实际 `output_contract` 输出 `result.json`：运行 `coverage.py result normalized_case.json /app/work/out /app/output/result.json` 生成契约化结果（带原始 `case_id`、`output_contract` 原样保留、`contract_fields_status` 列出 required/present/missing/mapped、未消费输入段进 `preserved_input_sections`、`uncertainties` 汇总待复核/原因不明/非法查询/告警），再对照 `output_contract` 与 [输出契约与交付映射](references/contract.md) 核对补齐；`report.json` 是中间审计资料，不自动等于最终结果。
+按实际 `output_contract` 输出 `result.json`：运行 `coverage.py result normalized_case.json /app/work/out /app/output/result.json` 生成契约化结果（带原始 `case_id`、`output_contract` 原样保留、`contract_fields_status` 列出 required/present/missing/mapped、未消费输入段进 `preserved_input_sections`、`uncertainties` 汇总待复核/原因不明/非法查询/来源报错/告警），再对照 `output_contract` 与 [输出契约与交付映射](references/contract.md) 核对补齐；`report.json` 是中间审计资料，不自动等于最终结果。
 
 - **契约写法**：`output_contract` 可为字段名列表或字典（如 `{"coverage": "number 0..1", ...}`）；字典时按字段名抽取必填项，`version`/`schema`/`description`/`notes` 等元信息键不计入必填字段。
 - **质量复核对照**：`quality_review` 自动核对人工裁决与自动判定：一致率 `agreement_rate = agreed / (agreed + disagreed)`（`pending_resolved` 单列，不计入分母），并给出按裁决口径的 `coverage_adjudicated` 与 `coverage_adjudicated_delta`；不一致条目与无法对应的 `unmatched_ids` 写入 uncertainties。只做对照，不改写自动命中。
-- **工作流与导入状态**：`workflows` 只回显输入中的工作流/质控段落并固定 `executed=false`；`import_state.scope` 在含导入状态时为 `organizer_local_incremental`，否则 `provided_exports_only`；`reference_graph` 只做节点/边统计与引用展示，`applied=false`，不参与覆盖率。
+- **工作流与导入状态**：`workflows` 只回显输入中的工作流/质控段落并固定 `executed=false`；`import_state.scope` 在含导入状态时为 `organizer_local_incremental`，否则 `provided_exports_only`，存在导入状态时 `result.json` 的 `status` 至少为 `partial` 并在 `status_reasons` 注明结论仅限已导入范围；`reference_graph` 只做节点/边统计与引用展示，`applied=false`，不参与覆盖率。
 - **预算保护**：`preserved_input_sections` 单段 >6000 字符、超过 12 段或合计超出 24000 字符时，超出部分替换为带 `omitted`/`reason`/`serialized_chars` 的占位说明并列入 `preserved_stubbed_sections`；`result.json` 总长超过 120000 字符时按候选列表、诊断列表、大段占位、证据精简的顺序裁剪，全部记录在 `output_budget`（`limit_chars`、`trims`、`final_chars`、`within_budget`）。
 
 运行 `verify` 从头重算并核对：覆盖率算术、分母与参考行一致、遗漏集合等于未命中集合、分类合法、证据非空、迭代累计与最终命中一致、`quality_review` 对账；若输出目录已有 `result.json`，再核对 `result.json` 与报告一致、工作流未被声称执行、导入范围回显与输出预算。失败时按失败项修正输入或重跑，不要手工改数字。最后把写入的 `result.json` 读回，核对 `case_id`、必填字段、数字类型、遗漏清单与证据路径。
@@ -60,6 +60,7 @@ python3 -B "$S/scripts/coverage.py" baseline /app/work/normalized_case.json
 - 参考条目缺年份/标题或 DOI 非法：告警并按“记录标识异常”归因，不猜测；无 `indexed_in` 时不做来源库归因。
 - 只有待复核或 `compound_or_unclear` 条目时，`status` 标 `partial`，同时给出 `coverage` 与 `coverage_upper_with_review`，并列出需人工裁决的条目。
 - 质量复核、人工裁决或导入状态按键名自动识别并做对照/回显；若契约要求按人工裁决改写命中，须在 `result.json` 注明裁决来源与原始自动判定，不静默覆盖。
+- 来源超时、限流、无权限或 5xx：仅在输入显式标注报错时识别（不做网络探测），记入 `diagnostics.errors`（`type=source_error`）、对应查询 `status=source_error`，已返回的部分记录照常匹配；不把这类查询当作零命中或空转依据，结果 `status` 标 `partial` 并在 `uncertainties` 列出报错查询与原因；缺失记录若无可回放查询，归因落入 `compound_or_unclear`，不误判为同义词或字段问题。
 
 ## 合成示例
 

@@ -244,6 +244,126 @@ def attach_concepts(raw, value):
     return "concepts"
 
 
+POINTER_SKIP_KEYS = {"case_id", "caseid", "id", "ref_id", "reference_id", "query_id", "iteration_id",
+                     "state_id", "doi", "pmid", "arxiv", "title", "abstract", "expression", "query",
+                     "query_string", "search_query", "text", "description", "note", "notes", "source",
+                     "research_question", "status", "reason", "url", "link", "role", "name", "label",
+                     "output_contract"}
+POINTER_HITS_KEYS = {"hits", "hits_file", "response", "response_file", "api_response", "api_response_file",
+                     "raw_response", "raw_response_file", "response_path", "hits_path", "result_file",
+                     "hit_list", "returned_records", "retrieved_records", "results", "items", "records"}
+INPLACE_KEYS = (set(core.REF_LIST_KEYS) | set(core.QUERY_LIST_KEYS) | set(core.IMPORT_KEYS)
+                | set(core.CONCEPT_KEYS)
+                | {"reference_graph", "graph", "quality_review", "quality", "workflows", "workflow",
+                   "review", "adjudication", "concepts"})
+MAX_POINTER_FILES = 50
+
+
+def _looks_like_material_path(text):
+    if not isinstance(text, str):
+        return False
+    probe = text.strip()
+    if not probe or len(probe) > 200 or "\n" in probe or "\r" in probe:
+        return False
+    if "://" in probe or probe.startswith("/") or re.match(r"^[A-Za-z]:", probe):
+        return False
+    if ".." in re.split(r"[\\/]+", probe):
+        return False
+    return probe.lower().endswith(MATERIAL_EXTS)
+
+
+def _is_hits_pointer(key):
+    low = str(key or "").strip().lower()
+    return ("response" in low or low in POINTER_HITS_KEYS
+            or low.startswith("hits_") or low.endswith("_hits"))
+
+
+def _pointer_inplace(key, depth):
+    low = str(key or "").strip().lower()
+    if low in INPLACE_KEYS or "response" in low or low.startswith("hits") or low.endswith("_hits"):
+        return True
+    if depth > 0 and low.endswith("_file") and "/" not in low:
+        if any(tag in low for tag in ("hit", "query", "ref", "import", "quality", "review", "graph")):
+            return True
+    return False
+
+
+def _pointer_role(key, path):
+    if _is_hits_pointer(key):
+        return "hits"
+    role = classify_material(path)
+    if role == "other":
+        role = "pointer"
+    return role
+
+
+def _resolve_explicit_pointers(node, base, base_resolved, main_resolved, state, depth=0, key=None):
+    # Explicit pointer fields: load a referenced material file in place of the path string.
+    if depth > 6 or state["count"] >= MAX_POINTER_FILES:
+        return node
+    if isinstance(node, dict):
+        for name in list(node.keys()):
+            if str(name).strip().lower() in POINTER_SKIP_KEYS:
+                continue
+            value = node[name]
+            if isinstance(value, str):
+                if not _looks_like_material_path(value) or not _pointer_inplace(name, depth):
+                    continue
+                node[name] = _resolve_explicit_pointers(value, base, base_resolved, main_resolved, state, depth + 1, name)
+            elif isinstance(value, (dict, list)):
+                node[name] = _resolve_explicit_pointers(value, base, base_resolved, main_resolved, state, depth + 1, name)
+        return node
+    if isinstance(node, list):
+        for index, item in enumerate(node):
+            if isinstance(item, (dict, list)):
+                node[index] = _resolve_explicit_pointers(item, base, base_resolved, main_resolved, state, depth + 1, key)
+        return node
+    if isinstance(node, str):
+        probe = node.strip()
+        if not _looks_like_material_path(probe):
+            return node
+        label = probe.replace("\\", "/")
+        state["handled"].add(label)
+        path = base / label
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(base_resolved)
+        except (OSError, ValueError):
+            state["skipped"].append({"name": label, "reason": "outside_input_dir", "pointer": key})
+            return node
+        if main_resolved is not None and resolved == main_resolved:
+            state["skipped"].append({"name": label, "reason": "main_input_reference", "pointer": key})
+            return node
+        if not path.is_file():
+            state["skipped"].append({"name": label, "reason": "explicit_material_not_found", "pointer": key})
+            return node
+        if path.suffix.lower() not in MATERIAL_EXTS:
+            state["skipped"].append({"name": label, "reason": "unsupported_extension", "pointer": key})
+            return node
+        try:
+            size = path.stat().st_size
+        except OSError:
+            state["skipped"].append({"name": label, "reason": "stat_failed", "pointer": key})
+            return node
+        if size > MAX_MATERIAL_BYTES:
+            state["skipped"].append({"name": label, "reason": "too_large", "bytes": size, "pointer": key})
+            return node
+        try:
+            value = load_material(path, path.suffix.lower())
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            state["skipped"].append({"name": label, "reason": "unreadable", "detail": type(exc).__name__, "pointer": key})
+            return node
+        if value in (None, [], {}):
+            state["skipped"].append({"name": label, "reason": "empty", "pointer": key})
+            return node
+        state["count"] += 1
+        state["resolved"].add(resolved)
+        state["scanned"].append({"name": label, "role": _pointer_role(key, path), "bytes": size,
+                                 "attached_as": key or label, "explicit": True, "in_place": True})
+        return value
+    return node
+
+
 def expand_materials(raw, base_dir, main_path):
     """Scan sibling material files next to the case and attach them deterministically."""
     scan = {"scanned": [], "skipped": [], "note": ""}
@@ -253,14 +373,23 @@ def expand_materials(raw, base_dir, main_path):
         return raw
     base = Path(base_dir)
     try:
+        base_resolved = base.resolve()
+    except OSError:
+        base_resolved = base
+    try:
         main_resolved = Path(main_path).resolve()
     except OSError:
         main_resolved = None
+    pointer_state = {"scanned": scan["scanned"], "skipped": scan["skipped"], "resolved": set(),
+                     "handled": set(), "count": 0}
+    raw = _resolve_explicit_pointers(raw, base, base_resolved, main_resolved, pointer_state)
     explicit_paths = []
     _collect_material_paths(raw, explicit_paths)
     targets = []
     seen = set()
     for rel in sorted(set(explicit_paths)):
+        if rel.strip().replace("\\", "/") in pointer_state["handled"]:
+            continue
         targets.append((base / rel, True, rel))
     dirs = [base] + [base / sub for sub in SCAN_SUBDIRS if (base / sub).is_dir()]
     for folder in dirs:
@@ -283,10 +412,10 @@ def expand_materials(raw, base_dir, main_path):
                 continue
             seen.add(resolved)
             targets.append((entry, False, entry.name))
-    attached_count = 0
+    attached_count = pointer_state["count"]
     used_ref_ids = set()
     used_qids = set()
-    handled = set()
+    handled = set(pointer_state["resolved"])
     for path, is_explicit, label in targets:
         try:
             resolved = path.resolve()

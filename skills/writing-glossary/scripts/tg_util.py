@@ -296,3 +296,71 @@ def safe_msg(exc, limit=200):
     s = re.sub(r'[A-Za-z]:[\\/][^\s:]*', '<path>', s)
     s = re.sub(r'/(?:home|users|mnt|root)/[^\s:]*', '<path>', s, flags=re.I)
     return s[:limit]
+
+
+CASE_SCAN_DEPTH = 4
+CASE_SKIP_DIRS = {'common', 'output', 'outputs', 'templates', '__pycache__', '.git', 'node_modules'}
+CASE_FILENAMES = ('input.json', 'case.json')
+AUTO_CASE_ROOTS = ('/input', '/app/input', '/app/environment', 'environment', 'cases', 'inputs')
+
+
+def _dir_case_files(directory, max_depth=CASE_SCAN_DEPTH):
+    """Deterministic depth-first scan for input.json / case.json files below directory.
+
+    A directory that directly holds a case file is not scanned further; skipped directory
+    names (output, common, templates...) and hidden directories are ignored.
+    """
+    found = []
+
+    def rec(cur, depth):
+        if depth > max_depth:
+            return
+        for fn in CASE_FILENAMES:
+            p = cur / fn
+            if p.is_file():
+                found.append(p)
+                return
+        try:
+            subs = sorted([x for x in cur.iterdir() if x.is_dir()], key=lambda x: x.name.lower())
+        except OSError:
+            return
+        for s in subs:
+            if s.name.lower() in CASE_SKIP_DIRS or s.name.startswith('.'):
+                continue
+            rec(s, depth + 1)
+
+    rec(Path(directory), 0)
+    found.sort(key=lambda p: (len(p.parts), p.as_posix().lower()))
+    return found
+
+
+def resolve_case(case_arg=None):
+    """Resolve a case JSON file from a file or directory argument, or the sandbox roots.
+
+    Returns (primary_path, other_paths). An explicit missing file raises case_missing;
+    a directory is searched recursively for input.json / case.json. Without an argument
+    the standard roots (/input, /app/input, /app/environment, environment, cases, inputs)
+    are scanned in order, then input.json / case.json in the current directory.
+    """
+    if case_arg is not None and str(case_arg).strip():
+        p = Path(str(case_arg).strip())
+        if p.is_file():
+            return p, []
+        if p.is_dir():
+            found = _dir_case_files(p)
+            if not found:
+                raise GlossaryError('case_missing', 'no input.json or case.json found under directory: ' + (p.name or 'directory'))
+            return found[0], found[1:]
+        raise GlossaryError('case_missing', 'file not found: ' + p.name)
+    for root in AUTO_CASE_ROOTS:
+        d = Path(root)
+        if d.is_dir():
+            found = _dir_case_files(d)
+            if found:
+                return found[0], found[1:]
+    for fn in ('input.json', 'case.json', 'case_input.json'):
+        p = Path(fn)
+        if p.is_file():
+            return p, []
+    raise GlossaryError('case_missing',
+                        'no case file found: looked for /input/case.json and input.json/case.json under /input, /app/input, /app/environment, environment, cases, inputs')

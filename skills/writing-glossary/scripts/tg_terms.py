@@ -7,6 +7,46 @@ import tg_util as U
 PENDING_REASONS = ['no_academic_source', 'abstract_only', 'keyword_only_no_definition', 'gloss_without_definition',
                    'mapping_unverified', 'concept_mismatch', 'access_failed', 'missing_source', 'unread_source',
                    'metadata_only', 'unpaired_concept', 'not_in_materials', 'disputed', 'evidence_not_found']
+BLOCKED_ACCESS = ('access_failed', 'missing', 'unread', 'metadata_only')
+BLOCKED_REASON = {'access_failed': 'access_failed', 'missing': 'missing_source', 'unread': 'unread_source',
+                  'metadata_only': 'metadata_only'}
+
+
+def title_regex(term):
+    """Plural-tolerant term pattern used only to match concept names against blocked source titles."""
+    t = (term or '').strip()
+    if not t:
+        return None
+    if U.has_han(t):
+        return re.compile(re.escape(t))
+    parts = [re.escape(x) for x in re.split(r'\s+', t) if x]
+    if not parts:
+        return None
+    body = r'[\s\-]+'.join(p + r'(?:s|es)?' for p in parts)
+    return re.compile(r'(?<![A-Za-z])' + body + r'(?![A-Za-z])', re.I)
+
+
+def blocked_from_titles(names, srcinfo, existing=None):
+    """Blocked-access sources whose title mentions the concept; title only supports 'unavailable', never a quote."""
+    out = list(existing or [])
+    pats = []
+    for n in names:
+        rx = title_regex(n)
+        if rx is not None:
+            pats.append((str(n), rx))
+    if not pats:
+        return out
+    for s in srcinfo.get('sources', []):
+        if s.get('access') not in BLOCKED_ACCESS:
+            continue
+        title = str(s.get('title') or '')
+        if not title or any(tok in title.lower() for tok in ('未命名来源', 'untitled')):
+            continue
+        if any(rx.search(title) for _, rx in pats):
+            b = {'id': s['id'], 'access': s['access']}
+            if b not in out:
+                out.append(b)
+    return out
 
 
 def readable_units(srcinfo):
@@ -356,9 +396,8 @@ def decide(cluster, evidence):
     if nonacad:
         return _pending('no_academic_source', 'evidence only from non-academic sources: %s' % ', '.join(sorted({e['source_id'] for e in nonacad})), 'find an academic source with a verifiable quote')
     if blocked:
-        reason = blocked[0].get('access') or 'access_failed'
-        if reason not in PENDING_REASONS:
-            reason = 'access_failed'
+        acc = blocked[0].get('access') or 'access_failed'
+        reason = BLOCKED_REASON.get(acc, acc if acc in PENDING_REASONS else 'access_failed')
         return _pending(reason, 'no readable evidence; referenced source(s) %s' % ', '.join('%s=%s' % (b['id'], b['access']) for b in blocked), 'retry access to the referenced source; do not quote from title or metadata only')
     if cluster.get('seed_only'):
         return _pending('not_in_materials', 'seed appears only in brief, old records or requests; no occurrence in readable materials', 'collect a source that uses the term')

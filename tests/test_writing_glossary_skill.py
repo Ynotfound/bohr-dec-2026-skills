@@ -681,6 +681,187 @@ class EdgeCaseTests(unittest.TestCase):
         readme = (ex / 'README.md').read_text(encoding='utf-8')
         self.assertIn('synthetic-demo-maintain', readme)
 
+    def test_blocked_access_maps_to_distinct_pending_reasons(self):
+        case = {
+            'case_id': 'probe-block', 'mode': 'audit', 'brief': {'domain': '虚构领域'},
+            'sources': [
+                {'id': 'S1', 'title': '缺失来源', 'language': 'zh', 'kind': 'journal', 'access': 'missing'},
+                {'id': 'S2', 'title': '未读来源', 'language': 'zh', 'kind': 'journal', 'access': 'unread'},
+                {'id': 'S3', 'title': '元数据来源', 'language': 'zh', 'kind': 'journal', 'access': 'metadata_only'},
+                self._src('S4', '这里是一段无关的全文文本。'),
+            ],
+            'existing_library': {'terms': [
+                {'id': 'T-001', 'zh': '甲概念', 'en': 'alpha concept', 'evidence_ids': ['EV-1'], 'status': 'collected'},
+                {'id': 'T-002', 'zh': '乙概念', 'en': 'beta concept', 'evidence_ids': ['EV-2'], 'status': 'collected'},
+                {'id': 'T-003', 'zh': '丙概念', 'en': 'gamma concept', 'evidence_ids': ['EV-3'], 'status': 'collected'}]},
+            'existing_evidence': [
+                {'id': 'EV-1', 'source_id': 'S1', 'quote': '甲概念（alpha concept）是指一种虚构概念。',
+                 'locator': 'S1#s1', 'read_scope': 'full_text'},
+                {'id': 'EV-2', 'source_id': 'S2', 'quote': '乙概念（beta concept）是指另一种虚构概念。',
+                 'locator': 'S2#s1', 'read_scope': 'full_text'},
+                {'id': 'EV-3', 'source_id': 'S3', 'quote': '丙概念（gamma concept）是指第三种虚构概念。',
+                 'locator': 'S3#s1', 'read_scope': 'full_text'}]}
+        proc, out = self._build('blocked', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual(r['terms'], [])
+        got = {(p['zh'], p['original_id'], p['reason'], tuple(x['id'] for x in p['source_refs'])) for p in r['pending']}
+        self.assertEqual(got, {
+            ('甲概念', 'T-001', 'missing_source', ('S1',)),
+            ('乙概念', 'T-002', 'unread_source', ('S2',)),
+            ('丙概念', 'T-003', 'metadata_only', ('S3',)),
+        })
+        moved = {(c['target_id'], c['result'], c['issue_code']) for c in r['changes'] if c['action'] == 'move_to_pending'}
+        self.assertEqual(moved, {('T-001', 'pending', 'missing_source'), ('T-002', 'pending', 'unread_source'),
+                                 ('T-003', 'pending', 'metadata_only')})
+
+    def test_title_blocked_source_yields_access_failed_pending(self):
+        case = self._mini('mini-title', ['孔径分布（pore size distribution）'], [
+            self._src('S1', '这里是一段无关的全文文本。'),
+            {'id': 'S6', 'title': 'Pore size distribution of hard carbon anodes (fictional example)',
+             'language': 'en', 'kind': 'journal', 'doi': '10.0000/s6', 'access': 'access_failed'}])
+        proc, out = self._build('titleblock', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual(r['terms'], [])
+        self.assertEqual([(p['zh'], p['reason'], p['source_refs']) for p in r['pending']],
+                         [('孔径分布', 'access_failed', [{'id': 'S6', 'access': 'access_failed'}])])
+        self.assertIn('S6=access_failed', r['pending'][0]['reason_detail'])
+
+    def test_add_term_bare_chinese_request_is_resolved_honestly(self):
+        case = self._mini('mini-bare1', [], [self._src('S1', '这里是一段无关的全文文本。')],
+                          requests=[{'id': 'R1', 'text': '尝试新增回滞环'}])
+        proc, out = self._build('bare1', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual(r['terms'], [])
+        self.assertEqual([(p['zh'], p['reason']) for p in r['pending']], [('回滞环', 'unpaired_concept')])
+        self.assertEqual([(c['request_id'], c['action'], c['result'], c['issue_code']) for c in r['changes']],
+                         [('R1', 'add_term', 'pending_only', 'unpaired_concept')])
+        case2 = self._mini('mini-bare2', [], [self._src('S1', '回滞环（hysteresis loop）在样品中表现为闭合曲线。')],
+                           requests=[{'id': 'R1', 'text': '尝试新增回滞环'}])
+        proc, out = self._build('bare2', case2)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual(r['terms'], [])
+        self.assertEqual([(p['zh'], p['en'], p['reason']) for p in r['pending']],
+                         [('回滞环', 'hysteresis loop', 'gloss_without_definition')])
+        self.assertEqual([(c['action'], c['result'], c['target_id'], c['issue_code']) for c in r['changes']],
+                         [('add_term', 'pending_only', r['pending'][0]['id'], 'gloss_without_definition')])
+
+    def test_directory_case_discovery_and_multi_case_output(self):
+        root = self.tmp / 'env'
+        for name, cid in (('C01', 'multi-1'), ('C02', 'multi-2')):
+            sub = root / 'cases' / name
+            sub.mkdir(parents=True)
+            dump(sub / 'input.json', self._mini(cid, ['多硫化物（polysulfide）'], [
+                self._src('S1', '多硫化物（polysulfide）是指含多个硫原子的阴离子。')]))
+        out = self.tmp / 'multi-out'
+        p = run_cli('build', '--case', root, '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['case_id'], 'multi-1')
+        self.assertEqual(payload['case_file'], 'input.json')
+        self.assertEqual(len(payload['extra_cases']), 1)
+        extra = payload['extra_cases'][0]
+        self.assertEqual((extra['label'], extra['case_id'], extra['out_subdir'], extra['ok']),
+                         ('C02', 'multi-2', 'cases/C02', True))
+        self.assertTrue((out / 'cases' / 'C02' / 'result.json').is_file())
+        self.assertEqual(load(out / 'cases' / 'C02' / 'result.json')['case_id'], 'multi-2')
+        self.assertEqual(load(out / 'result.json')['run_log']['inputs']['case_file'], 'input.json')
+        p2 = run_cli('verify', '--case', root, '--out', out)
+        self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+        self.assertTrue(json.loads(p2.stdout)['ok'])
+        p3 = run_cli('inspect', '--case', root)
+        self.assertEqual(p3.returncode, 0, p3.stderr)
+        self.assertEqual(json.loads(p3.stdout)['case_id'], 'multi-1')
+        empty = self.tmp / 'empty-dir'
+        empty.mkdir()
+        p4 = run_cli('build', '--case', empty, '--out', self.tmp / 'empty-out')
+        self.assertEqual(p4.returncode, 2)
+        self.assertIn('error[case_missing]', p4.stderr)
+
+    def test_library_provenance_and_library_info(self):
+        d = self.tmp / 'prov'
+        d.mkdir()
+        quote = '多硫化物（polysulfide）是指含多个硫原子的阴离子。'
+        dump(d / 'case.json', {
+            'case_id': 'prov-1', 'mode': 'audit', 'brief': {'domain': '虚构领域'},
+            'provenance': 'provenance.json',
+            'existing_library': {'version': 'v2.0（虚构）', 'source': '内部整理（虚构）', 'usage': '仅作审计输入',
+                                 'terms': [{'id': 'T-001', 'zh': '多硫化物', 'en': 'polysulfide', 'subfield': '电化学',
+                                            'definition': '旧定义', 'boundary': '', 'evidence_ids': ['EV-1'],
+                                            'status': 'collected'}]},
+            'existing_evidence': [{'id': 'EV-1', 'source_id': 'S1', 'quote': quote,
+                                   'locator': 'S1#s1', 'read_scope': 'full_text'}],
+            'sources': [{'id': 'S1', 'title': '多硫化物研究', 'language': 'zh', 'kind': 'journal',
+                         'doi': '10.0000/prov1', 'access': 'full_text', 'text': quote}]})
+        dump(d / 'provenance.json', {
+            'library': {'version': 'v2.0（虚构）', 'source': '内部整理（虚构）', 'usage': '仅作审计输入'},
+            'rows': [{'id': 'T-001', 'origin': '第一版整理', 'note': '待核'}]})
+        out = self.tmp / 'prov-out'
+        p = run_cli('build', '--case', d / 'case.json', '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(json.loads(p.stdout)['ok'])
+        r = load(out / 'result.json')
+        li = r['library_info']
+        self.assertTrue(li['present'])
+        self.assertEqual((li['version'], li['source'], li['usage'], li['provenance_file'],
+                          li['row_provenance_records']), ('v2.0（虚构）', '内部整理（虚构）', '仅作审计输入',
+                                                           'provenance.json', 1))
+        self.assertEqual((li['rows_total'], li['kept_existing_terms'], li['new_terms'], li['pending_new']),
+                         (1, 1, 0, 0))
+        self.assertTrue(li['rows_digest'].startswith('sha256:'))
+        self.assertEqual([row['id'] for row in li['original_rows']], ['T-001'])
+        self.assertEqual(li['original_rows'][0]['definition'], '旧定义')
+        self.assertIn('第一版整理', r['terms'][0]['source_note'])
+        self.assertEqual((r['run_log']['inputs']['case_file'], r['run_log']['inputs']['provenance']),
+                         ('case.json', 'provenance.json'))
+        self.assertIn('## 既有词库资源说明', r['summary_md'])
+        self.assertIn('v2.0（虚构）', r['summary_md'])
+        info = ENGINE.inspect_case(d / 'case.json')
+        self.assertEqual(info['library_info']['version'], 'v2.0（虚构）')
+        self.assertEqual(info['provenance_file'], 'provenance.json')
+
+    def test_public_build_example_matches_build_and_verifies(self):
+        base = SKILL / 'examples' / 'public-build'
+        case_path = base / 'input.json'
+        raw = load(case_path)
+        self.assertEqual(raw['sources'], {'path': 'sources.json'})
+        self.assertEqual(raw['brief'], {'path': 'brief.json'})
+        out = self.tmp / 'public-out'
+        p = run_cli('build', '--case', case_path, '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['verification']['checks_run'], 15)
+        self.assertEqual((payload['counts']['terms'], payload['counts']['pending'], payload['counts']['sources'],
+                          payload['counts']['evidence']), (4, 4, 5, 10))
+        ex = base / 'output'
+        for name in ('result.json', 'terms.json', 'pending.json', 'sources.json', 'evidence.json',
+                     'changes.json', 'run-log.json', 'summary.md'):
+            self.assertEqual((ex / name).read_bytes(), (out / name).read_bytes(), name)
+        r = load(out / 'result.json')
+        self.assertEqual([(t['zh'], t['en']) for t in r['terms']],
+                         [('储钠容量', 'sodium storage capacity'), ('平台区', 'plateau region'),
+                          ('斜坡区', 'sloping region'), ('首次库仑效率', 'initial Coulombic efficiency')])
+        self.assertEqual([(x['zh'], x['reason']) for x in r['pending']],
+                         [('孔径分布', 'access_failed'), ('比表面积', 'no_academic_source'),
+                          ('钠离子扩散系数', 'abstract_only'), ('闭孔', 'gloss_without_definition')])
+        src = {s['id']: s for s in r['sources']}
+        self.assertEqual((src['S2']['access'], src['S2']['raw_ids']), ('full_text', ['S2', 'S5']))
+        self.assertEqual(r['pending'][0]['source_refs'], [{'id': 'S6', 'access': 'access_failed'}])
+        pv = run_cli('verify', '--case', case_path, '--out', out)
+        self.assertEqual(pv.returncode, 0, pv.stdout + pv.stderr)
+        self.assertTrue(json.loads(pv.stdout)['ok'])
+        self.assertTrue((base / 'README.md').is_file())
+        self.assertIn('自造样例，不代表官方评分', (base / 'README.md').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

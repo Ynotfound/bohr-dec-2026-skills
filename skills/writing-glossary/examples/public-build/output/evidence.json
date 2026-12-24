@@ -1,0 +1,212 @@
+[
+  {
+    "id": "EV-001",
+    "source_id": "S1",
+    "locator": "术语定义#s5",
+    "quote": "首次库仑效率（initial Coulombic efficiency，ICE）是指首次放电容量与首次充电容量之比。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "是指",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0004"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-002",
+    "source_id": "S2",
+    "locator": "测试流程#s1",
+    "quote": "首次库仑效率（initial Coulombic efficiency）的测试需在恒温条件下完成。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0004"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-003",
+    "source_id": "S1",
+    "locator": "术语定义#s2",
+    "quote": "平台区（plateau region）是指恒流放电曲线中电压变化平缓的区段。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "是指",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0002"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-004",
+    "source_id": "S1",
+    "locator": "术语定义#s3",
+    "quote": "本文中平台区仅指低电位区段。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "usage",
+    "is_gloss": false,
+    "definition_cue": "",
+    "boundary_cue": "仅指",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0002"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-005",
+    "source_id": "S2",
+    "locator": "测试流程#s2",
+    "quote": "平台区（plateau region）的容量占比通常用于区分吸附与插层机制。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0002"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-006",
+    "source_id": "S1",
+    "locator": "术语定义#s4",
+    "quote": "斜坡区（sloping region）是指放电曲线中电压随容量下降较快的区段。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "是指",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0003"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-007",
+    "source_id": "S1",
+    "locator": "术语定义#s1",
+    "quote": "储钠容量（sodium storage capacity）是指单位质量硬碳负极可逆储存的钠离子所对应的电荷量。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "是指",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [
+      "TERM-0001"
+    ],
+    "pending_ids": []
+  },
+  {
+    "id": "EV-008",
+    "source_id": "S1",
+    "locator": "术语定义#s6",
+    "quote": "在部分样品中可观察到闭孔（closed pore）结构，它会影响低电位区段的容量贡献。",
+    "read_scope": "full_text",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [],
+    "pending_ids": [
+      "PEND-004"
+    ]
+  },
+  {
+    "id": "EV-009",
+    "source_id": "S3",
+    "locator": "Abstract#s1",
+    "quote": "钠离子扩散系数（sodium diffusion coefficient）通常由恒电流间歇滴定法估算，其数值随荷电状态变化。",
+    "read_scope": "abstract",
+    "academic": true,
+    "kind": "journal",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [],
+    "pending_ids": [
+      "PEND-003"
+    ]
+  },
+  {
+    "id": "EV-010",
+    "source_id": "S4",
+    "locator": "实验笔记：比表面积估算（虚构）#s1",
+    "quote": "实验笔记：比表面积（specific surface area）通常按单位质量材料的表面积估算，此处仅作记录。",
+    "read_scope": "full_text",
+    "academic": false,
+    "kind": "note",
+    "language": "zh",
+    "match_type": "gloss",
+    "is_gloss": true,
+    "definition_cue": "",
+    "boundary_cue": "",
+    "quote_status": "verified",
+    "origin": "extracted",
+    "original_source_id": "",
+    "term_ids": [],
+    "pending_ids": [
+      "PEND-002"
+    ]
+  }
+]

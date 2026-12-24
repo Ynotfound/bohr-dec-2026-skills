@@ -1,0 +1,133 @@
+[
+  {
+    "id": "S1",
+    "work_key": "doi:10.5555/fict-hc-001",
+    "title": "硬碳负极储钠行为表征方法（虚构示例）",
+    "authors": [
+      "虚构作者甲"
+    ],
+    "year": "2023",
+    "language": "zh",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.5555/fict-hc-001",
+    "url": "",
+    "provenance": "",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "引言",
+      "术语定义"
+    ],
+    "readable_text_chars": 284,
+    "routes": [],
+    "raw_ids": [
+      "S1"
+    ]
+  },
+  {
+    "id": "S2",
+    "work_key": "doi:10.5555/fict-hc-002",
+    "title": "硬碳负极首效测试规范（虚构示例）",
+    "authors": [
+      "虚构作者乙"
+    ],
+    "year": "2022",
+    "language": "zh",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.5555/fict-hc-002",
+    "url": "",
+    "provenance": "",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "测试流程"
+    ],
+    "readable_text_chars": 88,
+    "routes": [
+      {
+        "id": "S5",
+        "access": "metadata_only",
+        "url": "https://example.invalid/fict-hc-002"
+      }
+    ],
+    "raw_ids": [
+      "S2",
+      "S5"
+    ]
+  },
+  {
+    "id": "S3",
+    "work_key": "doi:10.5555/fict-hc-003",
+    "title": "钠离子扩散系数测试方法（虚构示例）",
+    "authors": [
+      "虚构作者丙"
+    ],
+    "year": "2021",
+    "language": "zh",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.5555/fict-hc-003",
+    "url": "",
+    "provenance": "",
+    "access": "abstract_only",
+    "access_inferred": false,
+    "section_locators": [
+      "Abstract"
+    ],
+    "readable_text_chars": 62,
+    "routes": [],
+    "raw_ids": [
+      "S3"
+    ]
+  },
+  {
+    "id": "S4",
+    "work_key": "title:实验笔记比表面积估算虚构",
+    "title": "实验笔记：比表面积估算（虚构）",
+    "authors": [
+      "虚构记录人"
+    ],
+    "year": "2024",
+    "language": "zh",
+    "kind": "note",
+    "academic": false,
+    "doi": "",
+    "url": "",
+    "provenance": "",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "实验笔记：比表面积估算（虚构）"
+    ],
+    "readable_text_chars": 55,
+    "routes": [],
+    "raw_ids": [
+      "S4"
+    ]
+  },
+  {
+    "id": "S6",
+    "work_key": "doi:10.5555/fict-hc-006",
+    "title": "Pore size distribution of hard carbon anodes (fictional example)",
+    "authors": [
+      "Fictional Author D"
+    ],
+    "year": "2020",
+    "language": "en",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.5555/fict-hc-006",
+    "url": "",
+    "provenance": "",
+    "access": "access_failed",
+    "access_inferred": false,
+    "section_locators": [],
+    "readable_text_chars": 0,
+    "routes": [],
+    "raw_ids": [
+      "S6"
+    ]
+  }
+]

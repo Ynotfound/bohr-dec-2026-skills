@@ -189,6 +189,10 @@ def _looks_like_card(v):
 
 def _load_sources_index(case, base, diagnostics):
     v = U.lookup(case, INDEX_KEYS)
+    if isinstance(v, dict):
+        ref = U.unwrap_ref(v)
+        if ref is not None:
+            v = ref
     raw = None
     if isinstance(v, (dict, list)):
         raw = v

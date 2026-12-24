@@ -9,9 +9,11 @@
   "third_party": false,
   "python": "3.10+",
   "inputs": {
+    "case_file": "synthetic_case.json",
     "task_file": false,
     "brief": "inline",
     "existing_library": "inline",
+    "provenance": "inline",
     "existing_evidence": "inline",
     "change_requests": "inline",
     "sources_raw": 8,

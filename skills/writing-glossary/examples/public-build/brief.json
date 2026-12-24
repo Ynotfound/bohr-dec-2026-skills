@@ -1,0 +1,15 @@
+{
+  "domain": "钠离子电池硬碳负极表征（虚构示例）",
+  "subfield": "电化学表征",
+  "scope": "仅覆盖硬碳负极的储钠容量、充放电曲线区段与首效相关术语；全部来源均为虚构样例",
+  "target_count": 4,
+  "concepts": [
+    "储钠容量（sodium storage capacity）",
+    "平台区（plateau region）",
+    "斜坡区（sloping region）",
+    "首次库仑效率（initial Coulombic efficiency，ICE）",
+    "闭孔（closed pore）",
+    "孔径分布（pore size distribution）",
+    "钠离子扩散系数（sodium diffusion coefficient）"
+  ]
+}

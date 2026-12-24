@@ -1,5 +1,6 @@
 """Pipeline orchestration for writing-glossary: inputs, evidence pool, requests, baseline and outputs."""
 from __future__ import annotations
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -156,6 +157,137 @@ def _resolve_requests(case, base, diagnostics):
         else:
             raw = []
     return (U.as_list(raw) if raw is not None else []), name
+
+
+PROVENANCE_KEYS = ['provenance', 'library_provenance', 'libraryProvenance', 'provenance_file', 'provenanceFile',
+                   'provenance_path', 'provenancePath', 'library-provenance', 'library_meta', 'libraryMeta']
+VERSION_ALIASES = ['version', 'library_version', 'libraryVersion', 'edition', 'release', '版本', '词库版本']
+SOURCE_ALIASES = ['source', 'origin', 'provider', 'author', 'creator', 'created_by', '来源']
+USAGE_ALIASES = ['usage', 'how_to_use', 'howToUse', 'usage_note', 'usageNote', 'purpose', 'usage_text', '使用方式',
+                 '用途', '使用说明']
+DESC_ALIASES = ['description', 'about', 'summary', 'note', 'notes', '说明', '描述']
+ROW_ID_KEYS = ['id', 'row_id', 'rowId', 'term_id', 'termId', 'old_id', 'oldId', 'term']
+ROW_META_KEYS = ['origin', 'source', 'source_note', 'sourceNote', 'note', 'notes', 'provenance', 'status',
+                 'remark', '备注', '来源', '说明']
+LIBRARY_USAGE_NOTE = ('原表行按所读来源复核：证据充分者保留原 ID 并标注 origin=existing；证据不足者移入待补证表并保留 original_id；'
+                      '新增与请求新增分别标注 origin=new/request；原表内容完整保存在 original_rows，修改前后值见 changes。')
+
+
+def _resolve_provenance(case, base, diagnostics):
+    return _load_ref_json(case, base, PROVENANCE_KEYS,
+                          ['provenance.json', 'library-provenance.json', 'existing-library-provenance.json',
+                           'library_provenance.json', 'provenance'],
+                          'provenance', diagnostics)
+
+
+def _meta_from(src, aliases):
+    if not isinstance(src, dict):
+        return ''
+    candidates = [src, src.get('library'), src.get('meta'), src.get('metadata'), src.get('info')]
+    for container in candidates:
+        if not isinstance(container, dict):
+            continue
+        v = U.first(container, aliases)
+        if isinstance(v, (str, int, float)) and str(v).strip():
+            return str(v).strip()
+    return ''
+
+
+def _row_prov_map(prov):
+    out = {}
+    if not isinstance(prov, dict):
+        return out
+    cand = U.first(prov, ['rows', 'entries', 'terms', 'items', 'records', 'row_provenance', 'rowProvenance'])
+    if isinstance(cand, list):
+        for it in cand:
+            if not isinstance(it, dict):
+                continue
+            rid = str(U.first(it, ROW_ID_KEYS) or '').strip()
+            if not rid:
+                continue
+            parts = []
+            for k in ROW_META_KEYS:
+                v = it.get(k)
+                if isinstance(v, (str, int, float)) and str(v).strip() and str(v).strip() not in parts:
+                    parts.append(str(v).strip())
+            if parts:
+                out[rid] = '; '.join(parts)
+    elif isinstance(cand, dict):
+        for rid in sorted(cand, key=lambda x: str(x)):
+            v = cand[rid]
+            if isinstance(v, str) and v.strip():
+                out[str(rid)] = v.strip()
+            elif isinstance(v, dict):
+                parts = []
+                for k in ROW_META_KEYS:
+                    x = v.get(k)
+                    if isinstance(x, (str, int, float)) and str(x).strip() and str(x).strip() not in parts:
+                        parts.append(str(x).strip())
+                if parts:
+                    out[str(rid)] = '; '.join(parts)
+    return out
+
+
+def apply_row_provenance(rows, prov):
+    rm = _row_prov_map(prov)
+    n = 0
+    for r in rows:
+        extra = rm.get(r['id'], '')
+        if not extra:
+            continue
+        cur = (r.get('provenance') or '').strip()
+        if not cur:
+            r['provenance'] = extra
+            n += 1
+        elif extra not in cur:
+            r['provenance'] = cur + '; ' + extra
+            n += 1
+    return n
+
+
+def build_library_info(rows, lib_raw, prov, lib_name, prov_name, terms, pendings, changes):
+    version = _meta_from(prov, VERSION_ALIASES) or _meta_from(lib_raw, VERSION_ALIASES)
+    source = _meta_from(prov, SOURCE_ALIASES) or _meta_from(lib_raw, SOURCE_ALIASES)
+    usage = _meta_from(prov, USAGE_ALIASES) or _meta_from(lib_raw, USAGE_ALIASES)
+    description = _meta_from(prov, DESC_ALIASES) or _meta_from(lib_raw, DESC_ALIASES)
+    original_rows = []
+    for r in rows:
+        original_rows.append({
+            'id': r['id'], 'zh': r['zh'], 'en': r['en'], 'subfield': r.get('subfield', ''),
+            'definition': r.get('definition', ''), 'boundary': r.get('boundary', ''),
+            'aliases': list(r.get('aliases', [])), 'evidence_ids': list(r.get('evidence_ids', [])),
+            'status': r.get('status', ''), 'provenance': r.get('provenance', ''),
+        })
+    digest = ''
+    if original_rows:
+        digest = 'sha256:' + hashlib.sha256(
+            json.dumps(original_rows, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:16]
+    old_ids = {r['id'] for r in rows}
+    merged = []
+    for c in changes:
+        for m in c.get('merged_ids', []):
+            if m in old_ids and m not in merged:
+                merged.append(m)
+    return {
+        'present': bool(rows or lib_raw is not None or prov is not None),
+        'library_file': lib_name or '',
+        'provenance_file': prov_name or '',
+        'version': version,
+        'source': source,
+        'usage': usage,
+        'description': description,
+        'rows_total': len(rows),
+        'rows_digest': digest,
+        'original_rows': original_rows,
+        'row_provenance_records': len(_row_prov_map(prov)),
+        'kept_existing_terms': sum(1 for t in terms if t.get('origin') == 'existing'),
+        'pending_from_existing': sum(1 for p in pendings if p.get('original_id')),
+        'merged_existing_ids': sorted(merged, key=lambda x: str(x)),
+        'new_terms': sum(1 for t in terms if t.get('origin') == 'new'),
+        'request_terms': sum(1 for t in terms if t.get('origin') == 'request'),
+        'pending_new': sum(1 for p in pendings if not p.get('original_id')),
+        'usage_note': LIBRARY_USAGE_NOTE,
+    }
 
 
 def _mode(raw, rows, req_raw):
@@ -419,6 +551,45 @@ def _gloss_ids(t, pool):
     return out
 
 
+BARE_VERB_ZH = r'(?:新增|补充|添加|补录|加入|纳入|增加|收录|提取)'
+BARE_VERB_EN = r'(?:add|insert|include|append)'
+
+
+def _bare_request_term(text):
+    """Extract a single bare term (no zh-en pair) from an add_term request text."""
+    s = str(text or '')
+    for m in re.finditer(r'[「『“"]([^」』”"]{2,40})[」』”"]', s):
+        seg = m.group(1).strip()
+        if U.has_han(seg):
+            z = U.trim_zh(seg)
+            if 2 <= len(z) <= 12:
+                return z, ''
+        elif re.fullmatch(r"[A-Za-z][A-Za-z0-9\- ]{2,40}", seg):
+            w = U.clean_en(seg)
+            if w:
+                return '', w
+    m = re.search(BARE_VERB_ZH + r'\s*(?:术语|词条|概念|词)?\s*[：:]?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff·\-]{1,15})', s)
+    if m:
+        cand = m.group(1).strip('，。；：、,.;:')
+        han = U.trim_zh(cand) if U.has_han(cand) else ''
+        if 2 <= len(han) <= 12:
+            return han, ''
+        if not U.has_han(cand):
+            w = U.clean_en(cand)
+            if w:
+                return '', w
+    m = re.search(BARE_VERB_EN + r'\s*(?:term|entry|concept)?\s*[：:]?\s*([A-Za-z][A-Za-z\- ]{2,40})', s, re.I)
+    if m:
+        words = m.group(1).strip(' ,.;:').split()
+        while words and words[-1].lower() in ('term', 'terms', 'please', 'into', 'to', 'the', 'library', 'glossary'):
+            words.pop()
+        if 1 <= len(words) <= 6:
+            w = U.clean_en(' '.join(words))
+            if w:
+                return '', w
+    return '', ''
+
+
 def _process_requests(rq_list, terms, pendings, srcinfo, pool, maps, term_ids, pending_ids, changes, diagnostics):
     for rq in rq_list:
         rtype = rq['type']
@@ -524,6 +695,10 @@ def _process_requests(rq_list, terms, pendings, srcinfo, pool, maps, term_ids, p
             if not pairs and (rq.get('zh') or rq.get('en')):
                 pairs = [(rq.get('zh', ''), rq.get('en', ''))]
             if not pairs:
+                zh0, en0 = _bare_request_term(rq.get('text', ''))
+                if zh0 or en0:
+                    pairs = [(zh0, en0)]
+            if not pairs:
                 changes.append({'request_id': rqid, 'action': 'add_term', 'target_type': 'pending', 'target_id': '', 'merged_ids': [],
                                 'before': {'request': rq['text']}, 'after': {'result': 'unresolved'},
                                 'reason': 'no term pair could be parsed from request ' + rqid, 'result': 'unresolved', 'issue_code': 'unparsed_term', 'evidence_ids': []})
@@ -544,7 +719,7 @@ def _process_requests(rq_list, terms, pendings, srcinfo, pool, maps, term_ids, p
                 else:
                     units = T.readable_units(srcinfo)
                     c = T.seed_concept({'zh': zh, 'en': en, 'refs': []}, units)
-                    blocked = []
+                    blocked = T.blocked_from_titles([zh, en], srcinfo)
                     for tok in rq.get('id_candidates', []):
                         pid, src = S.canonical_source(tok, srcinfo)
                         if src and src['access'] in A.BLOCKED_ACCESS:
@@ -688,7 +863,7 @@ def compute_baseline(srcinfo, rows, requests, glosses, maps, terms, pendings, ev
     }
 
 
-def build_summary(case_id, mode, status, domain, subfield, target_count, terms, pendings, sources_out, evidence_out, changes, audit_issues, run_log, uncertainty):
+def build_summary(case_id, mode, status, domain, subfield, target_count, terms, pendings, sources_out, evidence_out, changes, audit_issues, run_log, uncertainty, library_info=None):
     def esc(s):
         return str(s).replace('|', '/').replace('\n', ' ').strip()
     L = ['# 术语库结果摘要 · ' + str(case_id), '']
@@ -745,6 +920,24 @@ def build_summary(case_id, mode, status, domain, subfield, target_count, terms, 
     else:
         L.append('- 无')
     L.append('')
+    L.append('## 既有词库资源说明')
+    L.append('')
+    li = library_info or {}
+    if li.get('present'):
+        L.append('- 旧表版本：%s；来源：%s；使用方式：%s' % (esc(li.get('version') or '未声明'), esc(li.get('source') or '未声明'), esc(li.get('usage') or '未声明')))
+        if li.get('description'):
+            L.append('- 说明：%s' % esc(li.get('description')))
+        L.append('- 原表行数：%d；原始摘要：%s；provenance 文件：%s（逐行记录 %d 条）' % (
+            li.get('rows_total', 0), esc(li.get('rows_digest') or '-'), esc(li.get('provenance_file') or '未提供'),
+            li.get('row_provenance_records', 0)))
+        L.append('- 内容区分：保留旧表词条 %d；旧表转待补证 %d；合并旧表行 %s；新增词条 %d；请求新增 %d；新建待补证 %d' % (
+            li.get('kept_existing_terms', 0), li.get('pending_from_existing', 0),
+            esc(', '.join(li.get('merged_existing_ids') or []) or '无'), li.get('new_terms', 0),
+            li.get('request_terms', 0), li.get('pending_new', 0)))
+        L.append('- 处理方式：' + esc(li.get('usage_note', '')))
+    else:
+        L.append('- 本次未提供既有词库；全部词条与待补证均为新增。')
+    L.append('')
     L.append('## 统计')
     L.append('')
     for k in ('terms', 'pending', 'sources', 'evidence', 'changes', 'audit_issues', 'gloss_pairs'):
@@ -769,10 +962,12 @@ def run_case(case_path, task_path=None):
             diagnostics.append('task: task file not found: ' + tp.name)
     brief, brief_name = _resolve_brief(raw, base, diagnostics)
     lib_raw, lib_name, evd_raw, evd_name = _resolve_existing(raw, base, diagnostics)
+    prov_raw, prov_name = _resolve_provenance(raw, base, diagnostics)
     req_raw, req_name = _resolve_requests(raw, base, diagnostics)
     rows = O.normalize_existing(lib_raw)
     if lib_raw is not None and not rows:
         diagnostics.append('existing_library: no usable rows found')
+    apply_row_provenance(rows, prov_raw)
     old_evs = O.normalize_existing_evidence(evd_raw)
     srcinfo = S.normalize_sources(raw, base, diagnostics)
     mode, mode_source = _mode(raw, rows, req_raw)
@@ -797,12 +992,12 @@ def run_case(case_path, task_path=None):
                 b = {'id': src['id'], 'access': src['access']}
                 if b not in blocked:
                     blocked.append(b)
-        c['blocked'] = blocked
+        c['blocked'] = T.blocked_from_titles([c.get('zh', ''), c.get('en', '')], srcinfo, blocked)
     concepts = list(clusters)
     for sd, info in conflicts:
         c = T.seed_concept(sd, units)
         c['conflict'] = info
-        c['blocked'] = []
+        c['blocked'] = T.blocked_from_titles([sd.get('zh', ''), sd.get('en', '')], srcinfo)
         concepts.append(c)
     old_ev_records, old_order = build_old_ev_records(old_evs, srcinfo)
     audit = A.audit_and_decide(concepts, rows, old_ev_records, srcinfo, maps, subfield)
@@ -885,9 +1080,11 @@ def run_case(case_path, task_path=None):
                    'scope': {'domain': domain, 'subfield': subfield, 'concepts_declared': len(U.as_list(brief.get('concepts')))},
                    'target_count': target_count}
     baseline = compute_baseline(srcinfo, rows, requests, glosses, maps, terms, pendings, evidence_out, changes)
+    library_info = build_library_info(rows, lib_raw, prov_raw, lib_name, prov_name, terms, pendings, changes)
     run_log = {'skill': U.SKILL_NAME, 'version': U.SKILL_VERSION, 'case_id': case_id, 'mode': mode, 'mode_source': mode_source,
                'deterministic': True, 'offline': True, 'third_party': False, 'python': '3.10+',
-               'inputs': {'task_file': bool(task_text), 'brief': brief_name or '', 'existing_library': lib_name or '',
+               'inputs': {'case_file': case_path.name, 'task_file': bool(task_text), 'brief': brief_name or '',
+                          'existing_library': lib_name or '', 'provenance': prov_name or '',
                           'existing_evidence': evd_name or '', 'change_requests': req_name or '',
                           'sources_raw': srcinfo['raw_count'], 'sources_merged': len(srcinfo['sources'])},
                'steps': [{'step': 1, 'action': 'read_inputs', 'detail': 'normalized brief, sources, existing library, existing evidence, change requests'},
@@ -903,13 +1100,13 @@ def run_case(case_path, task_path=None):
                'tools_used': ['scripts/tg_cli.py build', 'tg_util', 'tg_sources', 'tg_terms', 'tg_ops', 'tg_audit', 'tg_engine', 'tg_verify'],
                'unfinished': unfinished}
     summary_text = build_summary(case_id, mode, status, domain, subfield, target_count, terms, pendings, sources_out,
-                                 evidence_out, changes, audit_issues, run_log, uncertainty)
+                                 evidence_out, changes, audit_issues, run_log, uncertainty, library_info=library_info)
     ours = {'skill': {'name': U.SKILL_NAME, 'version': U.SKILL_VERSION, 'language': 'zh-en'}, 'case_id': case_id,
             'mode': mode, 'status': status, 'domain': domain,
             'scope': {'domain': domain, 'subfield': subfield, 'target_count': target_count, 'concepts': U.as_list(brief.get('concepts'))},
             'terms': terms, 'pending': pendings, 'sources': sources_out, 'evidence': evidence_out, 'changes': changes,
-            'audit_issues': audit_issues, 'run_log': run_log, 'summary_md': summary_text, 'baseline': baseline,
-            'uncertainty': uncertainty}
+            'audit_issues': audit_issues, 'library_info': library_info, 'run_log': run_log,
+            'summary_md': summary_text, 'baseline': baseline, 'uncertainty': uncertainty}
     result = dict(raw)
     preserved = {}
     for k, v in ours.items():
@@ -933,16 +1130,21 @@ def inspect_case(case_path):
         raise U.GlossaryError('case_json', 'case file must contain a JSON object')
     brief, brief_name = _resolve_brief(raw, base, diag)
     lib_raw, lib_name, evd_raw, evd_name = _resolve_existing(raw, base, diag)
+    prov_raw, prov_name = _resolve_provenance(raw, base, diag)
     req_raw, req_name = _resolve_requests(raw, base, diag)
     rows = O.normalize_existing(lib_raw)
+    apply_row_provenance(rows, prov_raw)
     old_evs = O.normalize_existing_evidence(evd_raw)
     srcinfo = S.normalize_sources(raw, base, diag)
     mode, mode_source = _mode(raw, rows, req_raw)
+    lib_info = build_library_info(rows, lib_raw, prov_raw, lib_name, prov_name, [], [], [])
     return {'case_id': str(U.first(raw, ['case_id', 'caseId', 'case-id', 'caseID', 'case_key', 'caseKey', 'case_name']) or base.name or 'case'),
             'mode': mode, 'mode_source': mode_source, 'domain': brief.get('domain'),
             'fields_present': sorted(raw.keys()), 'brief_file': brief_name or '',
             'existing_library_rows': len(rows), 'existing_library_file': lib_name or '',
+            'provenance_file': prov_name or '',
             'existing_evidence_records': len(old_evs), 'existing_evidence_file': evd_name or '',
             'change_requests': len(req_raw), 'change_requests_file': req_name or '',
             'sources_raw': srcinfo['raw_count'], 'sources_unique': len(srcinfo['sources']),
-            'source_ids': [s['id'] for s in srcinfo['sources']], 'diagnostics': diag}
+            'source_ids': [s['id'] for s in srcinfo['sources']],
+            'library_info': lib_info, 'diagnostics': diag}

@@ -8,6 +8,7 @@ under the draft's `_intake` block so the adaptation stays auditable.
 '''
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import platform
@@ -130,6 +131,124 @@ def sniff_params(text):
     return found
 
 
+PARAM_GET_PATTERN = re.compile(
+    r'params\s*\.\s*get\s*\(\s*' + Q + r'([A-Za-z_][A-Za-z0-9_\-]*)' + Q + r'(?:\s*,\s*([^()]+?))?\s*\)'
+)
+PAYLOAD_GET_PATTERN = re.compile(
+    r'payload\s*\.\s*get\s*\(\s*' + Q + r'params' + Q + r'\s*(?:,\s*[^()]+?)?\)\s*\.\s*get\s*\(\s*'
+    + Q + r'([A-Za-z_][A-Za-z0-9_\-]*)' + Q + r'(?:\s*,\s*([^()]+?))?\s*\)'
+)
+PARAM_INDEX_PATTERN = re.compile(r'params\s*\[\s*' + Q + r'([A-Za-z_][A-Za-z0-9_\-]*)' + Q + r'\s*\]')
+
+
+def _literal(text):
+    import ast
+    try:
+        value = ast.literal_eval(text)
+    except Exception:
+        return None
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float) and (value != value or value in (float('inf'), float('-inf'))):
+        return None
+    if isinstance(value, float):
+        return value
+    return None
+
+
+def sniff_param_usage(text):
+    # Best-effort audit of params.get()/params[] accesses and literal defaults.
+    usage = []
+    seen = {}
+
+    def add(name, access):
+        item = seen.get(name)
+        if item is None:
+            item = {'name': name, 'access': access, 'has_default': False, 'default': None}
+            seen[name] = item
+            usage.append(item)
+        return item
+
+    if not text:
+        return usage
+    for pattern in (PARAM_GET_PATTERN, PAYLOAD_GET_PATTERN):
+        for match in pattern.finditer(text):
+            item = add(match.group(1), 'get')
+            default_text = (match.group(2) or '').strip()
+            if default_text:
+                item['has_default'] = True
+                item['default_text'] = default_text[:60]
+                item['default'] = _literal(default_text)
+    for match in PARAM_INDEX_PATTERN.finditer(text):
+        add(match.group(1), 'index')
+    return usage
+
+
+def recover_declared_methods(raw, case_dir):
+    # Infer argparse interfaces and parameter names for declared candidate scripts.
+    if not isinstance(raw, dict):
+        return raw, None
+    methods = raw.get('methods')
+    if isinstance(methods, dict):
+        converted = []
+        for key in sorted(methods):
+            spec = methods[key]
+            if isinstance(spec, dict):
+                item = dict(spec)
+                item.setdefault('id', key)
+            elif isinstance(spec, str):
+                item = {'id': key, 'path': spec}
+            else:
+                continue
+            converted.append(item)
+        methods = converted
+    if not isinstance(methods, list):
+        return raw, None
+    changed = False
+    new_methods = []
+    recovered = []
+    for item in methods:
+        if not isinstance(item, dict):
+            new_methods.append(item)
+            continue
+        entry = dict(item)
+        has_command = bool(entry.get('command'))
+        has_code = entry.get('code') is not None
+        raw_path = entry.get('path') or entry.get('script') or entry.get('entry') or entry.get('file') or entry.get('file_path')
+        if not has_command and not has_code and raw_path:
+            path = str(raw_path) if os.path.isabs(str(raw_path)) else os.path.join(case_dir, str(raw_path))
+            text = _read_text(path) if os.path.isfile(path) else None
+            if text:
+                interface = sniff_interface(text)
+                sniffed = sniff_params(text)
+                if interface:
+                    if interface.get('output_flag'):
+                        entry['command'] = ['{python}', '{script}', interface['input_flag'], '{input}', interface['output_flag'], '{output}']
+                    else:
+                        entry['command'] = ['{python}', '{script}', interface['input_flag'], '{input}']
+                    entry['interface'] = interface['style']
+                    changed = True
+                    recovered.append({'method_id': entry.get('id') or entry.get('method_id') or entry.get('name') or '', 'path': str(raw_path), 'interface': interface['style'], 'command': entry['command']})
+                if not entry.get('params') and sniffed:
+                    entry['params'] = sniffed
+                    changed = True
+        new_methods.append(entry)
+    if not changed:
+        return raw, None
+    out = dict(raw)
+    out['methods'] = new_methods
+    note = {'note': 'method interfaces and parameter names were inferred from candidate script sources', 'methods': [r['path'] for r in recovered], 'interfaces': recovered, 'original_methods': copy.deepcopy(raw.get('methods'))}
+    existing = raw.get('_recovery')
+    if isinstance(existing, dict):
+        merged = dict(existing)
+        merged.setdefault('note', note['note'])
+        merged['methods'] = sorted(set(list(existing.get('methods') or []) + note['methods']))
+        merged['interfaces'] = list(existing.get('interfaces') or []) + recovered
+        note = merged
+    out['_recovery'] = note
+    return out, note
+
+
 def _material_id(rel, used):
     ext = os.path.splitext(rel)[1].lower()
     stem = rel[:-len(ext)] if ext and rel.lower().endswith(ext) else rel
@@ -181,6 +300,8 @@ def sniff_interface(text):
             in_flag = flag
     if in_flag and out_flag and in_flag != out_flag:
         return {'style': 'cli-flags', 'input_flag': in_flag, 'output_flag': out_flag}
+    if in_flag and not out_flag:
+        return {'style': 'cli-flags-input', 'input_flag': in_flag, 'output_flag': None}
     return None
 
 
@@ -226,12 +347,42 @@ def build_draft(raw, root, case_path, out_path=None):
             converted.append(item)
         raw_methods = converted
         draft['methods'] = converted
+    case_dir = os.path.dirname(case_abs) if case_abs else root
+    declared_notes = []
     if isinstance(raw_methods, list):
+        rewritten = []
         for spec in raw_methods:
-            if isinstance(spec, dict):
-                path = spec.get('path') or spec.get('script') or spec.get('entry')
-                if path:
-                    existing_paths.add(os.path.normpath(str(path)).replace(os.sep, '/'))
+            if not isinstance(spec, dict):
+                rewritten.append(spec)
+                continue
+            entry = dict(spec)
+            path = entry.get('path') or entry.get('script') or entry.get('entry')
+            if path:
+                existing_paths.add(os.path.normpath(str(path)).replace(os.sep, '/'))
+                resolved = str(path) if os.path.isabs(str(path)) else os.path.join(case_dir, str(path))
+                if os.path.isfile(resolved):
+                    text = _read_text(resolved)
+                    if text and not entry.get('command') and entry.get('code') is None:
+                        interface = sniff_interface(text)
+                        sniffed = sniff_params(text)
+                        if interface:
+                            if interface.get('output_flag'):
+                                entry['command'] = ['{python}', '{script}', interface['input_flag'], '{input}', interface['output_flag'], '{output}']
+                            else:
+                                entry['command'] = ['{python}', '{script}', interface['input_flag'], '{input}']
+                            entry['interface'] = interface['style']
+                            declared_notes.append('declared method %s: inferred %s interface' % (entry.get('id') or path, interface['style']))
+                        if not entry.get('params') and sniffed:
+                            entry['params'] = sniffed
+                            declared_notes.append('declared method %s: sniffed parameter names %s' % (entry.get('id') or path, ','.join(sniffed)))
+                    if out_path:
+                        entry['path'] = _relative_method_path(resolved, out_dir, root)
+                        if entry.get('package_path') is None:
+                            entry['package_path'] = os.path.relpath(resolved, root).replace(os.sep, '/')
+            rewritten.append(entry)
+        raw_methods = rewritten
+        draft['methods'] = rewritten
+        notes.extend(declared_notes)
     materials_raw = draft.get('materials')
     existing_materials = []
     if isinstance(materials_raw, dict):
@@ -271,7 +422,10 @@ def build_draft(raw, root, case_path, out_path=None):
                     'note': 'discovered by intake from package file ' + rel,
                 }
                 if interface:
-                    spec['command'] = ['{python}', '{script}', interface['input_flag'], '{input}', interface['output_flag'], '{output}']
+                    if interface.get('output_flag'):
+                        spec['command'] = ['{python}', '{script}', interface['input_flag'], '{input}', interface['output_flag'], '{output}']
+                    else:
+                        spec['command'] = ['{python}', '{script}', interface['input_flag'], '{input}']
                     spec['interface'] = interface['style']
                 discovered_methods.append(spec)
         if rel in material_paths:

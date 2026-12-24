@@ -307,7 +307,9 @@
         "status": "collected",
         "provenance": "旧术语表 v1"
       }
-    ]
+    ],
+    "source": "虚构示例：round1 手工整理的旧术语表（非真实文献）",
+    "usage": "作为被审计的旧表输入：逐行核对中英对应与引文，证据充分者保留原 ID，不足者移入待补证表"
   },
   "existing_evidence": [
     {
@@ -381,6 +383,20 @@
       ]
     }
   ],
+  "provenance": {
+    "rows": [
+      {
+        "id": "T-001",
+        "origin": "第一版整理（虚构）",
+        "note": "旧表原行"
+      },
+      {
+        "id": "T-005",
+        "origin": "第二版补录（虚构）",
+        "note": "中英对应待核，引用旧记录 EXEV-05"
+      }
+    ]
+  },
   "change_requests": [
     {
       "id": "R1",
@@ -469,7 +485,7 @@
           "merged_into": "T-001"
         }
       ],
-      "source_note": "旧术语表 v1"
+      "source_note": "旧术语表 v1; 第一版整理（虚构）; 旧表原行"
     },
     {
       "id": "T-003",
@@ -574,7 +590,7 @@
           "resolved": true
         }
       ],
-      "source_note": "旧术语表 v1"
+      "source_note": "旧术语表 v1; 第二版补录（虚构）; 中英对应待核，引用旧记录 EXEV-05"
     },
     {
       "id": "T-007",
@@ -1391,6 +1407,127 @@
       "detail": "existing quote EXEV-04 could not be verified in source S4 (not_found)"
     }
   ],
+  "library_info": {
+    "present": true,
+    "library_file": "inline",
+    "provenance_file": "inline",
+    "version": "旧术语表 v1（虚构）",
+    "source": "虚构示例：round1 手工整理的旧术语表（非真实文献）",
+    "usage": "作为被审计的旧表输入：逐行核对中英对应与引文，证据充分者保留原 ID，不足者移入待补证表",
+    "description": "",
+    "rows_total": 7,
+    "rows_digest": "sha256:2e0302a3a10a7da6",
+    "original_rows": [
+      {
+        "id": "T-001",
+        "zh": "多硫化物",
+        "en": "polysulfide",
+        "subfield": "电化学表征",
+        "definition": "放电过程中形成的一类可溶性中间体（旧表整理）",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-01"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1; 第一版整理（虚构）; 旧表原行"
+      },
+      {
+        "id": "T-002",
+        "zh": "多硫化物",
+        "en": "polysulfides",
+        "subfield": "电化学表征",
+        "definition": "多硫化物（旧表重复条目）",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-02"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-003",
+        "zh": "库仑效率",
+        "en": "Coulombic efficiency",
+        "subfield": "电化学表征",
+        "definition": "放电容量与充电容量之比",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-03"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-004",
+        "zh": "穿梭效应",
+        "en": "shuttle effect",
+        "subfield": "电化学表征",
+        "definition": "多硫化物在正负极间迁移造成的容量衰减",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-04"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-005",
+        "zh": "放电平台",
+        "en": "discharge capacity",
+        "subfield": "电化学表征",
+        "definition": "放电曲线中电压变化平缓的区段",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-05"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1; 第二版补录（虚构）; 中英对应待核，引用旧记录 EXEV-05"
+      },
+      {
+        "id": "T-006",
+        "zh": "自放电",
+        "en": "self-discharge",
+        "subfield": "电化学表征",
+        "definition": "电池静置时容量下降的现象（来自旧笔记）",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-06"
+        ],
+        "status": "collected",
+        "provenance": "旧笔记（非学术来源）"
+      },
+      {
+        "id": "T-007",
+        "zh": "循环伏安法",
+        "en": "cyclic voltammetry",
+        "subfield": "电化学表征",
+        "definition": "线性扫描电位并记录响应电流的方法",
+        "boundary": "",
+        "aliases": [],
+        "evidence_ids": [
+          "EXEV-07"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      }
+    ],
+    "row_provenance_records": 2,
+    "kept_existing_terms": 5,
+    "pending_from_existing": 1,
+    "merged_existing_ids": [
+      "T-002"
+    ],
+    "new_terms": 2,
+    "request_terms": 0,
+    "pending_new": 2,
+    "usage_note": "原表行按所读来源复核：证据充分者保留原 ID 并标注 origin=existing；证据不足者移入待补证表并保留 original_id；新增与请求新增分别标注 origin=new/request；原表内容完整保存在 original_rows，修改前后值见 changes。"
+  },
   "run_log": {
     "skill": "writing-glossary",
     "version": "1.0.0",
@@ -1402,9 +1539,11 @@
     "third_party": false,
     "python": "3.10+",
     "inputs": {
+      "case_file": "synthetic_case.json",
       "task_file": false,
       "brief": "inline",
       "existing_library": "inline",
+      "provenance": "inline",
       "existing_evidence": "inline",
       "change_requests": "inline",
       "sources_raw": 8,
@@ -1472,7 +1611,7 @@
       "merged routes of S1: S7"
     ]
   },
-  "summary_md": "# 术语库结果摘要 · synthetic-demo-maintain\n\n- 领域：锂硫电池多硫化物电化学表征（虚构示例） / 电化学表征\n- 模式：maintain；状态：ok；目标条数：6；实际收录：7；待补证：3\n- 提示：definition 为原文定义句的抽取子句或旧表继承文本，未改写；collected 表示整理者收录，专家复核状态见 review_status。\n\n## 术语表（collected）\n\n| ID | 中文 | English | 子方向 | 定义依据 | 证据数 | 边界来源 | 复核 |\n| --- | --- | --- | --- | --- | ---: | --- | --- |\n| T-001 | 多硫化物 | polysulfide | 电化学表征 | explicit_definition | 5 | quote | pending_review |\n| T-003 | 库仑效率 | Coulombic efficiency | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-004 | 穿梭效应 | shuttle effect | 电化学表征 | explicit_definition | 3 | quote | pending_review |\n| T-005 | 放电平台 | discharge plateau | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-007 | 循环伏安法 | cyclic voltammetry | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-008 | 恒流充放电 | galvanostatic charge–discharge | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-009 | 放电比容量 | specific discharge capacity | 电化学表征 | explicit_definition | 2 | none | pending_review |\n\n## 待补证表（pending）\n\n| ID | 中文 | English | 原因 | 原 ID | 说明 |\n| --- | --- | --- | --- | --- | --- |\n| PEND-001 | 容量保持率 | capacity retention | abstract_only |  | evidence limited to abstract-level material: S3 |\n| PEND-002 | 自放电 | self-discharge | no_academic_source | T-006 | evidence only from non-academic sources: N1 |\n| PEND-003 | 锚定基团 | anchoring group | access_failed |  | no readable evidence; referenced source(s) S6=access_failed |\n\n## 来源卡与阅读范围\n\n| 来源 | 题名 | 语言 | 类型 | 访问状态 | 路由 |\n| --- | --- | --- | --- | --- | --- |\n| N1 | 旧笔记：自放电相关摘录（虚构） | zh | note | full_text | - |\n| S1 | 锂硫电池多硫化物电化学表征综述（虚构示例） | zh | journal | full_text | S7 |\n| S2 | 锂硫电池电化学测试方法（虚构示例） | zh | journal | full_text | - |\n| S3 | 锂硫电池容量保持率加速评估方法（虚构示例） | zh | journal | abstract_only | - |\n| S4 | Polysulfide electrochemistry in lithium–sulfur cells (fictional example) | en | journal | full_text | - |\n| S5 | Electrochemical test protocols for lithium–sulfur cells (fictional example) | en | journal | full_text | - |\n| S6 | Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example) | en | journal | access_failed | - |\n\n## 变更记录（changes）\n\n| 变更 | 请求 | 动作 | 对象 | 结果 | 原因 |\n| --- | --- | --- | --- | --- | --- |\n| CH-001 |  | correct_mapping | term T-005 | corrected | full-text gloss pairs 放电平台 with discharge plateau; old mapping contradicted by evidence |\n| CH-002 |  | merge_duplicate | term T-001 | merged | duplicate word form (same normalized zh or en key) |\n| CH-003 |  | move_to_pending | pending T-006 | pending | evidence only from non-academic sources: N1 |\n| CH-004 |  | replace_evidence | term T-004 | replaced | existing quote failed verbatim check; replaced with verbatim academic sentence |\n| CH-005 | R1 | verify_mapping | term T-003 | confirmed | mapping confirmed by full-text bilingual gloss |\n| CH-006 | R2 | merge_duplicate | term T-001 | already_merged | duplicate already merged by audit; survivor kept stable |\n| CH-007 | R3 | dedupe_sources | sources sources | merged | entries sharing DOI or normalized title are one work; citations keep the readable route |\n| CH-008 | R4 | check_boundary | term T-004 | confirmed | boundary confirmed against quoted sentence |\n| CH-009 | R5 | add_term | pending PEND-001 | pending_only | not added to terms: evidence limited to abstract-level material: S3 |\n| CH-010 | R6 | access_impact | sources sources | reported | no quotes are fabricated for inaccessible sources; items relying on them stay pending and collected terms are unaffected |\n\n## 旧表审计问题\n\n- T-005 `concept_mismatch`：existing mapping 放电平台 / discharge capacity unsupported; full-text gloss indicates 放电平台 / discharge plateau\n- T-002 `duplicate_word_form`：duplicate word form of T-001; merged into T-001\n- T-004 `quote_not_found`：existing quote EXEV-04 could not be verified in source S4 (not_found)\n\n## 未完成与诊断\n\n- merged routes of S1: S7\n\n## 统计\n\n- terms：7\n- pending：3\n- sources：7\n- evidence：19\n- changes：10\n- audit_issues：3\n- gloss_pairs：16\n",
+  "summary_md": "# 术语库结果摘要 · synthetic-demo-maintain\n\n- 领域：锂硫电池多硫化物电化学表征（虚构示例） / 电化学表征\n- 模式：maintain；状态：ok；目标条数：6；实际收录：7；待补证：3\n- 提示：definition 为原文定义句的抽取子句或旧表继承文本，未改写；collected 表示整理者收录，专家复核状态见 review_status。\n\n## 术语表（collected）\n\n| ID | 中文 | English | 子方向 | 定义依据 | 证据数 | 边界来源 | 复核 |\n| --- | --- | --- | --- | --- | ---: | --- | --- |\n| T-001 | 多硫化物 | polysulfide | 电化学表征 | explicit_definition | 5 | quote | pending_review |\n| T-003 | 库仑效率 | Coulombic efficiency | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-004 | 穿梭效应 | shuttle effect | 电化学表征 | explicit_definition | 3 | quote | pending_review |\n| T-005 | 放电平台 | discharge plateau | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-007 | 循环伏安法 | cyclic voltammetry | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-008 | 恒流充放电 | galvanostatic charge–discharge | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-009 | 放电比容量 | specific discharge capacity | 电化学表征 | explicit_definition | 2 | none | pending_review |\n\n## 待补证表（pending）\n\n| ID | 中文 | English | 原因 | 原 ID | 说明 |\n| --- | --- | --- | --- | --- | --- |\n| PEND-001 | 容量保持率 | capacity retention | abstract_only |  | evidence limited to abstract-level material: S3 |\n| PEND-002 | 自放电 | self-discharge | no_academic_source | T-006 | evidence only from non-academic sources: N1 |\n| PEND-003 | 锚定基团 | anchoring group | access_failed |  | no readable evidence; referenced source(s) S6=access_failed |\n\n## 来源卡与阅读范围\n\n| 来源 | 题名 | 语言 | 类型 | 访问状态 | 路由 |\n| --- | --- | --- | --- | --- | --- |\n| N1 | 旧笔记：自放电相关摘录（虚构） | zh | note | full_text | - |\n| S1 | 锂硫电池多硫化物电化学表征综述（虚构示例） | zh | journal | full_text | S7 |\n| S2 | 锂硫电池电化学测试方法（虚构示例） | zh | journal | full_text | - |\n| S3 | 锂硫电池容量保持率加速评估方法（虚构示例） | zh | journal | abstract_only | - |\n| S4 | Polysulfide electrochemistry in lithium–sulfur cells (fictional example) | en | journal | full_text | - |\n| S5 | Electrochemical test protocols for lithium–sulfur cells (fictional example) | en | journal | full_text | - |\n| S6 | Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example) | en | journal | access_failed | - |\n\n## 变更记录（changes）\n\n| 变更 | 请求 | 动作 | 对象 | 结果 | 原因 |\n| --- | --- | --- | --- | --- | --- |\n| CH-001 |  | correct_mapping | term T-005 | corrected | full-text gloss pairs 放电平台 with discharge plateau; old mapping contradicted by evidence |\n| CH-002 |  | merge_duplicate | term T-001 | merged | duplicate word form (same normalized zh or en key) |\n| CH-003 |  | move_to_pending | pending T-006 | pending | evidence only from non-academic sources: N1 |\n| CH-004 |  | replace_evidence | term T-004 | replaced | existing quote failed verbatim check; replaced with verbatim academic sentence |\n| CH-005 | R1 | verify_mapping | term T-003 | confirmed | mapping confirmed by full-text bilingual gloss |\n| CH-006 | R2 | merge_duplicate | term T-001 | already_merged | duplicate already merged by audit; survivor kept stable |\n| CH-007 | R3 | dedupe_sources | sources sources | merged | entries sharing DOI or normalized title are one work; citations keep the readable route |\n| CH-008 | R4 | check_boundary | term T-004 | confirmed | boundary confirmed against quoted sentence |\n| CH-009 | R5 | add_term | pending PEND-001 | pending_only | not added to terms: evidence limited to abstract-level material: S3 |\n| CH-010 | R6 | access_impact | sources sources | reported | no quotes are fabricated for inaccessible sources; items relying on them stay pending and collected terms are unaffected |\n\n## 旧表审计问题\n\n- T-005 `concept_mismatch`：existing mapping 放电平台 / discharge capacity unsupported; full-text gloss indicates 放电平台 / discharge plateau\n- T-002 `duplicate_word_form`：duplicate word form of T-001; merged into T-001\n- T-004 `quote_not_found`：existing quote EXEV-04 could not be verified in source S4 (not_found)\n\n## 未完成与诊断\n\n- merged routes of S1: S7\n\n## 既有词库资源说明\n\n- 旧表版本：旧术语表 v1（虚构）；来源：虚构示例：round1 手工整理的旧术语表（非真实文献）；使用方式：作为被审计的旧表输入：逐行核对中英对应与引文，证据充分者保留原 ID，不足者移入待补证表\n- 原表行数：7；原始摘要：sha256:2e0302a3a10a7da6；provenance 文件：inline（逐行记录 2 条）\n- 内容区分：保留旧表词条 5；旧表转待补证 1；合并旧表行 T-002；新增词条 2；请求新增 0；新建待补证 2\n- 处理方式：原表行按所读来源复核：证据充分者保留原 ID 并标注 origin=existing；证据不足者移入待补证表并保留 original_id；新增与请求新增分别标注 origin=new/request；原表内容完整保存在 original_rows，修改前后值见 changes。\n\n## 统计\n\n- terms：7\n- pending：3\n- sources：7\n- evidence：19\n- changes：10\n- audit_issues：3\n- gloss_pairs：16\n",
   "baseline": {
     "naive": {
       "collected": 10,
@@ -1701,7 +1840,7 @@
         "name": "case_fields_preserved",
         "status": "pass",
         "errors": 0,
-        "note": "10 raw fields checked"
+        "note": "11 raw fields checked"
       },
       {
         "id": "V02",

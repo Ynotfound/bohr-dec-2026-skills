@@ -113,10 +113,12 @@ def run_method(method, params, case_id, seed, case_dir, workdir, run_tag='base')
         script_path = os.path.join(runs_dir, stem + '.inline.py')
         U.write_text(script_path, str(code_inline))
     else:
-        raw_path = method.get('path') or method.get('script') or method.get('entry')
+        raw_path = method.get('path') or method.get('script') or method.get('entry') or method.get('file') or method.get('file_path')
         if raw_path:
             script_path = str(raw_path) if os.path.isabs(str(raw_path)) else os.path.join(case_dir, str(raw_path))
     base_cmd = method.get('command')
+    if isinstance(base_cmd, str):
+        base_cmd = [part for part in base_cmd.split() if part]
     if base_cmd:
         if not isinstance(base_cmd, list) or not base_cmd:
             rec['status'] = 'bad_spec'

@@ -33,12 +33,29 @@ def half_ulp_from_text(text):
     return half, place
 
 
+MODE_ALIASES = {'sum': 'sum', 'additive': 'sum', 'combined': 'sum', 'max': 'max', 'either': 'max', 'or': 'max'}
+DIRECTION_ALIASES = {
+    'two_sided': 'two_sided', 'two-sided': 'two_sided', 'abs': 'two_sided', 'absolute': 'two_sided',
+    'symmetric': 'two_sided', 'both': 'two_sided', 'exact': 'two_sided', 'equal': 'two_sided', '==': 'two_sided',
+    'upper_bound': 'upper_bound', 'upper-bound': 'upper_bound', 'upper': 'upper_bound', 'upperbound': 'upper_bound',
+    'max': 'upper_bound', 'at_most': 'upper_bound', 'le': 'upper_bound', '<=': 'upper_bound',
+    'lower_bound': 'lower_bound', 'lower-bound': 'lower_bound', 'lower': 'lower_bound', 'lowerbound': 'lower_bound',
+    'at_least': 'lower_bound', 'ge': 'lower_bound', '>=': 'lower_bound',
+}
+
+
 def parse_tolerance(raw, default_direction=None):
     diags = []
+    if isinstance(raw, (int, float, str)) and not isinstance(raw, bool):
+        scalar = U.as_fraction(raw)
+        if scalar is not None and scalar >= 0:
+            raw = {'abs': raw}
+        else:
+            return None, [U.diag('tolerance_invalid', 'scalar tolerance must be a non-negative number')]
     if not isinstance(raw, dict):
         return None, [U.diag('tolerance_invalid', 'tolerance must be an object with abs and/or rel')]
-    abs_raw = raw.get('abs', raw.get('abs_tol', raw.get('absolute', 0)))
-    rel_raw = raw.get('rel', raw.get('rel_tol', raw.get('relative', 0)))
+    abs_raw = U.pick(raw, ['abs', 'abs_tol', 'atol', 'absolute', 'abs_error', 'absolute_error'], 0)
+    rel_raw = U.pick(raw, ['rel', 'rel_tol', 'rtol', 'relative', 'rel_error', 'relative_error'], 0)
     abs_frac = U.as_fraction(abs_raw if abs_raw is not None else 0)
     rel_frac = U.as_fraction(rel_raw if rel_raw is not None else 0)
     if abs_frac is None or abs_frac < 0:
@@ -46,9 +63,11 @@ def parse_tolerance(raw, default_direction=None):
     if rel_frac is None or rel_frac < 0:
         diags.append(U.diag('tolerance_invalid', 'rel tolerance must be a non-negative number'))
     mode = str(raw.get('mode') or 'sum').strip().lower()
+    mode = MODE_ALIASES.get(mode, mode)
     if mode not in ('sum', 'max'):
         diags.append(U.diag('tolerance_invalid', 'mode must be sum or max'))
-    direction = str(raw.get('direction') or default_direction or 'two_sided').strip().lower()
+    direction = U.pick(raw, ['direction', 'bound', 'relation'], None) or default_direction or 'two_sided'
+    direction = DIRECTION_ALIASES.get(str(direction).strip().lower(), str(direction).strip().lower())
     if direction not in ('two_sided', 'upper_bound', 'lower_bound'):
         diags.append(U.diag('tolerance_invalid', 'direction must be two_sided, upper_bound or lower_bound'))
     if diags:
@@ -89,8 +108,8 @@ def normalize_claims(raw_claims, method_ids):
             claim_id = '%s#%d' % (base_id, counter)
             counter += 1
         seen.add(claim_id)
-        value_text = U.pick(raw, ['value_text', 'literal', 'display', 'reported_text'])
-        value_raw = U.pick(raw, ['value', 'paper_value', 'reported_value', 'target'])
+        value_text = U.pick(raw, ['value_text', 'literal', 'display', 'reported_text', 'printed', 'displayed'])
+        value_raw = U.pick(raw, ['value', 'paper_value', 'reported_value', 'target', 'reported', 'claimed_value'])
         value_frac = None
         display_text = None
         for cand in (value_text, value_raw):
@@ -105,15 +124,23 @@ def normalize_claims(raw_claims, method_ids):
             display_text = str(value_text).strip()
         if display_text is None and value_raw is not None:
             display_text = str(value_raw).strip()
-        tolerance_raw = U.pick(raw, ['tolerance', 'tol'], None)
-        direction = raw.get('direction')
+        tolerance_raw = U.pick(raw, ['tolerance', 'tol', 'pre_registered_tolerance', 'preregistered_tolerance',
+                                     'acceptance_tolerance', 'tolerance_preregistered', 'allowed_error', 'acceptance'], None)
+        if tolerance_raw is None:
+            inline_tol = {k: raw[k] for k in ('abs', 'rel', 'abs_tol', 'rel_tol', 'atol', 'rtol', 'mode', 'direction') if raw.get(k) is not None}
+            if any(k in inline_tol for k in ('abs', 'rel', 'abs_tol', 'rel_tol', 'atol', 'rtol')):
+                tolerance_raw = inline_tol
+        direction = U.pick(raw, ['direction', 'bound', 'relation'], None)
         if direction is None and isinstance(tolerance_raw, dict):
             direction = tolerance_raw.get('direction')
         required = raw.get('required', True)
         if isinstance(required, str):
             required = required.strip().lower() not in ('false', 'no', '0')
+        if raw.get('optional') in (True, 'true', 'yes', '1', 1):
+            required = False
         required = bool(required)
         locator = U.pick(raw, ['locator', 'location', 'evidence', 'source'], None)
+        quote = U.pick(raw, ['quote', 'evidence_quote', 'excerpt', 'verbatim', 'source_text'], '')
         claims.append({
             'claim_id': claim_id, 'method': method, 'metric': metric,
             'value': float(value_frac) if value_frac is not None else None,
@@ -121,6 +148,7 @@ def normalize_claims(raw_claims, method_ids):
             'value_valid': value_frac is not None,
             'tolerance_raw': tolerance_raw, 'direction': direction,
             'required': required, 'locator': locator, 'locator_text': U.locator_label(locator),
+            'quote': U.clean_text(quote or '', 300),
             'note': U.clean_text(raw.get('note') or '', 300),
         })
     return claims, diags
@@ -136,7 +164,7 @@ def evaluate_claim(claim, lookup, tol_default, default_direction=None):
         'required': bool(claim.get('required', True)),
         'paper_value': claim.get('value'), 'paper_value_text': claim.get('value_text'),
         'paper_interval': None, 'locator': claim.get('locator'),
-        'locator_text': claim.get('locator_text', ''), 'note': claim.get('note', ''),
+        'locator_text': claim.get('locator_text', ''), 'quote': claim.get('quote', ''), 'note': claim.get('note', ''),
         'measured': None, 'diff': None, 'abs_err': None, 'rel_err': None,
         'allowed': None, 'margin': None, 'half_ulp': None, 'decimals': None, 'noise_floor': None,
         'direction': None, 'tolerance': None, 'tolerance_source': 'missing',

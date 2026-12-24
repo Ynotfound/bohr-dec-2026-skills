@@ -10,8 +10,8 @@
 | --- | --- | --- |
 | 案例 id | `case_id`（`id`、`input_id`） | 缺失时用 `unknown` 并给诊断 `case_id_missing` |
 | 候选方法 | `methods`（`candidates`、`implementations`、`candidate_methods`、`method_list`） | 列表，或 `id -> 规格/路径字符串` 的映射 |
-| 论文声称值 | `claims`（`paper_claims`、`targets`、`reported_metrics`、`expected_metrics`、`reported_results`、`reported_values`、`paper_results`、`table_values`） | 必须是列表，否则输入错误 |
-| 参数条目 | `parameters`（`params`、`hyperparameters`、`parameter_entries`、`paper_parameters`） | 必须是条目列表；写成对象会以 `parameters_shape` 拒绝，避免丢失来源信息 |
+| 论文声称值 | `claims`（`paper_claims`、`targets`、`reported_metrics`、`expected_metrics`、`reported_results`、`reported_values`、`paper_results`、`table_values`、`claims_table`） | 条目列表，或 `id -> 值/对象` 映射（确定性展开为条目并给诊断 `claims_coerced`）；其它类型报输入错误 |
+| 参数条目 | `parameters`（`params`、`hyperparameters`、`parameter_entries`、`paper_parameters`） | 条目列表，或 `name -> 值/规格/来源映射` 的对象（展开为溯源条目，诊断 `parameters_coerced`，见 1.3）；字符串/数字等其它类型以 `parameters_invalid` 拒绝 |
 | 必需参数 | `required_params` | 参数名列表 |
 | 参数别名 | `param_aliases` | `{规范名: [别名, ...]}` |
 | 默认容差 | `tolerance_policy`（`tolerances`、`default_tolerance`） | 见下 |
@@ -24,14 +24,16 @@
 
 未识别的顶层键不会报错，`inspect` 会列出它们，`result.json` 原样保留。
 
+`inspect`/`run`/`verify`/`publish` 的路径参数可以是 case 文件，也可以是输入包目录：目录优先取 `case.json`，否则取排序后第一个顶层 `.json`，都没有时报 `case_json_missing`（退出码 2）。case 没有 `methods`（及其别名）时，`run`/`verify` 调用 `np_intake.build_draft` 探测同目录候选脚本（含 `argparse` 旗标生成的 `command`），探测到则在内存中采用草稿并记录 `_recovery` 块（`note` 与 `methods`）；未探测到按原样运行。
+
 ### 1.1 方法对象
 
 | 字段 | 说明 |
 | --- | --- |
 | `id`（`method_id`、`name`） | 缺失或重复时自动命名 `method_N` / 追加 `#2` |
-| `path`（`script`、`entry`） | 相对 case 文件目录的脚本路径 |
+| `path`（`script`、`entry`、`file`、`file_path`） | 相对 case 文件目录的脚本路径 |
 | `code` | 内联 Python 源码，运行时写入工作目录执行 |
-| `command` | 自定义命令列表，支持占位符 `{python}` `{input}` `{output}` `{script}` `{work}` |
+| `command` | 自定义命令列表（字符串会按空白切分为列表），支持占位符 `{python}` `{input}` `{output}` `{script}` `{work}` |
 | `params`（`parameters`、`needs`） | 该方法需要的参数名列表，用于判断哪些 `self_assigned` 参数属于欠指定 |
 | `timeout` | 秒；仅接受 `0 < timeout <= 300`，否则回退 60 |
 | `env` | 追加到子进程的环境变量（字符串值） |
@@ -47,14 +49,17 @@
 | `metric` | 指标名（必填，别名 `name`、`key`、`quantity`） |
 | `value` | 数值（别名 `paper_value`、`reported_value`、`target`） |
 | `value_text` | 论文显示原文（别名 `literal`、`display`、`reported_text`），决定小数位与半 ulp |
-| `tolerance` | `{abs, rel, mode, direction}`（别名 `tol`），缺省时用 case 默认容差 |
-| `required` | 默认 `true`；`false` 的 claim 只作参考不计入结论 |
+| `tolerance` | `{abs, rel, mode, direction}`（别名 `tol`、`pre_registered_tolerance`、`acceptance_tolerance`、`allowed_error` 等）；可写非负标量（按 `abs` 处理）；缺省时用 case 默认容差；也可把 `abs`/`rel`/`abs_tol`/`rel_tol`/`atol`/`rtol`/`mode`/`direction` 直接写在 claim 顶层 |
+| `required` | 默认 `true`；`false` 或 `optional: true` 的 claim 只作参考不计入结论 |
 | `locator` | 页码/表格/图号等；建议用 `{"page": ..., "table": ...}`，也可用字符串（别名 `location`、`evidence`、`source`） |
-| `note` | 备注（截断 240 字符） |
+| `quote`（`evidence_quote`、`excerpt`、`verbatim`、`source_text`） | 原文引用（截断 300 字符），原样进入逐条记录的 `quote` 供核查 |
+| `note` | 备注（截断 300 字符） |
 
 ### 1.3 参数条目
 
 `{name, value, unit, source, locator, scope/method, priority, note}`：`name` 与 `value` 必填；`source` 缺失或未知按 `assumption` 处理并给诊断；`value` 为标量（数字或文本）。
+
+`parameters` 写成映射时按 `name -> 规格` 确定性展开：标量值记 `{name, value}`；对象含 `value`/`val`/`reported`/`claimed`/`number`/`setting` 之一时视为单条规格；对象含 `values`/`entries`/`occurrences`/`candidates`/`sources`/`items`/`reports` 列表时逐项展开并继承 `source`、`unit`、`locator`、`note` 等元键；其余对象按键名当作来源（如 `{"paper_body": 2, "repo_config": 4}`）为每个来源生成条目。字典键按字典序处理，空对象/只有元键时仍保留单条；展开结果附诊断 `parameters_coerced`。
 
 ### 1.4 环境与材料
 
@@ -105,15 +110,17 @@
 | 键 | 内容 |
 | --- | --- |
 | `case_id` | 规范化后的 case id（始终覆盖为报告中的值） |
-| `status` | 结论标签，等同 `verdict.label` |
+| `status` / `run_status` | 结论标签，等同 `verdict.label`（`run_status` 始终写入） |
 | `verdict` | `{label, basis, conditions, counts, required_counts}` |
 | `reproduction` | 完整 report 对象（与 `report.json` 完全相等） |
 | `uncertainty` | 未匹配 claim、环境偏差、参数冲突与缺失材料清单，每项 `{kind, ref, status, cause, action}` |
 | `sources` | `[{text, locator, used_for}]`，按文本排序；无任何 locator 时回退 `case_input (no locator provided)` |
 | `change_log` | 处理步骤记录 |
 | `convergence` | 各收敛研究摘要列表（仅当底稿没有同名键时写入） |
+| `confidence` / `summary` / `limitations` | 报告的对应值（仅当底稿没有同名键时写入） |
+| `input_preserved` | 底稿中与上述报告键同名但取值不同的非空原始字段原值（如输入自带的 `status`、`verdict`、`sources`、`uncertainty`）；无冲突时不写 |
 
-原始 case（或草稿）的其余字段全部保留，包括题面自定义字段、`id`、`output_contract` 等。`verify` 会逐键核对这些字段未被删除、未被改动（`case_id` 除外）。`output_contract` 声明的字段若在底稿中缺失，会按固定映射从报告回填：`case_id`、`status`、`verdict`、`verdict_label`、`confidence`、`summary`、`claims`、`claim_results`、`comparisons`、`parameters`、`parameter_table`、`environment`、`environment_findings`、`materials`、`method_runs`、`runs`、`convergence`、`convergence_studies`、`sources`、`evidence`、`uncertainty`、`limitations`、`diagnostics`、`change_log`、`runtime`、`executed`、`report`、`reproduction`；未映射字段写 `{"status": "not_produced", "note": ...}` 占位而不伪造内容，草稿已有的字段不会被覆盖。
+原始 case（或草稿）的其余字段全部保留，包括题面自定义字段、`id`、`output_contract` 等。`status`、`verdict`、`uncertainty`、`sources`、`change_log` 用报告值覆盖；底稿已有不同的非空值时，原值转入 `input_preserved` 而非丢弃。`verify` 会逐键核对这些字段未被删除、未被改动（`case_id` 除外；覆盖键的原值须完整出现在 `input_preserved` 中）。`output_contract` 声明的字段若在底稿中缺失，会按固定映射从报告回填：`case_id`、`status`、`verdict`、`verdict_label`、`confidence`、`summary`、`claims`、`claim_results`、`comparisons`、`parameters`、`parameter_table`、`environment`、`environment_findings`、`materials`、`method_runs`、`runs`、`convergence`、`convergence_studies`、`sources`、`evidence`、`uncertainty`、`limitations`、`diagnostics`、`change_log`、`runtime`、`executed`、`report`、`reproduction`；未映射字段写 `{"status": "not_produced", "note": ...}` 占位而不伪造内容，草稿已有的字段不会被覆盖。
 
 ## 3. report.json 结构
 
@@ -149,7 +156,8 @@
 ```text
 numrepro.py [--version] inspect CASE [--json]
 numrepro.py intake INPUT OUT [--root ROOT] [--force]
-numrepro.py run CASE OUT [--result DRAFT] [--no-exec] [--no-sensitivity]
+numrepro.py run CASE OUT [--result DRAFT] [--no-exec] [--no-sensitivity] [--publish DIR]
+numrepro.py publish SRC DEST
 numrepro.py demo OUT
 numrepro.py verify CASE OUT
 numrepro.py baseline CASE
@@ -161,7 +169,8 @@ numrepro.py baseline CASE
 - 退出码 2：用法或输入错误（文件不存在、JSON 非法、`methods`/`claims`/`parameters` 形状不对、输出目录非空、`--result` 不是对象）。此时向 stdout 打印 `{error, diagnostics}` JSON，不打印堆栈。
 - 退出码 3：`verify` 未通过（输出 JSON 的 `ok: false` 与 `failure_messages`）。
 - `run`/`demo` 要求 `OUT` 不存在或为空目录；`verify` 会在临时目录重放整个流程，要求重放结果与 `report.json` 规范化后逐字节一致。
+- `run --publish DIR` 在写完输出后调用 `publish`：把 `result.json`、`report.json`、`report.md`、`convergence.csv`（存在者）复制到 `DIR`（不存在则创建，已存在则保留其中其它文件、同名覆盖）。独立的 `publish SRC DEST` 要求 `SRC/result.json` 存在，否则抛 `publish_source_missing`（退出码 2）。
 
 ## 5. verify 检查项
 
-依次登记：`files_present`、`schema_header`、`case_id_matches`、`result_object`、`result_case_id`、`input_fields_preserved`、`output_contract_fields`（题面声明了契约字段时）、`result_embeds_report`、`summary_counts`、`convergence_counts`、`convergence_table`（存在收敛研究时要求写出 `convergence.csv`）、`run_hashes`、`sources_present`、`deterministic_rerun`。失败信息覆盖：缺失输出文件（含 `convergence.csv`）、头部不匹配、case id 不一致、原始字段被删改、`result.json` 缺少 `output_contract` 字段、`result.reproduction` 与 `report.json` 不一致、计数与逐条状态不符、收敛汇总计数与研究状态不符、指标哈希不符、有 claim 但 `sources` 为空、有未匹配项但 `uncertainty` 为空、重放结果与存档不同。警告（不导致失败）：未匹配 claim 缺少 `locator_text`、`report.md` 出现 `NaN`/`Infinity` 字样。
+依次登记：`files_present`、`schema_header`、`case_id_matches`、`result_object`、`result_case_id`、`input_fields_preserved`（字段与原始 case 相同，或覆盖键的原值完整保存在 `input_preserved` 中）、`output_contract_fields`（题面声明了契约字段时）、`result_embeds_report`、`summary_counts`、`convergence_counts`、`convergence_table`（存在收敛研究时要求写出 `convergence.csv`）、`run_hashes`、`sources_present`、`deterministic_rerun`。失败信息覆盖：缺失输出文件（含 `convergence.csv`）、头部不匹配、case id 不一致、原始字段被删改、`result.json` 缺少 `output_contract` 字段、`result.reproduction` 与 `report.json` 不一致、计数与逐条状态不符、收敛汇总计数与研究状态不符、指标哈希不符、有 claim 但 `sources` 为空、有未匹配项但 `uncertainty` 为空、重放结果与存档不同。警告（不导致失败）：未匹配 claim 缺少 `locator_text`、`report.md` 出现 `NaN`/`Infinity` 字样。

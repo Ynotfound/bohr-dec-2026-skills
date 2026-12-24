@@ -257,6 +257,66 @@ def _conflict_records(entries_subset, context):
     return out
 
 
+_VALUE_KEYS = ('value', 'val', 'reported', 'claimed', 'number', 'setting')
+_LIST_KEYS = ('values', 'entries', 'occurrences', 'candidates', 'sources', 'items', 'reports')
+_META_KEYS = ('unit', 'units', 'locator', 'location', 'note', 'notes', 'scope', 'method', 'priority', 'name', 'id', 'description', 'reason')
+
+
+def coerce_entries(raw):
+    '''Turn a parameters mapping into the canonical list of provenance entries.'''
+    if not isinstance(raw, dict):
+        return raw, []
+    entries = []
+    notes = []
+
+    def add(label, value_spec, default_source=None, extra=None):
+        if isinstance(value_spec, dict):
+            item = dict(value_spec)
+        else:
+            item = {'value': value_spec}
+        item.setdefault('name', label)
+        for key, val in (extra or {}).items():
+            item.setdefault(key, val)
+        if default_source and item.get('source') is None and item.get('origin') is None:
+            item['source'] = default_source
+        entries.append(item)
+
+    for name in sorted(raw):
+        spec = raw[name]
+        label = str(name)
+        shared = {k: spec[k] for k in _META_KEYS if k in spec and k not in ('name', 'id')} if isinstance(spec, dict) else {}
+        if isinstance(spec, list):
+            for value in spec:
+                add(label, value, extra=shared)
+            notes.append('parameters mapping key %s: list expanded into %d entries' % (label, len(spec)))
+            continue
+        if isinstance(spec, dict):
+            if any(spec.get(k) is not None for k in _VALUE_KEYS):
+                add(label, spec)
+                continue
+            list_key = next((k for k in _LIST_KEYS if isinstance(spec.get(k), list)), None)
+            if list_key is not None:
+                extra = dict(shared)
+                if spec.get('source') is not None:
+                    extra['source'] = spec['source']
+                items = spec[list_key]
+                for value in items:
+                    add(label, value, extra=extra)
+                notes.append('parameters mapping key %s.%s: list expanded into %d entries' % (label, list_key, len(items)))
+                continue
+            source_items = [(k, v) for k, v in sorted(spec.items()) if k not in _META_KEYS and k not in ('source', 'origin', 'status')]
+            if not source_items:
+                add(label, spec)
+                continue
+            for src_key, value in source_items:
+                add(label, value, default_source=src_key, extra=shared)
+            notes.append('parameters mapping key %s: %d source entries expanded' % (label, len(source_items)))
+            continue
+        add(label, spec)
+    notes.append('parameters mapping coerced into %d provenance entries' % len(entries))
+    return entries, notes
+
+
 def reconcile(entries_raw, methods, required_names, aliases, priority_override):
     diags = []
     entries = []

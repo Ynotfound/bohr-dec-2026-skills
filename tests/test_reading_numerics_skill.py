@@ -321,12 +321,12 @@ class DemoAndCliTests(NumReproTestBase):
         self.assertEqual(payload['diagnostics'][0]['code'], 'io_error')
 
     def test_invalid_section_shapes_rejected(self):
-        case = self.base_case(parameters={'scale': 2})
+        case = self.base_case(parameters='oops')
         path = self.write_case(case)
         cp = self.run_cli('inspect', path)
         self.assertEqual(cp.returncode, 2)
         payload = json.loads(cp.stdout)
-        self.assertEqual(payload['diagnostics'][0]['code'], 'parameters_shape')
+        self.assertEqual(payload['diagnostics'][0]['code'], 'parameters_invalid')
         case = self.base_case(claims='none')
         path2 = self.write_case(case, name='case2.json')
         cp = self.run_cli('run', path2, self.tmp / 'out-bad')
@@ -1042,5 +1042,136 @@ class ConvergenceDirectRuleTests(unittest.TestCase):
         self.assertEqual(V.downgrade_confidence('high', [optional]), 'high')
 
 
+class InputAdaptationTests(NumReproTestBase):
+    def test_mapping_inputs_scalar_tolerance_and_quote(self):
+        case = {
+            'case_id': 'MAP-1',
+            'methods': [{'id': 'M', 'code': INLINE_SCALE, 'params': ['scale'], 'timeout': 20}],
+            'parameters': {'scale': {'paper_body': 3, 'code_default': 2}},
+            'claims': {'K1': {'method': 'M', 'metric': 'y', 'value': '6.0', 'value_text': '6.0',
+                              'tolerance': 1e-9, 'locator': 'Table 1', 'quote': 'measured y = 6.0',
+                              'pre_registered': True}},
+        }
+        path = self.write_case(case)
+        out = self.tmp / 'out-map'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['verdict']['label'], 'reproduced')
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        self.assertEqual(report['claims'][0]['quote'], 'measured y = 6.0')
+        self.assertEqual(report['claims'][0]['tolerance_source'], 'claim')
+        rec = report['parameters']['resolved_global'][0]
+        self.assertEqual((rec['value'], rec['source'], len(rec['alternatives'])), (3, 'paper_body', 1))
+        codes = [d['code'] for d in report['diagnostics']]
+        self.assertIn('claims_coerced', codes)
+        self.assertIn('parameters_coerced', codes)
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_tolerance_scalar_and_direction_aliases(self):
+        tol, diags = C.parse_tolerance(1e-9)
+        self.assertEqual(diags, [])
+        self.assertEqual((tol['abs'], tol['direction'], tol['mode']), (1e-9, 'two_sided', 'sum'))
+        tol2, diags2 = C.parse_tolerance({'atol': 1e-6, 'direction': 'upper', 'mode': 'either'})
+        self.assertEqual(diags2, [])
+        self.assertEqual((tol2['abs'], tol2['direction'], tol2['mode']), (1e-6, 'upper_bound', 'max'))
+        bad, bad_diags = C.parse_tolerance(-1)
+        self.assertIsNone(bad)
+        self.assertEqual(bad_diags[0]['code'], 'tolerance_invalid')
+        claims, _ = C.normalize_claims([{'id': 'U', 'method': 'M', 'metric': 'y', 'value': 1e-12, 'value_text': '1e-12',
+                                         'abs': 0, 'direction': 'upper'}], ['M'])
+        rec = C.evaluate_claim(claims[0], lookup_fixed(1e-15), None)
+        self.assertEqual((rec['status'], rec['direction']), ('match', 'upper_bound'))
+
+    def test_publish_into_existing_output_directory(self):
+        out = self.tmp / 'pub-src'
+        cp = self.run_cli('demo', out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        target = self.tmp / 'final-out'
+        target.mkdir()
+        (target / 'keep.txt').write_text('draft', encoding='utf-8')
+        cp2 = self.run_cli('publish', out, target)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        self.assertEqual((target / 'keep.txt').read_text('utf-8'), 'draft')
+        for name in ('result.json', 'report.json', 'report.md', 'convergence.csv'):
+            self.assertTrue((target / name).is_file(), name)
+        cp3 = self.run_cli('verify', DEMO_CASE, target)
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        cp4 = self.run_cli('publish', self.tmp / 'no-such-run', self.tmp / 'dest2')
+        self.assertEqual(cp4.returncode, 2)
+        self.assertEqual(json.loads(cp4.stdout)['diagnostics'][0]['code'], 'publish_source_missing')
+        case = self.base_case()
+        path = self.write_case(case)
+        run_out = self.tmp / 'pub-run'
+        pub = self.tmp / 'pub-dest'
+        cp5 = self.run_cli('run', path, run_out, '--publish', pub)
+        self.assertEqual(cp5.returncode, 0, cp5.stdout + cp5.stderr)
+        self.assertEqual(json.loads((pub / 'result.json').read_text('utf-8'))['verdict']['label'], 'reproduced')
+
+    def test_directory_case_recovery_and_cli_flag_interface(self):
+        pkg = self.tmp / 'pkg flags'
+        (pkg / 'methods').mkdir(parents=True)
+        source = (
+            'import argparse, json\n'
+            'def main():\n'
+            '    ap = argparse.ArgumentParser()\n'
+            '    ap.add_argument("--params", required=True)\n'
+            '    ap.add_argument("--out", required=True)\n'
+            '    args = ap.parse_args()\n'
+            '    with open(args.params, encoding="utf-8") as fh:\n'
+            '        payload = json.load(fh)\n'
+            '    scale = float((payload.get("params") or {}).get("scale", 1.0))\n'
+            '    with open(args.out, "w", encoding="utf-8") as fh:\n'
+            '        json.dump({"status": "ok", "metrics": {"y": 3.0 * scale}}, fh)\n'
+            'if __name__ == "__main__":\n'
+            '    main()\n'
+        )
+        (pkg / 'methods' / 'argm.py').write_text(source, encoding='utf-8')
+        raw = {'case_id': 'REC-1',
+               'parameters': [{'name': 'scale', 'value': 2, 'source': 'paper_body', 'locator': 'p1'}],
+               'claims': [{'id': 'K1', 'method': 'argm', 'metric': 'y', 'value': 6.0, 'value_text': '6.0',
+                           'tolerance': {'abs': 1e-9}, 'locator': 'p2'}]}
+        (pkg / 'case.json').write_text(json.dumps(raw), encoding='utf-8')
+        out = self.tmp / 'out-rec'
+        cp = self.run_cli('run', pkg, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        self.assertEqual(report['verdict']['label'], 'reproduced')
+        self.assertIn('--params', report['method_runs'][0]['command'])
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertIn('_recovery', result)
+        cp2 = self.run_cli('verify', pkg, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        intake_out = self.tmp / 'intake-rec'
+        cp3 = self.run_cli('intake', pkg, intake_out)
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        draft = json.loads((intake_out / 'case.draft.json').read_text('utf-8'))
+        self.assertEqual(draft['methods'][0]['interface'], 'cli-flags')
+        self.assertIn('--out', draft['methods'][0]['command'])
+        self.assertEqual(draft['claims'][0]['method'], 'argm')
+
+    def test_conflicting_input_fields_preserved(self):
+        case = self.base_case(status='released', sources=[{'ref': 'paper'}], verdict='placeholder')
+        path = self.write_case(case)
+        out = self.tmp / 'out-preserve'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertEqual(result['status'], 'reproduced')
+        self.assertEqual(result['run_status'], 'reproduced')
+        self.assertEqual(result['input_preserved']['status'], 'released')
+        self.assertEqual(result['input_preserved']['sources'], [{'ref': 'paper'}])
+        self.assertEqual(result['input_preserved']['verdict'], 'placeholder')
+        self.assertTrue(result['sources'])
+        self.assertIn('confidence', result)
+        self.assertIn('summary', result)
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        self.assertIn('input_fields_preserved', json.loads(cp2.stdout)['checks'])
+
+
 if __name__ == '__main__':
+    unittest.main()
     unittest.main()

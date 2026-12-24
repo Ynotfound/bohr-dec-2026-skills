@@ -23,7 +23,7 @@ MAX_HASH_BYTES = 4 * 1024 * 1024
 
 TOP_ALIASES = [
     ('methods', ['candidate_methods', 'method_list', 'candidates', 'implementations']),
-    ('claims', ['paper_claims', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'reported_metrics', 'expected_metrics', 'targets']),
+    ('claims', ['paper_claims', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'reported_metrics', 'expected_metrics', 'targets', 'reported', 'paper_values', 'claims_table']),
     ('parameters', ['parameter_entries', 'paper_parameters', 'hyperparameters', 'params']),
     ('required_params', ['required_parameter_names']),
     ('param_aliases', ['parameter_aliases']),
@@ -153,6 +153,37 @@ def _relative_method_path(abs_path, out_dir, root):
     return os.path.relpath(abs_path, root).replace(os.sep, '/')
 
 
+FLAG_PATTERN = re.compile(r'add_argument\(\s*' + Q + r'(--[A-Za-z0-9_-]+)' + Q)
+
+
+def claims_from_mapping(raw):
+    items = []
+    for key in sorted(raw):
+        spec = raw[key]
+        if isinstance(spec, dict):
+            item = dict(spec)
+            item.setdefault('id', key)
+        else:
+            item = {'id': key, 'value': spec}
+        items.append(item)
+    return items, ['claims mapping converted into %d claim entries keyed by id' % len(items)]
+
+
+def sniff_interface(text):
+    flags = FLAG_PATTERN.findall(text or '')
+    in_flag = None
+    out_flag = None
+    for flag in flags:
+        low = flag.lower()
+        if out_flag is None and any(tok in low for tok in ('out', 'result', 'metric')):
+            out_flag = flag
+        elif in_flag is None and any(tok in low for tok in ('param', 'input', 'case', 'config')):
+            in_flag = flag
+    if in_flag and out_flag and in_flag != out_flag:
+        return {'style': 'cli-flags', 'input_flag': in_flag, 'output_flag': out_flag}
+    return None
+
+
 def build_draft(raw, root, case_path, out_path=None):
     notes = []
     warnings = []
@@ -166,6 +197,12 @@ def build_draft(raw, root, case_path, out_path=None):
                 draft[canonical] = draft[name]
                 aliases_applied[canonical] = name
                 break
+    if isinstance(draft.get('parameters'), dict):
+        draft['parameters'], pnotes = P.coerce_entries(draft['parameters'])
+        notes.extend(pnotes)
+    if isinstance(draft.get('claims'), dict):
+        draft['claims'], cnotes = claims_from_mapping(draft['claims'])
+        notes.extend(cnotes)
     root = os.path.abspath(root)
     case_abs = os.path.abspath(case_path) if case_path else ''
     out_dir = os.path.dirname(os.path.abspath(out_path)) if out_path else root
@@ -226,12 +263,17 @@ def build_draft(raw, root, case_path, out_path=None):
             if rel not in existing_paths:
                 stem = os.path.splitext(os.path.basename(rel))[0]
                 mid = re.sub(r'[^A-Za-z0-9_-]+', '_', stem).strip('_') or 'method_%d' % (len(discovered_methods) + 1)
-                discovered_methods.append({
+                interface = sniff_interface(text or '')
+                spec = {
                     'id': mid, 'path': _relative_method_path(info['abs'], out_dir, root),
                     'package_path': rel,
                     'params': sniff_params(text or ''),
                     'note': 'discovered by intake from package file ' + rel,
-                })
+                }
+                if interface:
+                    spec['command'] = ['{python}', '{script}', interface['input_flag'], '{input}', interface['output_flag'], '{output}']
+                    spec['interface'] = interface['style']
+                discovered_methods.append(spec)
         if rel in material_paths:
             continue
         sha, size = _sha256_file(info['abs']) if os.path.isfile(info['abs']) else (None, 0)
@@ -290,7 +332,7 @@ def build_draft(raw, root, case_path, out_path=None):
     draft['_intake'] = {
         'source_case': os.path.basename(case_path) if case_path else '',
         'scanned_files': [info['rel'] for info in files],
-        'methods_in_draft': [{'id': m.get('id'), 'path': m.get('path'), 'params': m.get('params', [])} for m in (draft.get('methods') or []) if isinstance(m, dict)],
+        'methods_in_draft': [{'id': m.get('id'), 'path': m.get('path'), 'params': m.get('params', []), 'command': m.get('command')} for m in (draft.get('methods') or []) if isinstance(m, dict)],
         'discovered_candidate_scripts': [m.get('package_path', m['path']) for m in discovered_methods],
         'discovered_material_ids': [m['id'] for m in new_materials],
         'observed_env_filled': filled,

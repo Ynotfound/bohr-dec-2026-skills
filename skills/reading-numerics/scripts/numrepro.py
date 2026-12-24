@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 
@@ -78,14 +79,28 @@ def normalize_case(raw):
         entry['id'] = mid
         entry['params'] = [P.norm_name(x) for x in _as_string_list(U.pick(item, ['params', 'parameters', 'needs'], []))]
         methods.append(entry)
-    claims_raw = U.pick(raw, ['claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values'], [])
+    claims_raw = U.pick(raw, ['claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'reported', 'paper_values', 'claims_table'], [])
+    if isinstance(claims_raw, dict):
+        converted_claims = []
+        for key in sorted(claims_raw):
+            spec = claims_raw[key]
+            if isinstance(spec, dict):
+                item = dict(spec)
+                item.setdefault('id', key)
+            else:
+                item = {'id': key, 'value': spec}
+            converted_claims.append(item)
+        claims_raw = converted_claims
+        diags.append(U.diag('claims_coerced', 'claims mapping was converted to a list of claim objects keyed by id'))
     if claims_raw is None:
         claims_raw = []
     if not isinstance(claims_raw, list):
         raise U.NumReproError('claims must be a list', [U.diag('claims_invalid', 'claims section must be a list of claim objects')])
-    params_raw = U.pick(raw, ['parameters', 'params', 'hyperparameters', 'parameter_entries', 'paper_parameters'], [])
+    params_raw = U.pick(raw, ['parameters', 'params', 'hyperparameters', 'parameter_entries', 'paper_parameters', 'param_entries'], [])
     if isinstance(params_raw, dict):
-        raise U.NumReproError('parameters must keep provenance', [U.diag('parameters_shape', 'parameters is an object; expected a list of {name, value, unit, source, locator} entries so provenance is not lost')])
+        params_raw, pnotes = P.coerce_entries(params_raw)
+        for note in pnotes:
+            diags.append(U.diag('parameters_coerced', note, 'parameters'))
     if not isinstance(params_raw, list):
         raise U.NumReproError('parameters must be a list', [U.diag('parameters_invalid', 'parameters section must be a list of entries')])
     alias_map = {}
@@ -630,15 +645,30 @@ def write_outputs(report, original_raw, outdir, base_result_path=None):
         result = copy.deepcopy(base)
     elif isinstance(original_raw, dict):
         result = copy.deepcopy(original_raw)
+    preserved = dict(result['input_preserved']) if isinstance(result.get('input_preserved'), dict) else {}
+    label = report['verdict']['label']
+
+    def own(key, value):
+        current = result.get(key)
+        if key in result and current != value and current not in (None, '', [], {}) and key not in ('reproduction', 'change_log'):
+            preserved.setdefault(key, current)
+        result[key] = value
+
     result['case_id'] = report['case_id']
-    result['status'] = report['verdict']['label']
-    result['verdict'] = report['verdict']
-    result['reproduction'] = report
-    result['uncertainty'] = report['uncertainty']
-    result['sources'] = report['sources']
-    result['change_log'] = report['change_log']
+    own('status', label)
+    result['run_status'] = label
+    own('verdict', report['verdict'])
+    own('reproduction', report)
+    own('uncertainty', report['uncertainty'])
+    own('sources', report['sources'])
+    own('change_log', report['change_log'])
     if 'convergence' not in result:
         result['convergence'] = report.get('convergence') or []
+    for extra_key, extra_value in (('confidence', report['confidence']), ('summary', report['summary']), ('limitations', report['limitations'])):
+        if extra_key not in result:
+            result[extra_key] = extra_value
+    if preserved:
+        result['input_preserved'] = preserved
     for field in (report.get('contract') or {}).get('fields', []):
         if field in result:
             continue
@@ -660,18 +690,42 @@ def write_outputs(report, original_raw, outdir, base_result_path=None):
     return report_path, result_path, md_path
 
 
+def _resolve_case(path):
+    if os.path.isdir(path):
+        names = sorted(os.listdir(path))
+        pick = 'case.json' if 'case.json' in names else next((n for n in names if n.lower().endswith('.json')), None)
+        if pick is None:
+            raise U.NumReproError('no case JSON found in input directory', [U.diag('case_json_missing', 'input directory has no case.json or other top-level .json file')])
+        return os.path.join(path, pick)
+    return path
+
+
+def _prepare_raw(raw, case_path):
+    if isinstance(raw, dict) and not U.pick(raw, ['methods', 'candidates', 'implementations', 'candidate_methods', 'method_list']):
+        case_dir = os.path.dirname(os.path.abspath(case_path))
+        try:
+            draft, dsummary = I.build_draft(raw, case_dir, case_path, None)
+        except Exception:
+            draft, dsummary = raw, None
+        if dsummary and dsummary.get('methods'):
+            draft['_recovery'] = {'note': 'no methods section in the case; candidate scripts were discovered in the same package directory', 'methods': dsummary.get('discovered_candidate_scripts')}
+            return draft
+    return raw
+
+
 def cmd_inspect(args):
-    raw = U.load_json(args.case, 'case file')
+    case_path = _resolve_case(args.case)
+    raw = U.load_json(case_path, 'case file')
     if not isinstance(raw, dict):
         raise U.NumReproError('case file must contain a JSON object', [U.diag('case_not_object', 'top-level JSON must be an object')])
     norm = normalize_case(raw)
-    known = {'case_id', 'id', 'input_id', 'methods', 'candidates', 'implementations', 'candidate_methods', 'method_list', 'claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'parameters', 'params', 'hyperparameters', 'parameter_entries', 'paper_parameters', 'required_params', 'param_aliases', 'tolerance_policy', 'tolerances', 'default_tolerance', 'environment', 'env', 'materials', 'source_priority', 'audit_expected', 'output_contract', 'contract'}
+    known = {'case_id', 'id', 'input_id', 'methods', 'candidates', 'implementations', 'candidate_methods', 'method_list', 'claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'reported', 'paper_values', 'claims_table', 'parameters', 'params', 'hyperparameters', 'parameter_entries', 'paper_parameters', 'param_entries', 'required_params', 'param_aliases', 'tolerance_policy', 'tolerances', 'default_tolerance', 'environment', 'env', 'materials', 'source_priority', 'audit_expected', 'output_contract', 'contract'}
     unknown = sorted(k for k in raw if k not in known)
     methods_view = [{'id': m['id'], 'path': m.get('path') or m.get('script') or m.get('entry') or ('inline' if m.get('code') is not None else None), 'command': bool(m.get('command')), 'params': m.get('params', [])} for m in norm['methods']]
     env_required = norm['env'].get('required', {}) if isinstance(norm['env'], dict) else {}
     env_count = len(env_required) if isinstance(env_required, (dict, list)) else 0
     summary = {
-        'case_id': norm['case_id'], 'case_file': os.path.basename(args.case),
+        'case_id': norm['case_id'], 'case_file': os.path.basename(case_path),
         'methods': len(norm['methods']), 'method_list': methods_view,
         'claims': len(norm['claims_raw']), 'parameter_entries': len(norm['params_raw']),
         'required_params': norm['required_names'], 'tolerance_default': norm['tol_default'] is not None,
@@ -699,15 +753,19 @@ def cmd_inspect(args):
 
 
 def cmd_run(args):
-    raw = U.load_json(args.case, 'case file')
+    case_path = _resolve_case(args.case)
+    raw = _prepare_raw(U.load_json(case_path, 'case file'), case_path)
     outdir = args.out
     if os.path.exists(outdir) and os.listdir(outdir):
         raise U.NumReproError('output directory is not empty', [U.diag('outdir_not_empty', 'choose a new or empty output directory: ' + outdir)])
-    norm, report = execute_pipeline(raw, args.case, outdir, do_exec=not args.no_exec, sensitivity=not args.no_sensitivity)
+    norm, report = execute_pipeline(raw, case_path, outdir, do_exec=not args.no_exec, sensitivity=not args.no_sensitivity)
     write_outputs(report, raw, outdir, args.result)
     print('verdict: %s (confidence: %s)' % (report['verdict']['label'], report['confidence']))
     print('summary: ' + U.canonical_json(report['summary'], pretty=False))
     print('wrote report.json, result.json, report.md in ' + outdir)
+    if getattr(args, 'publish', None):
+        copied = publish_outputs(outdir, args.publish)
+        print('published ' + ', '.join(copied) + ' in ' + args.publish)
     return 0
 
 
@@ -749,7 +807,8 @@ def cmd_verify(args):
     warnings = []
     checks = []
     try:
-        raw = U.load_json(args.case, 'case file')
+        case_path = _resolve_case(args.case)
+        raw = U.load_json(case_path, 'case file')
     except U.NumReproError as exc:
         print(U.canonical_json({'ok': False, 'checks': [], 'failure_messages': [exc.message] + [d['message'] for d in exc.diagnostics], 'warnings': []}, pretty=True))
         return 3
@@ -789,7 +848,8 @@ def cmd_verify(args):
             checks.append('result_case_id')
         if isinstance(raw, dict):
             missing_keys = sorted(k for k in raw if k not in result)
-            changed = sorted(k for k in raw if k in result and k != 'case_id' and result.get(k) != raw.get(k))
+            preserved = result.get('input_preserved') if isinstance(result.get('input_preserved'), dict) else {}
+            changed = sorted(k for k in raw if k in result and k != 'case_id' and result.get(k) != raw.get(k) and preserved.get(k) != raw.get(k))
             if missing_keys:
                 failures.append('result.json dropped original case fields: ' + ', '.join(missing_keys))
             if changed:
@@ -877,7 +937,8 @@ def cmd_verify(args):
         failures.append('report.json is missing claims, parameters or method_runs')
     try:
         with tempfile.TemporaryDirectory(prefix='numrepro-verify-') as tmp:
-            _norm, fresh = execute_pipeline(raw, args.case, tmp, do_exec=bool(report.get('executed')), sensitivity=True)
+            prepared = _prepare_raw(raw, case_path)
+            _norm, fresh = execute_pipeline(prepared, case_path, tmp, do_exec=bool(report.get('executed')), sensitivity=True)
         if U.canonical_json(fresh, pretty=True) != U.canonical_json(report, pretty=True):
             failures.append('rerun produced a different report (non-deterministic output or stale report)')
         else:
@@ -993,6 +1054,28 @@ def cmd_intake(args):
     return 0
 
 
+PUBLISH_FILES = ('result.json', 'report.json', 'report.md', 'convergence.csv')
+
+
+def publish_outputs(srcdir, dest):
+    os.makedirs(dest, exist_ok=True)
+    copied = []
+    for name in PUBLISH_FILES:
+        src = os.path.join(srcdir, name)
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(dest, name))
+            copied.append(name)
+    return copied
+
+
+def cmd_publish(args):
+    if not os.path.isfile(os.path.join(args.source, 'result.json')):
+        raise U.NumReproError('publish source has no result.json', [U.diag('publish_source_missing', 'run or demo into a fresh directory first, then publish that directory')])
+    copied = publish_outputs(args.source, args.dest)
+    print('published ' + ', '.join(copied) + ' in ' + args.dest)
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='numrepro', description='Run candidate numerical methods and validate paper claims against pre-registered tolerances.')
     parser.add_argument('--version', action='version', version='%(prog)s ' + U.VERSION)
@@ -1006,6 +1089,7 @@ def build_parser():
     p_run.add_argument('--result', default=None, help='existing draft result.json to augment while preserving contract fields')
     p_run.add_argument('--no-exec', action='store_true', help='skip candidate execution (static reconciliation only)')
     p_run.add_argument('--no-sensitivity', action='store_true', help='skip counterfactual reruns for conflicted parameters')
+    p_run.add_argument('--publish', default=None, help='also copy result.json/report.json/report.md/convergence.csv into this directory, e.g. the final output directory required by the task')
     p_demo = sub.add_parser('demo', help='run the synthetic demo case shipped in assets/')
     p_demo.add_argument('out')
     p_verify = sub.add_parser('verify', help='recompute and verify outputs written by run/demo')
@@ -1018,6 +1102,9 @@ def build_parser():
     p_intake.add_argument('out', help='directory for the generated case.draft.json')
     p_intake.add_argument('--root', default=None, help='package root to scan (default: input dir or case file dir)')
     p_intake.add_argument('--force', action='store_true', help='overwrite an existing draft in a non-empty output directory')
+    p_pub = sub.add_parser('publish', help='copy result.json/report.json/report.md/convergence.csv from a finished run into a target directory')
+    p_pub.add_argument('source', help='output directory written by run or demo')
+    p_pub.add_argument('dest', help='target directory, e.g. the final output directory required by the task')
     return parser
 
 
@@ -1027,7 +1114,7 @@ def main(argv=None):
     if not args.command:
         parser.print_help()
         return 2
-    handlers = {'inspect': cmd_inspect, 'run': cmd_run, 'demo': cmd_demo, 'verify': cmd_verify, 'baseline': cmd_baseline, 'intake': cmd_intake}
+    handlers = {'inspect': cmd_inspect, 'run': cmd_run, 'demo': cmd_demo, 'verify': cmd_verify, 'baseline': cmd_baseline, 'intake': cmd_intake, 'publish': cmd_publish}
     try:
         return handlers[args.command](args)
     except U.NumReproError as exc:

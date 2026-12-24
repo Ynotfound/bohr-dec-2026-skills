@@ -9,6 +9,7 @@
 - 参数名归一：转小写，非字母数字字符替换为 `_`，合并重复 `_`，去首尾 `_`。
 - case 可提供 `param_aliases`（如 `{"timeout": "timeout_s"}`），在归一并判定来源之前应用，用来把同一量的不同写法合并。
 - 每个条目必须带 `name`、`value`；`source`、`locator`、`unit`、`scope`/`method`、`priority`、`note` 可选。`value` 为对象或数组时记诊断 `param_value_unsupported` 并跳过该条。
+- `parameters` 写成映射时由 `np_params.coerce_entries` 展开（字典键按字典序）：标量值 → `{name, value}`；对象含 `value`/`val`/`reported`/`claimed`/`number`/`setting` → 单条规格；含 `values`/`entries`/`occurrences`/`candidates`/`sources`/`items`/`reports` 列表 → 逐项展开并继承 `source`、`unit`、`locator`、`note` 等元键；其余对象按键名当来源（如 `{"paper_body": 2, "repo_config": 4}`）逐来源生成条目。空对象或只有元键时保留单条；展开结果参与正常的优先级与冲突判定，并记诊断 `parameters_coerced`。
 
 ### 1.2 来源优先级与分类
 
@@ -54,16 +55,19 @@
 
 ### 2.1 声称值录入
 
-- claim 字段别名：`id`/`claim_id`；`method`/`method_id`/`candidate`；`metric`/`name`/`key`/`quantity`；`value`/`paper_value`/`reported_value`/`target`；`value_text`/`literal`/`display`/`reported_text`；`tolerance`/`tol`；`locator`/`location`/`evidence`/`source`；`required` 默认 true。
+- claim 字段别名：`id`/`claim_id`；`method`/`method_id`/`candidate`；`metric`/`name`/`key`/`quantity`；`value`/`paper_value`/`reported_value`/`target`/`reported`/`claimed_value`；`value_text`/`literal`/`display`/`reported_text`/`printed`/`displayed`；`tolerance`/`tol`/`pre_registered_tolerance`/`preregistered_tolerance`/`acceptance_tolerance`/`tolerance_preregistered`/`allowed_error`/`acceptance`；`locator`/`location`/`evidence`/`source`；`quote`/`evidence_quote`/`excerpt`/`verbatim`/`source_text`（原文引用，清洗并截断 300 字符，保留在逐条记录的 `quote`）；`required` 默认 true（`optional: true` 或 `required: "false"` 视为 false）。
+- `claims` 写成映射时按 `id -> 值/对象` 展开（值非对象视为 `{id, value}`），整份输入仍保留原映射；数值缺省或非法时按原规则落 `invalid_claim`。
+- 容差可按非负标量给出（记作 `{abs: 标量}`）；claim 未带容差时，可用顶层 `abs`/`rel`/`abs_tol`/`rel_tol`/`atol`/`rtol`/`mode`/`direction` 拼出容差。
 - 声称值必须是有限数值（整数、浮点或可解析的十进制字符串）。无法解析时状态 `invalid_claim`，原因 `paper_value_not_numeric`；保留原文本作证据，不猜测数字。
 - 缺少 `id` 时自动生成 `<method>::<metric>`；重复 id 依次加后缀 `#2`、`#3`。
 - `value_text` 决定显示的十进制位数：如 `"0.1839072"` 表示 7 位小数，半 ulp = `5e-8`；科学计数法 `"1e-12"` 最后一位单位为 `1e-12`，半 ulp = `5e-13`。
 
 ### 2.2 容差解析
 
-- `abs`（别名 `abs_tol`/`absolute`，默认 0）与 `rel`（别名 `rel_tol`/`relative`，默认 0）必须是非负有限数。
-- `mode`：`sum`（默认，`abs + rel*|ref|`）或 `max`（`max(abs, rel*|ref|)`）。
-- `direction`：`two_sided`（默认）、`upper_bound`、`lower_bound`；可在 claim 或其 tolerance 内给出，或用 case 的 `tolerance_policy.direction` 作为默认。
+- 非负有限标量（数字或十进制字符串）等价于 `{abs: 标量}`；负标量或不可解析标量 → `tolerance_invalid`。
+- `abs`（别名 `abs_tol`/`atol`/`absolute`/`abs_error`/`absolute_error`，默认 0）与 `rel`（别名 `rel_tol`/`rtol`/`relative`/`rel_error`/`relative_error`，默认 0）必须是非负有限数。
+- `mode`：`sum`（默认，`abs + rel*|ref|`；别名 `additive`/`combined`）或 `max`（`max(abs, rel*|ref|)`；别名 `either`/`or`）。
+- `direction`：`two_sided`（默认）、`upper_bound`、`lower_bound`；可在 claim 或其 tolerance 内给出（别名 `bound`/`relation`），或用 case 的 `tolerance_policy.direction` 作为默认。取值别名：`abs`/`absolute`/`symmetric`/`both`/`exact`/`equal`/`==` → `two_sided`；`upper`/`upper-bound`/`upperbound`/`at_most`/`le`/`<=`/`max` → `upper_bound`；`lower`/`lower-bound`/`lowerbound`/`at_least`/`ge`/`>=` → `lower_bound`。
 - 容差来源：claim 自带 → `claim`；否则用 `tolerance_policy.default` → `policy`；都没有 → `tolerance_missing`（原因 `tolerance_not_preregistered`）。
 - 非法容差（负数、非法 mode/direction、非对象）→ `tolerance_invalid`（原因 `invalid_tolerance`），并附诊断 `tolerance_invalid`。
 
@@ -186,5 +190,7 @@
 - 别名映射（仅当主键不存在时使用，原键仍保留在草稿中）：`candidate_methods`/`method_list`/`candidates`/`implementations` → `methods`；`paper_claims`/`reported_results`/`reported_values`/`paper_results`/`table_values`/`reported_metrics`/`expected_metrics`/`targets` → `claims`；`parameter_entries`/`paper_parameters`/`params`/`hyperparameters` → `parameters`；`required_parameter_names` → `required_params`；`parameter_aliases` → `param_aliases`；`tolerances`/`default_tolerance`/`tolerance_default` → `tolerance_policy`；`env`/`runtime_environment` → `environment`；`files`/`artifacts`/`resources`/`inputs` → `materials`；`convergence_studies`/`grid_studies`/`studies`/`step_studies` → `convergence`；`source_ranks` → `source_priority`；`expected_audit` → `audit_expected`；`contract`/`output_requirements` → `output_contract`；`caseId` → `case_id`。
 - 扫描规则：`os.walk` 输入包根（默认输入目录或 case 文件所在目录），跳过隐藏文件/目录（`.` 开头）、`__pycache__`、`node_modules`、符号链接与 case 文件自身，按名称排序累计最多 200 个文件，超出时停止并在 `warnings` 记录；对每个文件生成 `materials` 条目 `{id, kind, status: "provided", blocking: false, path, sha256, bytes, locator: {source: "input package", path}, note}`（`note` 为首行非空文本摘录；超过 4 MiB 的文件 `sha256` 为空串、只记字节数；已出现的同路径不重复登记）；`kind` 按扩展名映射为 `code`/`document`/`paper_or_document`/`table_or_data`/`config_or_data`/`config`/`notebook`/`log`/`file`。
 - 候选脚本探测：`.py` 文件中同时出现（`__main__` 或 `def main`）、`json`、（`sys.argv` 或 `argparse`）、（`metrics` 或 `output`）的视为候选方法；方法 `path` 为相对草稿输出目录的路径（跨目录时可能以 `../` 开头，另存包内相对路径 `package_path`），`id` 取文件名主干，`params` 用正则嗅探 `params.get("name")` / `params["name"]` / `payload.get("params", ...).get("name")` 形式读取的参数名（最多 12 个）。仅当原 case 未声明 `methods` 时才用探测结果填充 `methods`。
+- 接口嗅探：候选中匹配 `add_argument('--flag')` 的旗标里，名称含 `out`/`result`/`metric` 的取作输出旗标、含 `param`/`input`/`case`/`config` 的取作输入旗标；两者不同且都存在时，方法规格写入 `interface: "cli-flags"` 与 `command: ["{python}", "{script}", <输入旗标>, "{input}", <输出旗标>, "{output}"]`，`_intake.methods_in_draft` 同步记录 `command`。
+- 草稿构建时 `claims` 映射由 `claims_from_mapping` 转成条目，`parameters` 映射由 `np_params.coerce_entries` 展开；`run` 阶段对未先跑 `intake` 的原始输入也会做同样归一，并在 `diagnostics` 记 `claims_coerced`/`parameters_coerced`。
 - 补全 `environment.observed`（`python`、`implementation`、`platform`、`float_mode`，仅在缺失或为空时写入），保留已有 `required`；没有 claims 时写入提醒性 `notes`；草稿生成后必须人工核对 `_intake` 块（`source_case`、`scanned_files`、`methods_in_draft`、`discovered_candidate_scripts`、`discovered_material_ids`、`observed_env_filled`、`aliases_applied`、`notes`、`warnings`）再用于 `run`。
 - 诊断：输入不存在或输入目录无 JSON 抛 `NumReproError`（退出码 2，`input_missing`/`case_json_missing`）；输出路径是文件抛 `intake_out_invalid`；非空输出目录未加 `--force` 抛 `intake_out_exists`。

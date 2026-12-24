@@ -1035,6 +1035,53 @@ def _is_field_name(k):
     return all(ord(c) > 0x2E80 or c.isalnum() or c in '_.-[]*?' for c in k)
 
 
+_DESC_NAME_KEYS = ('name', 'field', 'key', 'fieldname', '字段', '字段名', '名称')
+_DESC_META = _norm_keys(['description', 'desc', 'type', 'types', 'required', 'optional', 'items', 'enum', 'format',
+                         'default', 'example', 'examples', 'note', 'notes', 'title', 'label', 'kind', 'schema',
+                         'pattern', 'nullable', 'unit', 'role', '说明', '描述', '类型', '是否必需', '必填', '可选',
+                         '备注', '默认值', '示例', '标题'])
+_DESC_STRUCT = (REQUIRED_LIST_KEYS | CONTRACT_FILE_KEYS | CONTRACT_PROSE_KEYS
+                | (CONTRACT_WRAPPERS - set(['properties'])))
+_DESC_TYPE_WORDS = _norm_keys(['string', 'str', 'text', 'object', 'array', 'list', 'integer', 'int', 'number',
+                               'float', 'boolean', 'bool', 'null', 'none', 'any', 'dict', 'map', 'json',
+                               '字符串', '文本', '对象', '数组', '列表', '整数', '浮点数', '数字', '布尔', '布尔值'])
+_DESC_STRONG = _norm_keys(['type', 'types', 'required', 'optional', 'items', 'enum', 'default', 'example', 'examples',
+                           'pattern', 'nullable', 'unit', 'role', '类型', '是否必需', '必填', '可选', '默认值', '示例'])
+
+
+def _descriptor_name(d, weak=False):
+    if not isinstance(d, dict):
+        return None
+    norm = {}
+    for k, v in d.items():
+        norm.setdefault(_key(k), v)
+    for k, v in d.items():
+        kk = _key(k)
+        if kk in _DESC_NAME_KEYS:
+            continue
+        if kk == 'properties' and isinstance(v, dict):
+            continue
+        if kk in _DESC_STRUCT:
+            if kk in _DESC_META and not isinstance(v, (list, dict)):
+                continue
+            return None
+    for nk in _DESC_NAME_KEYS:
+        if nk not in norm:
+            continue
+        val = norm[nk]
+        if not isinstance(val, str):
+            continue
+        sv = val.strip()
+        if not sv or len(sv) > 80 or not (_is_field_name(sv) or _looks_like_file(sv)):
+            continue
+        if _key(sv) in _DESC_TYPE_WORDS:
+            continue
+        others = [_key(k) for k in d if _key(k) != nk]
+        if len(d) == 1 or any(kk in _DESC_STRONG for kk in others) or (weak and any(kk in _DESC_META for kk in others)):
+            return sv
+    return None
+
+
 def parse_contract(case):
     found = next(_iter_keyed(case, CONTRACT_KEYS), None)
     if found is None:
@@ -1100,7 +1147,7 @@ def parse_contract(case):
                     if not got and _looks_like_file(kk):
                         add_file(kk)
 
-    def add_required_value(v, depth):
+    def add_required_value(v, depth, from_list=False):
         if depth > 5:
             return
         if isinstance(v, str):
@@ -1119,8 +1166,15 @@ def parse_contract(case):
                 add_prose(sv)
         elif isinstance(v, (list, tuple)):
             for it in v:
-                add_required_value(it, depth + 1)
+                add_required_value(it, depth + 1, True)
         elif isinstance(v, dict):
+            dn = _descriptor_name(v, weak=from_list)
+            if dn is not None:
+                if _looks_like_file(dn):
+                    add_file(dn)
+                else:
+                    add(dn)
+                return
             for kk, vv in v.items():
                 ks = str(kk)
                 if _looks_like_file(ks):
@@ -1130,7 +1184,7 @@ def parse_contract(case):
                 if isinstance(vv, str) and len(vv.strip()) > 30:
                     add_prose(vv)
 
-    def walk_spec(o, depth=0):
+    def walk_spec(o, depth=0, from_list=False):
         if depth > 4:
             return
         if isinstance(o, str):
@@ -1143,9 +1197,16 @@ def parse_contract(case):
             return
         if isinstance(o, list):
             for it in o:
-                walk_spec(it, depth + 1)
+                walk_spec(it, depth + 1, True)
             return
         if isinstance(o, dict):
+            dn = _descriptor_name(o, weak=from_list)
+            if dn is not None:
+                if _looks_like_file(dn):
+                    add_file(dn)
+                else:
+                    add(dn)
+                return
             for k, v in o.items():
                 if _key(k) in CONTRACT_FILE_KEYS:
                     add_files_value(v, depth)
@@ -1174,12 +1235,21 @@ def parse_contract(case):
             if done_required or wrappers:
                 for k, v in o.items():
                     kk = _key(k)
-                    if '.' in str(k) and _is_field_name(k) and kk not in CONTRACT_META and kk not in CONTRACT_FILE_KEYS:
+                    if kk in CONTRACT_META or kk in CONTRACT_FILE_KEYS:
+                        continue
+                    if _looks_like_file(k):
+                        add_file(str(k))
+                    elif '.' in str(k) and _is_field_name(k):
                         add(str(k).strip())
                 return
             for k, v in o.items():
                 kk = _key(k)
-                if kk in CONTRACT_META or kk in CONTRACT_FILE_KEYS or k.startswith('_') or kk in CONTRACT_WRAPPERS:
+                if kk in CONTRACT_META or k.startswith('_') or kk in CONTRACT_WRAPPERS:
+                    continue
+                if kk in CONTRACT_FILE_KEYS:
+                    continue
+                if _looks_like_file(k):
+                    add_file(str(k))
                     continue
                 if _is_field_name(k):
                     if isinstance(v, str) and len(v) > 40 and (' ' in v or '，' in v):

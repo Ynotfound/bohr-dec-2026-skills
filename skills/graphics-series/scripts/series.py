@@ -358,7 +358,8 @@ def style_raw_from_case(case):
                 if kk == ck or kk in merged_keys:
                     continue
                 if kk in gs_style.STYLE_TEXT_KEYS or any(h in kk for h in gs_style.STYLE_TEXT_HINTS):
-                    if isinstance(v, (str, list, tuple)) or (isinstance(v, dict) and any(
+                    str_list = isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v)
+                    if isinstance(v, str) or str_list or (isinstance(v, dict) and any(
                             h in kk for h in ('style', '样式', '风格', '视觉', '配色', '规范', 'requirements'))):
                         merged[k] = v
             return merged

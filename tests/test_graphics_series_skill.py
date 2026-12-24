@@ -1062,6 +1062,35 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
             'required_files': ['result.json', 'figures/<figure_id>.svg']}})
         self.assertEqual(p4['required'], ['case_id', 'figures[*].id', 'figures[0].id', 'figures[*].objects[*].id'])
         self.assertEqual(p4['files'], ['result.json', 'figures/<figure_id>.svg'])
+        p5 = gs_case.parse_contract({'output_contract': {
+            'required_fields': [
+                {'name': 'case_id', 'type': 'string', 'description': 'unique case identifier'},
+                {'field': 'figures', 'required': True},
+                {'key': 'summary.total_figures', 'type': 'integer'},
+                {'字段': 'custom_report', '说明': 'extra report'},
+                {'name': 'style_config', 'type': 'object',
+                 'items': {'name': 'nested_item', 'type': 'string'}}],
+            'required_files': [{'name': 'result.json', 'description': 'main result'},
+                               {'name': 'figures/*.svg', 'description': 'figures'}]}})
+        self.assertEqual(p5['required'],
+                         ['case_id', 'figures', 'summary.total_figures', 'custom_report', 'style_config'])
+        self.assertEqual(p5['files'], ['result.json', 'figures/*.svg'])
+        p6 = gs_case.parse_contract({'output_contract': [
+            {'name': 'case_id', 'type': 'string', 'description': 'unique id'},
+            {'name': 'figures', 'type': 'array', 'description': 'per figure entries'}]})
+        self.assertEqual(p6['required'], ['case_id', 'figures'])
+        p7 = gs_case.parse_contract({'output_contract': {
+            'result.json': 'main result', 'figures/*.svg': 'figure svgs', 'custom_field': 'string'}})
+        self.assertEqual(p7['required'], ['custom_field'])
+        self.assertEqual(p7['files'], ['result.json', 'figures/*.svg'])
+        p8 = gs_case.parse_contract({'output_contract': {'required_fields': {
+            'name': 'string', 'type': 'string', 'custom_total': 'count of custom entries'}}})
+        self.assertEqual(p8['required'], ['name', 'type', 'custom_total'])
+        p9 = gs_case.parse_contract({'output_contract': {
+            'name': 'Output Contract', 'description': 'deliverables', 'required_fields': ['case_id', 'figures']}})
+        self.assertEqual(p9['required'], ['case_id', 'figures'])
+        p9b = gs_case.parse_contract({'output_contract': {'name': 'contract', 'description': 'deliverables'}})
+        self.assertEqual(p9b['required'], [])
         case, style, scene, mapping = demo_parts()
         with tempfile.TemporaryDirectory() as t:
             manifest = gs_scene.render_dir(scene, style, mapping, t, png='none')
@@ -1092,6 +1121,25 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
             self.assertEqual(res2['status'], 'partial')
             self.assertIsInstance(res2['status'], str)
             json.dumps(res2, ensure_ascii=False)
+        p10 = gs_case.parse_contract({'output_contract': {'required_fields': [
+            {'name': 'case_id', 'type': 'string', 'description': 'unique case identifier'},
+            {'name': 'style_config', 'type': 'object', 'description': 'reusable style config'},
+            {'name': 'custom_palette_report', 'type': 'object', 'description': 'extra report'}]}})
+        self.assertEqual(p10['required'], ['case_id', 'style_config', 'custom_palette_report'])
+        with tempfile.TemporaryDirectory() as t:
+            manifest2 = gs_scene.render_dir(scene, style, mapping, t, png='none')
+            ver2 = gs_verify.verify_output(t, scene, style, mapping, require_png=False)
+            res3 = gs_result.build_result(scene, style, mapping, ver2, manifest2, contract=p10)
+            self.assertIn('custom_palette_report', res3)
+            self.assertIsInstance(res3['custom_palette_report'], dict)
+            self.assertIn('palette', res3['custom_palette_report'])
+            for bogus in ('name', 'type', 'description'):
+                self.assertNotIn(bogus, res3)
+            self.assertEqual(res3['contract']['required'], ['case_id', 'style_config', 'custom_palette_report'])
+            self.assertEqual(res3['contract']['missing'], [])
+            self.assertEqual(res3['contract']['unfilled'], [])
+            self.assertEqual(res3['status'], 'completed')
+            json.dumps(res3, ensure_ascii=False)
 
     def test_35_text_sanitization_and_grid_fit(self):
         case = demo_case()
@@ -1130,6 +1178,35 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
             gmeta = [f for f in manifest['figures'] if f['figure_id'] == 'grid-fig'][0]
             self.assertTrue(any(('tightened' in w or 'clamped' in w or 'shrunk' in w)
                                 for w in gmeta.get('warnings') or []))
+        vcase = demo_case()
+        vcase['case_id'] = 'vertical-5'
+        vcase['assets'] = [{'id': 'a1', 'name': '光源', 'icon_hint': 'laser', 'count': 12}]
+        vcase['figures'] = [{'id': 'vert-fig', 'title': 'Vertical Five', 'caption': 'vertical flow',
+                             'layout': {'type': 'row', 'direction': 'tb'},
+                             'objects': [{'id': 'v%d' % i, 'label': 'Step %d' % i, 'asset': 'a1'} for i in range(5)]}]
+        vstyle = series.build_style_from_case(vcase)
+        vscene = gs_case.adopt_case(vcase)
+        vmap = gs_case.match_assets(vscene, vstyle)
+        with tempfile.TemporaryDirectory() as tv:
+            vmanifest = gs_scene.render_dir(vscene, vstyle, vmap, tv, png='none')
+            vmeta = [f for f in vmanifest['figures'] if f['figure_id'] == 'vert-fig'][0]
+            vwarn = vmeta.get('warnings') or []
+            self.assertFalse(any('clamped' in w for w in vwarn), vwarn)
+            self.assertTrue(any('tightened' in w for w in vwarn), vwarn)
+            vroot = ET.parse(os.path.join(tv, 'figures', 'vert-fig.svg')).getroot()
+            vtiles = [e for e in vroot.iter() if 'gs-tile' in (e.get('class') or '')]
+            self.assertEqual(len(vtiles), 5)
+            vy = []
+            for e in vtiles:
+                x, y, w, h = float(e.get('x')), float(e.get('y')), float(e.get('width')), float(e.get('height'))
+                self.assertGreaterEqual(x, 0.0)
+                self.assertGreaterEqual(y, 0.0)
+                self.assertLessEqual(y + h, 540.0 + 0.01)
+                self.assertAlmostEqual(x, float(vtiles[0].get('x')), places=3)
+                self.assertAlmostEqual(w, float(vtiles[0].get('width')), places=3)
+                vy.append(y)
+            self.assertEqual(vy, sorted(vy))
+            self.assertEqual(len(set(round(y, 3) for y in vy)), 5)
 
 
     def test_36_prose_style_merge_warnings_and_icons(self):
@@ -1172,6 +1249,19 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
         self.assertEqual(st['palette_slots'], ['primary', 'secondary', 'accent'])
         self.assertEqual(st['sources'].get('font.size_title'), 'style_notes.font.size_title')
         self.assertEqual(st['sources'].get('palette_slots'), 'style_notes.palette_slots')
+        case2 = {'case_id': 'merge-02', 'style_requirements': {'font': {'family': 'Noto Sans SC'}},
+                 'style_reference_figures': [{'name': 'ref1', 'palette': {'primary': '#111111'}}],
+                 'style_text_list': ['字体 Arial', '标题 26px'], 'style_notes': '标签 18px'}
+        raw2 = series.style_raw_from_case(case2)
+        self.assertNotIn('style_reference_figures', raw2)
+        self.assertEqual(raw2.get('style_text_list'), ['字体 Arial', '标题 26px'])
+        st2 = series.build_style_from_case(case2, use_reference=False)
+        self.assertNotEqual(st2['palette']['primary'], '#111111')
+        self.assertEqual(st2['font']['family'], 'Noto Sans SC')
+        self.assertEqual(st2['font']['size_title'], 26)
+        self.assertEqual(st2['font']['size_label'], 18)
+        self.assertEqual(st2['sources'].get('font.size_title'), 'style_text_list[1].font.size_title')
+        self.assertEqual(st2['sources'].get('font.size_label'), 'style_notes.font.size_label')
         w = gs_case.adopt_case({'case_id': 'warn-01', 'assets': [{'id': 'a1', 'name': '光源'}],
                                 'figures': [{'id': 'raster-empty', 'title': 'R', 'source': 'diagram.png'},
                                             {'id': 'plain-empty', 'title': 'E'},

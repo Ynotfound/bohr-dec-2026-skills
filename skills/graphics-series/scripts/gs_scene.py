@@ -362,8 +362,8 @@ def build_figure(scene, style, mapping, fig, drift_index=None):
                     per_row = 5
                     rows = 1 if n <= per_row else int(math.ceil(n / float(per_row)))
                     cols = int(math.ceil(n / float(rows)))
-            max_cols = max(1, int((cw + 8.0) // 96.0)) if cw >= 88.0 else 1
-            max_rows = max(1, int((chh + 8.0) // 80.0)) if chh >= 72.0 else 1
+            max_cols = max(1, int((cw + 4.0) // 92.0)) if cw >= 88.0 else 1
+            max_rows = max(1, int((chh + 4.0) // 76.0)) if chh >= 72.0 else 1
             if cols > max_cols:
                 new_cols = max(1, min(max_cols, n))
                 warnings.append('figure %s: layout clamped columns %d -> %d to fit canvas width' % (fig_id, cols, new_cols))

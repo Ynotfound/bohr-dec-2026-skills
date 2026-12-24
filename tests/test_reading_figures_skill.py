@@ -749,6 +749,22 @@ class SeriesAndBarEdgeTests(unittest.TestCase):
         self.assertEqual(p2['measurements'], [])
         self.assertEqual(p2['status'], 'unable')
 
+    def test_printed_error_fallback_when_caps_incomplete(self):
+        y_axis = {'label': 'y', 'unit': 'mV', 'scale': 'linear', 'ticks': [[300, '0'], [200, '10'], [100, '20']]}
+        x_axis = {'label': 'g', 'scale': 'categorical', 'categories': ['a']}
+        sheet = self._sheet({
+            'kind': 'bar', 'y_axis': y_axis, 'x_axis': x_axis,
+            'bars': [{'name': 'a', 'top_px': 200, 'baseline_px': 300, 'err_kind': 'SD',
+                      'error_px': {'top': 180}, 'err': '2.5'}]})
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('errorbar_incomplete', codes)
+        self.assertIn('errorbar_printed_fallback', codes)
+        self.assertEqual(p['bars'][0]['error_bar']['upper'], 2.5)
+        self.assertEqual(p['bars'][0]['error_bar']['source'], 'printed_value')
+        self.assertEqual(p['bars'][0]['error_bar']['evidence_class'], 'direct')
+
 
 class BoxHeatmapTests(unittest.TestCase):
     def test_box_statistics_iqr_outliers(self):
@@ -1668,7 +1684,7 @@ class NewCommandTests(unittest.TestCase):
         self.assertIs(figure_skill.COMMANDS['demo3'], figcmds.cmd_demo3)
         self.assertIs(figure_skill.COMMANDS['case'], figcmds.cmd_case)
         self.assertIs(figure_skill.COMMANDS['extract'], figcmds.cmd_extract)
-        self.assertIn('force', figure_skill.ALLOWED_OPTS['case'])
+        self.assertIn('work', figure_skill.ALLOWED_OPTS['case'])
         self.assertIn('limit', figure_skill.ALLOWED_OPTS['extract'])
         self.assertIn('full-image', figure_skill.ALLOWED_OPTS['digitize'])
         r = run_cli('digitize', 'x.png', '--kind', 'bar', '--bogus', '1')
@@ -1704,17 +1720,19 @@ class CaseRunnerTests(unittest.TestCase):
         (inp / 'case.json').write_text(json.dumps(case), encoding='utf8')
         return inp
 
-    def test_case_inventory_partial_and_idempotent(self):
+    def test_case_inventory_and_skeleton_idempotent(self):
         with tempfile.TemporaryDirectory() as td:
             inp = self._make_case_dir(td)
             out, work = Path(td) / 'out', Path(td) / 'work'
-            r = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work))
+            r = run_cli('case', '--input', str(inp), '--work', str(work))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('case_id=case-abc-123', r.stdout)
             self.assertIn('images=2 tables=1', r.stdout)
             self.assertIn('decoded=False', r.stdout)
             self.assertIn('fig one.png 40x30', r.stdout)
+            self.assertIn('/app/output is untouched', r.stdout)
             self.assertIn('next_steps:', r.stdout)
+            self.assertFalse(out.exists())
             probe = load_json(work / 'case_probe.json')
             self.assertEqual(probe['case_id'], 'case-abc-123')
             self.assertIsNone(probe['case_error'])
@@ -1729,7 +1747,7 @@ class CaseRunnerTests(unittest.TestCase):
             self.assertEqual(probe['materials']['tables'][0]['n_rows'], 2)
             self.assertEqual(probe['contract']['required_answers'], ['Q1', 'Q2'])
             self.assertEqual([d['file'] for d in probe['materials']['documents']], ['task.md'])
-            res = load_json(out / 'result.json')
+            res = load_json(work / 'result_skeleton.json')
             self.assertEqual(res['case_id'], 'case-abc-123')
             self.assertEqual(res['status'], 'partial')
             self.assertEqual(res['output_contract']['required_answers'], ['Q1', 'Q2'])
@@ -1749,30 +1767,30 @@ class CaseRunnerTests(unittest.TestCase):
             au = figaudit.audit_result(res, case=load_json(inp / 'case.json'))
             self.assertTrue(au['ok'], au['issues'])
             self.assertEqual(au['summary'], {'errors': 0, 'warnings': 0})
-            first = (out / 'result.json').read_bytes()
+            first = (work / 'result_skeleton.json').read_bytes()
             first_probe = (work / 'case_probe.json').read_bytes()
-            r2 = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work))
+            r2 = run_cli('case', '--input', str(inp), '--work', str(work))
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
-            self.assertIn('preserved existing result.json', r2.stdout)
-            self.assertEqual((out / 'result.json').read_bytes(), first)
             self.assertEqual((work / 'case_probe.json').read_bytes(), first_probe)
             self.assertEqual((work / 'result_skeleton.json').read_bytes(), first)
-            r3 = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work), '--force', '1')
-            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
-            self.assertEqual((out / 'result.json').read_bytes(), first)
+            self.assertFalse(out.exists())
+            r3 = run_cli('case', '--input', str(inp), '--work', str(work), '--out', str(out))
+            self.assertEqual(r3.returncode, 2)
+            self.assertIn('unknown option', r3.stdout)
+            self.assertFalse(out.exists())
 
     def test_case_lenient_shapes_and_missing_dir(self):
         with tempfile.TemporaryDirectory() as td:
             inp = Path(td) / 'inp'
             inp.mkdir()
             (inp / 'case.json').write_text('{not json', encoding='utf8')
-            out, work = Path(td) / 'o', Path(td) / 'w'
-            r = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work))
+            work = Path(td) / 'w'
+            r = run_cli('case', '--input', str(inp), '--work', str(work))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('case_error=case file is not valid JSON', r.stdout)
             probe = load_json(work / 'case_probe.json')
             self.assertTrue(probe['case_error'])
-            res = load_json(out / 'result.json')
+            res = load_json(work / 'result_skeleton.json')
             self.assertEqual(res['status'], 'unable')
             self.assertEqual(res['results']['answers'], [])
             self.assertTrue(res['status_reason'].strip())
@@ -1783,16 +1801,16 @@ class CaseRunnerTests(unittest.TestCase):
             inp2.mkdir()
             (inp2 / 'task_case_b.json').write_text(json.dumps({
                 'id': 'no8', 'questions': ['first?', {'qid': 'X9', 'text': 'second?'}]}), encoding='utf8')
-            out2, work2 = Path(td) / 'o2', Path(td) / 'w2'
-            r2 = run_cli('case', '--input', str(inp2), '--out', str(out2), '--work', str(work2))
+            work2 = Path(td) / 'w2'
+            r2 = run_cli('case', '--input', str(inp2), '--work', str(work2))
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn('case_id=no8', r2.stdout)
-            res2 = load_json(out2 / 'result.json')
+            res2 = load_json(work2 / 'result_skeleton.json')
             self.assertEqual([a['id'] for a in res2['results']['answers']], ['X9'])
             au2 = figaudit.audit_result(res2, case=load_json(inp2 / 'task_case_b.json'))
             self.assertTrue(au2['ok'], au2['issues'])
             self.assertEqual(au2['summary'], {'errors': 0, 'warnings': 0})
-            r3 = run_cli('case', '--input', str(Path(td) / 'nope'), '--out', str(out), '--work', str(work))
+            r3 = run_cli('case', '--input', str(Path(td) / 'nope'), '--work', str(work))
             self.assertEqual(r3.returncode, 2)
             self.assertIn('not found', r3.stdout)
 
@@ -1830,6 +1848,16 @@ class DiagramTextTests(unittest.TestCase):
         self.assertEqual(e0['locator'], 'Fig 1A caption')
         self.assertEqual(e0['connects'], ['detector'])
         self.assertEqual(e1['evidence_class'], 'direct')
+        plain = figread.read_sheet({'panels': [{
+            'id': 'P', 'kind': 'line', 'caption_locator': 'cap',
+            'x_axis': {'label': 'x', 'unit': 's', 'scale': 'linear', 'ticks': [[0, '0'], [10, '1']]},
+            'y_axis': {'label': 'y', 'unit': 'V', 'scale': 'linear', 'ticks': [[10, '0'], [0, '1']]},
+            'series': [{'name': 's', 'legend': 'solid', 'pixels': [[1, 5], [5, 5], [9, 5]]}]}]})
+        pp = plain['panels'][0]
+        for key in ('texts', 'elements', 'source', 'bbox_px'):
+            self.assertNotIn(key, pp)
+        self.assertNotIn('texts', plain['counts'])
+        self.assertNotIn('elements', plain['counts'])
 
     def test_diagram_flags_bad_texts_and_elements(self):
         sheet2 = {'panels': [{'id': 'D', 'kind': 'schematic', 'caption_locator': 'cap D',
@@ -1929,7 +1957,7 @@ class ExportTests(unittest.TestCase):
             data = csv_path.read_bytes()
             self.assertNotIn(b'\r', data)
             lines = data.decode('utf8').split('\n')
-            self.assertEqual(lines[0], 'panel,record,name,index,x,y,x_unit,y_unit,x_sigma,y_sigma,px,py,bbox_px,locator,note,evidence_class')
+            self.assertEqual(lines[0], 'panel,record,name,index,x,y,x_unit,y_unit,x_sigma,y_sigma,px,py,source,bbox_px,locator,note,evidence_class')
             self.assertEqual(lines[-1], '')
             self.assertEqual(len(lines), 44)
             r2 = run_cli('export', str(out / 'report_b.json'), '--out', str(out / 'r2.csv'))

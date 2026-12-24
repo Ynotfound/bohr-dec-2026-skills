@@ -14,7 +14,7 @@ Commands:
   digitize <image.png> --kind line|scatter|bar|box|heatmap|scalebar [--panel N] [--sheet sheet.json --panel-id ID]
   tables <table-file> [--format auto] [--out tables.json]
   tablecell <table-file> --row ROW [--col COL] [--out cell.json]
-  case [--input DIR] [--out DIR] [--work DIR] [--case FILE] [--force 1]
+  case [--input DIR] [--work DIR] [--case FILE]
   extract <file.pdf|image> --out DIR [--limit 20]
   export <report.json> --out readings.csv [--panel ID]
   demo <outdir>
@@ -522,7 +522,7 @@ def cmd_demo2(args):
 
 
 EXPORT_COLUMNS = ['panel', 'record', 'name', 'index', 'x', 'y', 'x_unit', 'y_unit', 'x_sigma', 'y_sigma',
-                  'px', 'py', 'bbox_px', 'locator', 'note', 'evidence_class']
+                  'px', 'py', 'source', 'bbox_px', 'locator', 'note', 'evidence_class']
 
 
 def _cell_val(v):
@@ -537,6 +537,7 @@ def _cell_val(v):
 
 def export_rows(report):
     rows = []
+    cur = {'source': ''}
 
     def add(panel, record, name='', index='', x=None, y=None, x_unit='', y_unit='', x_sigma=None,
             y_sigma=None, px=None, py=None, bbox_px=None, locator='', note='', evidence_class=''):
@@ -544,12 +545,13 @@ def export_rows(report):
                      'index': _cell_val(index), 'x': _cell_val(x), 'y': _cell_val(y),
                      'x_unit': _cell_val(x_unit), 'y_unit': _cell_val(y_unit),
                      'x_sigma': _cell_val(x_sigma), 'y_sigma': _cell_val(y_sigma),
-                     'px': _cell_val(px), 'py': _cell_val(py), 'bbox_px': _cell_val(bbox_px),
-                     'locator': _cell_val(locator), 'note': _cell_val(note),
+                     'px': _cell_val(px), 'py': _cell_val(py), 'source': _cell_val(cur['source']),
+                     'bbox_px': _cell_val(bbox_px), 'locator': _cell_val(locator), 'note': _cell_val(note),
                      'evidence_class': _cell_val(evidence_class)})
 
     for p in report.get('panels', []):
         pid = p.get('id')
+        cur['source'] = p.get('source')
         axes = p.get('axes') or {}
         x_unit = (axes.get('x_axis') or {}).get('unit')
         y_unit = (axes.get('y_axis') or {}).get('unit')

@@ -292,11 +292,12 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
     kind = str(panel.get("kind", "line")).lower()
     cals, flags = calibrate_panel(panel, px_sigma)
     out = {"id": pid, "kind": kind, "caption_locator": panel.get("caption_locator"),
-           "source": panel.get("source"), "bbox_px": panel.get("bbox_px"),
            "axes": {}, "series": [], "bars": [], "boxes": [], "heatmap": None,
            "annotations": [], "scale_bar": None, "measurements": [], "quality": None,
-           "texts": [], "elements": [],
            "flags": flags, "status": "success"}
+    for opt_key in ("source", "bbox_px"):
+        if panel.get(opt_key) is not None:
+            out[opt_key] = panel.get(opt_key)
     for key in ("x_axis", "y_axis", "y2_axis"):
         cal = cals.get(key)
         if cal is None:
@@ -471,7 +472,14 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             kind = parsed_kind
         if isinstance(eb, dict):
             if eb.get("top") is None or eb.get("bottom") is None:
-                _flag(flags, "errorbar_incomplete", "warning", f"panel {pid} bar {name}: both error-cap pixels (top and bottom) are required; error bar withheld")
+                _flag(flags, "errorbar_incomplete", "warning", f"panel {pid} bar {name}: both error-cap pixels (top and bottom) are required; pixel error bar withheld")
+                if bar.get("err") is not None:
+                    ev = parse_number(bar["err"], f"panel {pid} bar {name} err")
+                    if kind == "unspecified" and not kind_unknown:
+                        _flag(flags, "err_kind_unspecified", "warning", f"panel {pid} bar {name}: error-bar type (SD/SE/CI) not stated; reported as unspecified")
+                    rec["error_bar"] = {"kind": kind, "upper": _sig(abs(ev)), "lower": _sig(abs(ev)), "symmetric": True,
+                                        "unit": y_cal.get("unit"), "source": "printed_value", "evidence_class": "direct"}
+                    _flag(flags, "errorbar_printed_fallback", "info", f"panel {pid} bar {name}: error caps are incomplete; the printed error {abs(ev):g} is recorded as direct evidence instead")
             else:
                 if bar.get("error_symmetric_assumed"):
                     _flag(flags, "errorbar_symmetric_assumed", "info", f"panel {pid} bar {name}: only one error cap was visible; the opposite cap was mirrored symmetrically about the bar top and is inferred")
@@ -563,6 +571,7 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             out["measurements"].append(rec)
     elif panel.get("measurements"):
         _flag(flags, "scale_bar_missing", "error", f"panel {pid}: {len(panel['measurements'])} measurement(s) recorded but no scale_bar; physical sizes are withheld")
+    texts_out, elements_out = [], []
     for ti, tx in enumerate(panel.get("texts") or []):
         raw_text = tx.get("text") if isinstance(tx, dict) else None
         if raw_text is None and isinstance(tx, dict):
@@ -584,8 +593,8 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
                 tbbox = None
         else:
             tbbox = None
-        out["texts"].append({"text": str(raw_text).strip(), "kind": str(tx.get("kind") or "text"),
-                             "bbox_px": tbbox, "locator": tloc, "evidence_class": "direct"})
+        texts_out.append({"text": str(raw_text).strip(), "kind": str(tx.get("kind") or "text"),
+                          "bbox_px": tbbox, "locator": tloc, "evidence_class": "direct"})
     for ei, el in enumerate(panel.get("elements") or []):
         el_name = el.get("name") or el.get("label") or el.get("text") if isinstance(el, dict) else None
         if not isinstance(el, dict) or not str(el_name or "").strip():
@@ -599,7 +608,11 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
         erec["evidence_class"] = ek
         if erec.get("locator") in (None, ""):
             erec["locator"] = panel.get("caption_locator")
-        out["elements"].append(erec)
+        elements_out.append(erec)
+    if texts_out:
+        out["texts"] = texts_out
+    if elements_out:
+        out["elements"] = elements_out
     figextra.check_quality(panel, pid, flags, out)
     sev = [f["severity"] for f in flags]
     usable = (any(s["points"] for s in out["series"])
@@ -607,8 +620,7 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
               or any(bx.get("median") is not None for bx in out["boxes"])
               or bool(out["heatmap"] and any(c.get("value") is not None for c in out["heatmap"].get("cells", [])))
               or bool(out["measurements"])
-              or bool(out["texts"])
-              or bool(out["elements"])
+              or bool(texts_out or elements_out)
               or any(a.get("calibrated") and a.get("scale") not in ("categorical", "index", None) for a in out["axes"].values()))
     if "error" in sev and not usable:
         out["status"] = "unable"
@@ -652,17 +664,22 @@ def read_sheet(sheet, options=None):
         reason = f"{len(warnings)} warning(s) and {len(errors)} error(s); see flags"
     else:
         status, reason = "success", "all panels calibrated without warnings"
+    counts = {"panels": len(panels), "usable_panels": len(usable), "warnings": len(warnings),
+              "errors": len(errors), "series": sum(len(p["series"]) for p in panels),
+              "bars": sum(len(p["bars"]) for p in panels),
+              "boxes": sum(len(p["boxes"]) for p in panels),
+              "heatmap_cells": sum(len((p.get("heatmap") or {}).get("cells", [])) for p in panels),
+              "measurements": sum(len(p["measurements"]) for p in panels),
+              "captions": len(cap_list)}
+    n_texts = sum(len(p.get("texts") or []) for p in panels)
+    n_elements = sum(len(p.get("elements") or []) for p in panels)
+    if n_texts:
+        counts["texts"] = n_texts
+    if n_elements:
+        counts["elements"] = n_elements
     return {
         "figure_id": sheet.get("figure_id"), "case_id": sheet.get("case_id"), "options": opts,
         "status": status, "status_reason": reason, "panels": panels, "flags": flags,
         "captions": cap_list, "caption_panel_map": {k: len(v) for k, v in sorted(cap_map.items())},
-        "counts": {"panels": len(panels), "usable_panels": len(usable), "warnings": len(warnings),
-                   "errors": len(errors), "series": sum(len(p["series"]) for p in panels),
-                   "bars": sum(len(p["bars"]) for p in panels),
-                   "boxes": sum(len(p["boxes"]) for p in panels),
-                   "heatmap_cells": sum(len((p.get("heatmap") or {}).get("cells", [])) for p in panels),
-                   "measurements": sum(len(p["measurements"]) for p in panels),
-                   "texts": sum(len(p.get("texts") or []) for p in panels),
-                   "elements": sum(len(p.get("elements") or []) for p in panels),
-                   "captions": len(cap_list)},
+        "counts": counts,
     }

@@ -38,7 +38,7 @@ ALLOWED_OPTS = {
     "tablecell": {"row", "col", "format", "out"},
     "digitize": DIGITIZE_OPTS,
     "demo3": set(),
-    "case": {"input", "out", "work", "case", "force"},
+    "case": {"input", "work", "case"},
     "extract": {"out", "limit"},
 }
 
@@ -628,14 +628,13 @@ def cmd_case(args):
     _validate_opts("case", opts)
     if pos:
         opts.setdefault("input", pos[0])
-    force = str(opts.get("force", "")).strip().lower() in ("1", "true", "yes", "on")
-    res = figcase.run_case(opts.get("input") or "/input", opts.get("out") or "/app/output",
-                           opts.get("work") or "/app/work", case_path=opts.get("case"), force=force)
+    res = figcase.run_case(opts.get("input") or "/input",
+                           opts.get("work") or "/app/work", case_path=opts.get("case"))
     c = res["counts"]
     print(f"case_id={res['case_id']} status={res['status']} images={c['images']} tables={c['tables']} "
           f"pdfs={c['pdfs']} documents={c['documents']} others={c['others']}")
     print(f"  case_file={res['case_file'] or '-'} case_error={res['case_error'] or '-'}")
-    print(f"  probe=work/{res['case_probe']} skeleton=work/{res['skeleton']} result=out/{res['result_name']} ({res['result_action']})")
+    print(f"  probe=work/{res['case_probe']} skeleton=work/{res['skeleton']} (work dir only; /app/output is untouched)")
     for img in res["materials"]["images"]:
         panels = " ".join(f"p{p['id']}:{p['bbox_px']}" for p in img.get("panels", [])) or "-"
         err = img.get("error") or "-"

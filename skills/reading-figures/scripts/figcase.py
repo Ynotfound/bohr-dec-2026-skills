@@ -1,12 +1,11 @@
-"""Harness-first case runner and input inventory for the reading-figures skill.
+"""Case inventory helper and PDF/CSV utilities for the reading-figures skill.
 
-`figure_skill.py case` is the zero-argument entry point for the fixed cases:
+`figure_skill.py case` is an optional read-only inventory entry point:
 it reads /input/case.json (tolerantly, whatever its shape), lists the actual
 image, PDF and table materials, probes decodable images for panel rectangles,
-writes /app/work/case_probe.json plus an honest undetermined-only partial
-/app/output/result.json, and prints the shortest next steps. No number is
-ever invented: every placeholder answer is `undetermined` with a reason, so
-the partial already passes scripts/figaudit.py until real readings replace it.
+and writes only inside the work directory: /app/work/case_probe.json plus an
+honest undetermined-only /app/work/result_skeleton.json (a field checklist for
+the final result.json). It never writes /app/output and never invents a number.
 `extract` converts an image to PNG or exports embedded raster images from a
 PDF so PDF-only material can still reach probe/ticks/digitize.
 """
@@ -31,14 +30,6 @@ MAX_DEPTH = 4
 STANDARD_FIELDS = ["case_id", "status", "status_reason", "results", "evidence",
                    "uncertainty", "missing", "verification", "changes"]
 CASE_KEYS = ("case_id", "caseId", "caseID", "id", "task_id", "taskId")
-
-
-def _has_pillow():
-    try:
-        import PIL.Image  # noqa: F401
-        return True
-    except Exception:
-        return False
 
 
 def header_dims(data):
@@ -111,13 +102,12 @@ def probe_image_file(path, rel):
         return entry
     entry.update(header_dims(data))
     w, h = entry.get("width"), entry.get("height")
-    pillow = _has_pillow()
-    too_big = isinstance(w, int) and isinstance(h, int) and not pillow and (
+    too_big = isinstance(w, int) and isinstance(h, int) and (
         w * h > 6000000 or (entry.get("format") == "jpeg" and w * h > 1200000))
     if too_big:
         entry["decoded"] = False
-        entry["error"] = (f"decoding skipped for speed without Pillow ({w}x{h} {entry.get('format')}); "
-                          "convert to PNG or use an environment with Pillow")
+        entry["error"] = (f"decoding skipped for speed: {w}x{h} {entry.get('format')} is large for the built-in decoder; "
+                          "run probe/ticks/digitize on it directly or convert to PNG first")
         return entry
     try:
         img = decode_image(str(p))
@@ -317,7 +307,7 @@ def parse_contract(case):
 
 
 def build_partial_result(case_id, contract, materials, figure_id=None, title=None):
-    """Build the honest, undetermined-only partial result written before any reading."""
+    """Build the honest, undetermined-only result skeleton written before any reading."""
     qmap = {q["id"]: q for q in contract["questions"]}
     answers = []
     for aid in contract["required_answers"]:
@@ -338,7 +328,7 @@ def build_partial_result(case_id, contract, materials, figure_id=None, title=Non
     status_values = contract["status_values"]
     if has_material:
         status = "partial" if "partial" in status_values else status_values[0]
-        status_reason = ("Initial honest partial: materials were inventoried but no figure or table "
+        status_reason = ("Result skeleton: materials were inventoried but no figure or table "
                          "has been read yet; every answer stays undetermined until calibrated readings replace it.")
     else:
         status = "unable" if "unable" in status_values else status_values[0]
@@ -385,7 +375,7 @@ def build_partial_result(case_id, contract, materials, figure_id=None, title=Non
         "verification": {"checked": len(answers), "issues": 0, "recomputed": 0, "ok": False,
                          "note": "pending: fill answers from the reading sheet, run audit, then update this block"},
         "changes": [{"rev": 1,
-                     "note": "initial honest partial written by scripts/figure_skill.py case; no value read yet"}],
+                     "note": "result skeleton written by scripts/figure_skill.py case; no value read yet"}],
         "notes": ["Honest partial created before reading the materials; every placeholder is undetermined with a null value."],
     }
     if figure_id:
@@ -455,9 +445,9 @@ def next_steps(materials, contract):
         f = pdf["file"]
         steps.append(f"pdf {f}: extract {f} --out work/extracted (exports embedded images to PNG/JPEG), then probe/ticks/digitize the PNGs")
     steps.append("read the sheet: read <sheet.json> --panel all --out work/report.json (or audit with --sheet to recompute)")
-    steps.append("write /app/output/result.json keeping every output_contract field and case_id; replace each placeholder answer with value/unit/evidence_class/evidence/locator/uncertainty")
+    steps.append("write /app/output/result.json keeping every output_contract field and case_id (work/result_skeleton.json is a field checklist only and must never be delivered as-is); replace each placeholder answer with value/unit/evidence_class/evidence/locator/uncertainty")
     steps.append("verify: audit /app/output/result.json --case <case.json> [--sheet work/sheet.json] [--tables <table>] ; then set verification {checked, issues, recomputed, ok} from the audit summary and re-run audit")
-    steps.append("deliver a CSV of every reading: export work/sheet.json --out /app/output/readings.csv")
+    steps.append("deliver a CSV of every reading: after `read` writes work/report.json, run export work/report.json --out /app/output/readings.csv")
     if contract["required_fields"]:
         steps.append("required output_contract fields: " + ", ".join(contract["required_fields"]))
     if contract["required_answers"]:
@@ -465,8 +455,8 @@ def next_steps(materials, contract):
     return steps
 
 
-def run_case(input_dir, out_dir, work_dir, case_path=None, force=False):
-    """Inventory the case, write probe + honest partial result, never invent values."""
+def run_case(input_dir, work_dir, case_path=None):
+    """Inventory the case; write probe + result skeleton under work_dir only, never invent values."""
     root = Path(input_dir)
     if not root.is_dir():
         raise FigError(f"input directory not found: {root.name}")
@@ -508,7 +498,6 @@ def run_case(input_dir, out_dir, work_dir, case_path=None, force=False):
         "counts": counts,
     }
     work = Path(work_dir)
-    out = Path(out_dir)
     work.mkdir(parents=True, exist_ok=True)
     probe_path = work / "case_probe.json"
     write_json(probe_path, probe)
@@ -516,19 +505,12 @@ def run_case(input_dir, out_dir, work_dir, case_path=None, force=False):
                                   figure_id=probe["figure_id"], title=probe["title"])
     skeleton_path = work / "result_skeleton.json"
     write_json(skeleton_path, result)
-    result_path = out / "result.json"
-    if result_path.exists() and not force:
-        action = "preserved existing result.json (pass --force 1 to overwrite)"
-    else:
-        write_json(result_path, result)
-        action = "written initial honest partial (undetermined placeholders only)"
     probe["status"] = result["status"]
     probe["next_steps"] = next_steps(materials, contract)
     write_json(probe_path, probe)
     return {"case_id": case_id, "status": result["status"], "counts": counts,
             "case_file": case_rel, "case_error": case_error,
             "case_probe": probe_path.name, "skeleton": skeleton_path.name,
-            "result_name": result_path.name, "result_action": action,
             "contract": contract, "materials": materials, "next_steps": probe["next_steps"]}
 
 

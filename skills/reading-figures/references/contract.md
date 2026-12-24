@@ -8,7 +8,7 @@
 | `/app/work` | 工作目录：读数表、中间报告、合成图、审计输出 |
 | `/app/output/result.json` | 最终结果：保留 `output_contract` 全部原始字段并带 `case_id` |
 
-固定案例先跑零参数 `figure_skill.py case`（默认 `--input /input --out /app/output --work /app/work`）：它写出 `/app/work/case_probe.json`（材料清单、面板矩形、`contract` 摘要与 `next_steps`）和诚实占位 `/app/output/result.json`（有材料 `status=partial`、无材料 `unable`；每条必答 ID 一条 `undetermined` 占位，`value` 为 null 并带 `reason`/`locator`；回显 `output_contract` 原始对象并补齐 `required_fields` 默认值；`missing` 逐项列出未读材料与占位；`verification.ok=false`；`changes` 含 rev 1）。占位结果已能通过 `audit`，随后逐条替换为真实读数；已有 `result.json` 默认保留，`--force 1` 才覆盖。如产出可编辑图表或预览，同样放入 `/app/output` 并提供实际渲染的 PNG/PDF 预览；`result.json` 写明 `status`、`status_reason`、来源、`uncertainty`、`missing` 与 `changes` 变更记录。技能资源上限：至多 50 个 UTF-8 文本文件，单文件 ≤500KB，总计 ≤2MB，不得有符号链接。不编造软件状态或科学数据，不写正式分数。
+可选先用 `figure_skill.py case`（默认 `--input /input --work /app/work`）只读盘点材料：它只写 `/app/work/case_probe.json`（材料清单、面板矩形、`contract` 摘要与 `next_steps`）和 `/app/work/result_skeleton.json`（字段清单：回显 `output_contract` 原始对象并补齐 `required_fields` 默认值，每条必答 ID 一条 `undetermined` 占位，`value` 为 null 并带 `reason`/`locator`，`missing` 列出未读材料，`verification.ok=false`，`changes` 含 rev 1），不写 `/app/output`；最终 `/app/output/result.json` 必须由你按契约逐条填写真实读数，骨架绝不能原样交付。如产出可编辑图表或预览，同样放入 `/app/output` 并提供实际渲染的 PNG/PDF 预览；`result.json` 写明 `status`、`status_reason`、来源、`uncertainty`、`missing` 与 `changes` 变更记录。技能资源上限：至多 50 个 UTF-8 文本文件，单文件 ≤500KB，总计 ≤2MB，不得有符号链接。不编造软件状态或科学数据，不写正式分数。
 
 ## 2. result.json 结构
 
@@ -41,7 +41,7 @@
 - `direct` 所引证据必须含印刷文字 `text` 或 `quote`；`inferred` 由像素或题注推导；`undetermined` 的 `value` 必须为 `null` 且写 `reason`，若填数字会被判为编造。
 - `recompute` 声明可从读数表或表格重算的量，`figaudit.audit_result` 逐条计算并比对。支持：`axis_scale`（`axis`）、`axis_value`（`axis`、`px`）、`bar`（`name`）、`bar_error`（`name`、`bound`: `upper`/`lower`）、`scale_measure`（`item`）、`peak`（`series`、`field`: `x`/`y`、`rank` 从 1 起）、`trend`（`series`）、`point`（`series`、`index`、`field`）、`correlation`（`series`，`field`: `pearson_r`/`r`/`n`，单位 `1`）、`fit`（`series`，`field`: `slope`/`intercept`/`r2`）、`box`（`name`，`field`: `median`/`q1`/`q3`/`iqr`/`whisker_low`/`whisker_high`）、`heatmap_cell`（`row`、`col`）、`heatmap_stat`（`field`: `min`/`max`/`mean`）、`table_cell`（`table`、`row`、`col`、`field`: `value`/`sigma`/`lo`/`hi`，表格由 `audit --tables NAME=FILE[,NAME2=FILE2]` 或 `audit_result(..., tables={"NAME": 路径或表字典})` 传入）。`axis_value`、`peak`、`point` 另带刻度锚点范围 `span_value` 供外推检查。
 - `evidence` 每项有唯一 `id`、`locator`，建议带 `figure`/`panel`（缺失为 warning）与 `kind`；`uncertainty`、`missing`、`changes` 为记录列表；`verification` 记录自查结果。
-- 定位粒度：`digitize` 写入面板的 `source`（图片文件名）与 `bbox_px`（面板像素矩形）应带进 `locator`（如 `fig1.png panel 1 bbox_px=[70,40,290,410], peak x`）；示意图/流程图的 `texts` 带 `bbox_px` 与 `locator`，可直接作为 `direct` 证据的 `quote` 与定位来源；`elements` 默认 `inferred`。`export report.json --out readings.csv` 可把全部读数（含 `bbox_px` 列）导出为 16 列 CSV 供人工复核。
+- 定位粒度：`digitize` 写入面板的 `source`（图片文件名）与 `bbox_px`（面板像素矩形）应带进 `locator`（如 `fig1.png panel 1 bbox_px=[70,40,290,410], peak x`）；示意图/流程图的 `texts` 带 `bbox_px` 与 `locator`，可直接作为 `direct` 证据的 `quote` 与定位来源；`elements` 默认 `inferred`。`export report.json --out readings.csv` 可把全部读数（含 `source` 与 `bbox_px` 列）导出为 17 列 CSV 供人工复核。
 
 ## 3. 审计检查项（figaudit.py）
 

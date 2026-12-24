@@ -4,7 +4,7 @@
 
 ## 1. 操作顺序
 
-固定案例（`/input/case.json` + 材料目录）的最短路径：先运行 `python3 -B scripts/figure_skill.py case`（默认 `--input /input --out /app/output --work /app/work`，无需任何参数）。它容错读取 `case.json`，盘点图片/PDF/表格/文档，对可解码图片探测面板矩形，写出 `/app/work/case_probe.json` 与只含 `undetermined` 占位的诚实 `/app/output/result.json`（回显 `output_contract`，已存在时默认保留，`--force 1` 才覆盖），并打印后续步骤。占位结果可直接通过 `audit`，随后按下面第 2–8 步逐条替换为真实读数；每例约 10–15 次模型请求即可完成。
+固定案例（`/input/case.json` + 材料目录）可选先运行 `python3 -B scripts/figure_skill.py case`（默认 `--input /input --work /app/work`）做只读盘点：容错读取 `case.json`，盘点图片/PDF/表格/文档，对可解码图片探测面板矩形，只写 `/app/work/case_probe.json` 与 `/app/work/result_skeleton.json`（仅字段清单，不写 `/app/output`），并打印后续步骤。随后按下面第 1–8 步读取材料、逐题填写真实的 `/app/output/result.json`；骨架绝不能原样交付，请为每个案例留足请求预算把读数做全。
 
 1. 读实际输入 `/input/case.json`、`task.md` 与材料，抄下 `output_contract` 的必填字段、必答问题 ID、状态词表、证据等级与题面单位。
 2. 按[规则与判据](rules.md)建立读数表：原始像素坐标、刻度标签、轴类型、图例、柱基线、误差帽、比例尺与每项 `locator`；不写算好的答案，不填无法确认的图例或轴类型。
@@ -32,7 +32,8 @@
 | `legend_ambiguous` / `legend_conflict` | warning | 多个系列共用图例标记，归属不明；不得任选，相关数值入缺口 |
 | `bar_category_mismatch` | warning | 柱名不在分类轴 `categories` 中；核对分组与图例 |
 | `err_kind_unknown` | warning | `err_kind` 别名无法识别，按 `unspecified` 说明，不擅称 SD/SE/CI |
-| `errorbar_incomplete` | warning | 误差帽缺上边或下边，误差被扣留；不得只报半侧 |
+| `errorbar_incomplete` | warning | 误差帽缺上边或下边，像素误差被扣留；不得只报半侧 |
+| `errorbar_printed_fallback` | info | 误差帽不全但记有印刷 `err` 时，改用印刷值（`source=printed_value`、`direct`） |
 | `errorbar_printed_mismatch` | warning | 印刷 `err` 与像素误差帽不一致；复核读数，在答案中说明差异 |
 | `annotation_locator_missing` / `annotation_target_missing` | warning | 显著性标记缺定位或 `pair` 指向未知组；核对题注与分组，不赋阈值 |
 | `scale_bar_missing` / `box_uncalibrated` / `heatmap_uncalibrated` / `colorbar_missing` | error | 缺少标定，相关物理尺寸、箱统计或热图格数值被扣留 |
@@ -83,13 +84,13 @@
 
 ## 3. 自测与确定性
 
-回归测试位于仓库 `tests/test_reading_figures_skill.py`，64 项 unittest 全部通过（本机约 45–50 秒）。在原有 20 项（数字解析与异常、单位换算含仿射温度与维度冲突、有效数字舍入、线性/对数标定与自动判别、两锚点歧义、声明冲突、异常刻度留一法、误差棒、比例尺与测量、峰值与抛物线细化、趋势分类、RDP、样例报告与规范、乱序与外推、读数表校验错误、合成 PNG 扫描与朴素对照、坏 PNG/JSON 诊断、审计清洁与变异、CLI 退出码、demo 确定性与打包）之外，新增 23 项覆盖：全角数字与中文单位、声明 `log2`/`ln` 及其冲突、`err_kind` 别名/缺帽/印刷误差交叉核对、柱类别不匹配、散点相关与退化数据、箱线分位/离群点/顺序矛盾、热图色条与印刷格核对/缺格/重复格、题注覆盖与质量标记、标注定位与目标、双轴缺 `y2_axis`、审计新重算种类 `correlation`/`fit`/`box`/`heatmap_cell`/`heatmap_stat`、`extrapolated_claim`、结构字段与 `verification` 一致性、`locator_panel_mismatch`、CLI 未知选项与非有限 `--px-sigma`、路径含空格与中文、`demo2` 两次运行逐字节一致、打包与文档检查。运行：
+回归测试位于仓库 `tests/test_reading_figures_skill.py`，65 项 unittest 全部通过（本机约 45–50 秒）。在原有 20 项（数字解析与异常、单位换算含仿射温度与维度冲突、有效数字舍入、线性/对数标定与自动判别、两锚点歧义、声明冲突、异常刻度留一法、误差棒、比例尺与测量、峰值与抛物线细化、趋势分类、RDP、样例报告与规范、乱序与外推、读数表校验错误、合成 PNG 扫描与朴素对照、坏 PNG/JSON 诊断、审计清洁与变异、CLI 退出码、demo 确定性与打包）之外，新增 23 项覆盖：全角数字与中文单位、声明 `log2`/`ln` 及其冲突、`err_kind` 别名/缺帽/印刷误差交叉核对/缺帽印刷回退、柱类别不匹配、散点相关与退化数据、箱线分位/离群点/顺序矛盾、热图色条与印刷格核对/缺格/重复格、题注覆盖与质量标记、标注定位与目标、双轴缺 `y2_axis`、审计新重算种类 `correlation`/`fit`/`box`/`heatmap_cell`/`heatmap_stat`、`extrapolated_claim`、结构字段与 `verification` 一致性、`locator_panel_mismatch`、CLI 未知选项与非有限 `--px-sigma`、路径含空格与中文、`demo2` 两次运行逐字节一致、打包与文档检查、`case` 只读盘点（不写输出目录、`--out` 退出码 2、骨架审计 `ok=True`）、diagram 文本/元素与普通面板空键省略、PDF 位图导出与 17 列 CSV 导出。运行：
 
 ```sh
 python -B -X utf8 -m unittest discover -s tests -p test_reading_figures_skill.py -v
 ```
 
-测试只在临时目录写文件。`demo` 在两个新临时目录各跑一次，`result.json`、`report.json`、`audit.json`、`baseline.json`、`scan.json`、`synthetic_spectrum.png`、`synthetic_spec.json` 逐字节一致；`demo2` 同样在两处运行，`result_b.json`、`report_b.json`、`audit_b.json`、`baseline_b.json` 逐字节一致，且 JSON 为 LF、无 BOM；`demo3` 两次运行 9 个输出文件（含 `sheet.json`、`report.json`、`result.json`、`audit.json` 与 PNG）逐字节一致；`case` 重复运行 `case_probe.json` 逐字节一致且保留已有 `result.json`，`--force 1` 重写字节与首次相同。
+测试只在临时目录写文件。`demo` 在两个新临时目录各跑一次，`result.json`、`report.json`、`audit.json`、`baseline.json`、`scan.json`、`synthetic_spectrum.png`、`synthetic_spec.json` 逐字节一致；`demo2` 同样在两处运行，`result_b.json`、`report_b.json`、`audit_b.json`、`baseline_b.json` 逐字节一致，且 JSON 为 LF、无 BOM；`demo3` 两次运行 9 个输出文件（含 `sheet.json`、`report.json`、`result.json`、`audit.json` 与 PNG）逐字节一致；`case` 重复运行只写工作目录，`case_probe.json` 与 `result_skeleton.json` 逐字节一致且不写 `/app/output`。
 
 ## 4. 常见问题
 
@@ -136,7 +137,7 @@ RatioUnitTests（复合比值单位换算与错误）；ImageMaskAndPanelTests�
 
 ## 6. `case` / `extract` / `export` 与 diagram 面板自测
 
-- **`case`**：自造混合输入（40×30 PNG、截断损坏的 PNG、`data.csv`、`task.md`、含 `required_fields` 与 `required_answers` 的 `case.json`）实测退出码 0，打印 `images=2 tables=1`、损坏图片 `decoded=False` 且错误信息已净化（无控制字符），可解码图片探测到面板矩形 `[4.0, 19.0, 35.0, 21.0]`；占位 `result.json` 为 `status=partial`，答案全部 `undetermined`（value null、reason、locator），`figaudit.audit_result` 为 `ok=True`、0 error、0 warning；第二次运行提示保留已有 `result.json`，`case_probe.json`/`result.json`/`result_skeleton.json` 逐字节一致。非法 JSON 的 `case.json` 记 `case_error=case file is not valid JSON`、`status=unable`、`results.answers=[]`，审计仍 `ok=True`；仅有字符串问题与 `qid` 对象问题的 case 只生成显式 ID 答案且审计 0 warning；输入目录不存在时退出码 2。
-- **`export`**：从 `demo2` 的 `report_b.json` 导出 `readings.csv` 共 42 行数据（43 行含表头）+ 末尾换行，16 列；无 CR 字节，两次运行逐字节一致；`--panel c` 只留 3 行热图格；未知选项退出码 2。
+- **`case`**：自造混合输入（40×30 PNG、截断损坏的 PNG、`data.csv`、`task.md`、含 `required_fields` 与 `required_answers` 的 `case.json`）实测退出码 0，打印 `images=2 tables=1` 与 `/app/output is untouched` 且不创建输出目录；损坏图片 `decoded=False` 且错误信息已净化（无控制字符），可解码图片探测到面板矩形 `[4.0, 19.0, 35.0, 21.0]`；工作目录骨架 `result_skeleton.json` 为 `status=partial`，答案全部 `undetermined`（value null、reason、locator），`figaudit.audit_result` 为 `ok=True`、0 error、0 warning；第二次运行 `case_probe.json`/`result_skeleton.json` 逐字节一致；`--out` 为未知选项退出码 2。非法 JSON 的 `case.json` 记 `case_error=case file is not valid JSON`、`status=unable`、`results.answers=[]`，审计仍 `ok=True`；仅有字符串问题与 `qid` 对象问题的 case 只生成显式 ID 答案且审计 0 warning；输入目录不存在时退出码 2。
+- **`export`**：从 `demo2` 的 `report_b.json` 导出 `readings.csv` 共 42 行数据（43 行含表头）+ 末尾换行，17 列（含 `source` 与 `bbox_px`）；无 CR 字节，两次运行逐字节一致；`--panel c` 只留 3 行热图格；未知选项退出码 2。
 - **`extract`**：自造 PDF（3×2 Flate `/DeviceRGB` 与 3×2 Flate `/DeviceGray` 图像流 + 一个非图像流）导出 `paper_img1.png`、`paper_img2.png` 两张 3×2 PNG，像素与原始 RGB 行一致，`extracted=2 skipped=0`；`limit=1` 时只导出 1 张并在 `skipped` 注明达到上限；`.ppm` 图片转 PNG 后为 2×2；缺失文件退出码 2。
-- **diagram 面板**：`kind=diagram` 面板带 `source`、`bbox_px`、2 条 `texts`（其中 1 条用 `quote` 别名）与 2 个 `elements` 时，`read` 报告 `status=success`、`counts.texts=2`、`counts.elements=2`、无 `axis_missing`；`texts` 均为 `direct` 且保留 `bbox_px`/`locator`，`elements` 默认 `inferred` 并保留 `connects`；非法文本或非法证据等级分别记 `text_invalid`/`element_invalid`，无定位文本记 `text_locator_missing`，而 `micrograph` 面板缺 y 轴仍报 `axis_missing`（保持原有行为）。
+- **diagram 面板**：`kind=diagram` 面板带 `source`、`bbox_px`、2 条 `texts`（其中 1 条用 `quote` 别名）与 2 个 `elements` 时，`read` 报告 `status=success`、`counts.texts=2`、`counts.elements=2`、无 `axis_missing`；`texts` 均为 `direct` 且保留 `bbox_px`/`locator`，`elements` 默认 `inferred` 并保留 `connects`；非法文本或非法证据等级分别记 `text_invalid`/`element_invalid`，无定位文本记 `text_locator_missing`，而 `micrograph` 面板缺 y 轴仍报 `axis_missing`（保持原有行为）。普通 `line` 面板未提供 `source`/`bbox_px` 时报告不含这些键，`texts`/`elements` 及其 `counts` 为空时省略，保持既有输出结构。

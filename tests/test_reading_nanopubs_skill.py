@@ -92,12 +92,13 @@ class SplitAndFieldTests(unittest.TestCase):
             "These results suggest that the material may be suitable for scaling, although stability remains uncertain.",
             "The long-term stability in real water was not reported.",
         ]))
-        c1, c2 = res["claims"]
+        c1, c1b, c2 = res["claims"]
         self.assertEqual(c1["evidence_type"], "indirect")
         self.assertIn("may", c1["hedges"])
         codes1 = [ck["code"] for ck in c1["checks"]]
         self.assertIn("HEDGE_PRESENT", codes1)
-        self.assertIn("REPORTED_GAP", codes1)
+        self.assertEqual(c1b["split_kind"], "concessive")
+        self.assertIn("REPORTED_GAP", [ck["code"] for ck in c1b["checks"]])
         self.assertTrue(c2["negation"])
         self.assertEqual(c2["relation"], "states")
         codes2 = [ck["code"] for ck in c2["checks"]]
@@ -196,7 +197,7 @@ class SplitAndFieldTests(unittest.TestCase):
         self.assertEqual(wo["paper"]["authors"], ["A One", "B Two"])
         res = nano_core.build_result(wo, raw=case)
         self.assertEqual(res["case_id"], "variant-1")
-        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["status"], "success")
         self.assertEqual(len(res["claims"]), 3)
 
     def test_pdf_material_skipped_with_uncertainty(self):
@@ -216,6 +217,86 @@ class SplitAndFieldTests(unittest.TestCase):
         self.assertEqual(covered, set(nano_io.RELATION_VOCAB))
         self.assertEqual({rel for rel, _ in nano_core.RELATION_RULES} | {"has_value", "states"}, set(nano_io.RELATION_VOCAB))
 
+    def test_sentence_split_quote_and_measured_units(self):
+        text = 'The authors concluded "the effect is small." Next, the yield was 1.2 ± 0.3 mmol g-1 (n = 3; p < 0.05).'
+        spans = nano_core.split_sentences(text)
+        self.assertEqual([text[a:b] for a, b in spans],
+                         ['The authors concluded "the effect is small."', "Next, the yield was 1.2 ± 0.3 mmol g-1 (n = 3; p < 0.05)."])
+        wo, res = build(make_case([text]))
+        self.assertEqual(len(res["claims"]), 2)
+        c = res["claims"][1]
+        self.assertEqual(c["relation"], "has_value")
+        self.assertEqual(c["subject"], "the yield")
+        self.assertEqual(c["object"], "1.2 ± 0.3 mmol")
+        ev = c["evidence"]
+        self.assertEqual(text[ev["char_start"]:ev["char_end"]], ev["snippet"])
+
+    def test_leading_subordinate_and_concessive_split(self):
+        text = ("While the yield increased from 40% to 75%, the selectivity decreased to 82% at 80 °C. "
+                "Although the catalyst was stable in batch tests, it lost 15% activity in continuous flow after 100 h.")
+        wo, res = build(make_case([text]))
+        self.assertEqual([c["split_kind"] for c in res["claims"]], ["subordinate", "main", "subordinate", "main"])
+        self.assertEqual([c["relation"] for c in res["claims"]], ["increases", "decreases", "states", "decreases"])
+        last = res["claims"][3]
+        self.assertTrue(last["subject_inherited"])
+        self.assertEqual(last["subject"], "the catalyst")
+        self.assertEqual(last["evidence"]["snippet"], "it lost 15% activity in continuous flow after 100 h")
+        self.assertEqual(last["context_span"]["subject"], "the catalyst")
+        self.assertTrue(last["context_span"]["snippet"].startswith("Although"))
+        self.assertEqual(last["text"], "the catalyst lost 15% activity in continuous flow after 100 h")
+        self.assertIn("SUBJECT_INHERITED", [ck["code"] for ck in last["checks"]])
+
+    def test_possessive_inheritance_and_inference_tail(self):
+        text = "The catalyst is more active than Pt/C at low overpotential and its stability exceeds 1000 h, indicating that the active sites are robust."
+        wo, res = build(make_case([text]))
+        self.assertEqual(len(res["claims"]), 3)
+        c1, c2, c3 = res["claims"]
+        self.assertEqual(c1["relation"], "outperforms")
+        self.assertEqual(c2["relation"], "has_value")
+        self.assertTrue(c2["subject_inherited"])
+        self.assertEqual(c2["text"], "The catalyst's stability exceeds 1000 h")
+        self.assertEqual(c2["evidence"]["snippet"], "its stability exceeds 1000 h")
+        self.assertEqual(c3["relation"], "suggests")
+        self.assertEqual(c3["evidence_type"], "indirect")
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(text[ev["char_start"]:ev["char_end"]], ev["snippet"])
+
+    def test_expletive_frame_and_comparison_leads(self):
+        wo, res = build(make_case(["It has been reported that nanopublications improve reproducibility."]))
+        c = res["claims"][0]
+        self.assertEqual(c["relation"], "enhances")
+        self.assertEqual(c["subject"], "nanopublications")
+        self.assertEqual(c["evidence_type"], "indirect")
+        self.assertIn("reported", c["hedges"])
+        for text in ("Compared with TiO2, the Z-scheme heterojunction showed a 3.2-fold higher H2 evolution rate under visible light.",
+                     "When compared with TiO2, the catalyst showed a 2.1-fold higher H2 yield under visible light."):
+            wo2, res2 = build(make_case([text]))
+            self.assertEqual(len(res2["claims"]), 1, text)
+            c2 = res2["claims"][0]
+            self.assertEqual(c2["relation"], "outperforms", text)
+            self.assertEqual(c2["object"], "TiO2", text)
+
+    def test_negation_cause_and_optional_metadata(self):
+        wo, res = build(make_case([
+            "In contrast to previous reports, the catalyst did not lose activity; however, the selectivity dropped from 98% to 71% at 80 °C.",
+            "This was attributed to sintering of Pd nanoparticles.",
+        ]))
+        self.assertEqual([c["relation"] for c in res["claims"]], ["no_effect", "decreases", "causes"])
+        c1, c2, c3 = res["claims"]
+        self.assertEqual(c1["subject"], "the catalyst")
+        self.assertTrue(c1["negation"])
+        self.assertEqual(c2["subject"], "the selectivity")
+        self.assertEqual(c3["subject"], "This")
+        self.assertEqual(c3["object"], "sintering of Pd nanoparticles")
+        case = {"case_id": "opt-1", "paper": {"title": "T", "authors": ["A"], "year": 2024},
+                "paragraphs": [{"id": "p1", "text": "The yield increased by 5%."}]}
+        wo2, res2 = build(case)
+        self.assertEqual(res2["status"], "success")
+        self.assertIn("SOURCE_FIELD_MISSING", [u["code"] for u in res2["uncertainties"]])
+        self.assertTrue(all(u["severity"] == "info" for u in res2["uncertainties"] if u["code"] == "SOURCE_FIELD_MISSING"))
+        self.assertIn("doi", res2["paper"]["missing_fields"])
+
 
 import codecs
 
@@ -234,10 +315,10 @@ class CliTests(unittest.TestCase):
             self.assertIn("claims", fields)
             self.assertGreaterEqual(len(fields), 4)
             self.assertTrue(all(v["present"] for v in fields.values()), fields)
-            self.assertEqual(len(res["claims"]), 12)
-            self.assertEqual(len(res["nanopublications"]), 12)
-            self.assertEqual(res["summary"]["claims"], 12)
-            self.assertEqual(res["summary"]["duplicates_removed"], 1)
+            self.assertEqual(len(res["claims"]), 14)
+            self.assertEqual(len(res["nanopublications"]), 14)
+            self.assertEqual(res["summary"]["claims"], 14)
+            self.assertEqual(res["summary"]["duplicates_removed"], 2)
             np0 = res["nanopublications"][0]
             for key in ("id", "assertion", "provenance", "publication_info", "confidence", "checks"):
                 self.assertIn(key, np0)
@@ -245,7 +326,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(np0["provenance"]["source"]["doi"], "10.0000/demo.nanopub.001")
             self.assertEqual(np0["provenance"]["extraction"]["skill"], "reading-nanopubs")
             self.assertTrue(all(e["verbatim"] for e in res["evidence_index"]))
-            self.assertEqual(len(res["evidence_index"]), 12)
+            self.assertEqual(len(res["evidence_index"]), 14)
 
     def test_cli_run_is_deterministic(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
@@ -315,11 +396,10 @@ class CliTests(unittest.TestCase):
             self.assertIn("error:", msg)
             self.assertIn("invalid json", msg)
             self.assertNotIn("traceback", msg)
-            res = json.loads(out.read_text("utf8"))
-            self.assertEqual(res["status"], "cannot_determine")
-            self.assertEqual(res["claims"], [])
-            self.assertIs(res["ingestion"]["fallback"], True)
-            self.assertEqual(res["uncertainties"][0]["code"], "INPUT_ERROR")
+            self.assertTrue(out.is_file())
+            fallback = json.loads(out.read_text("utf8"))
+            self.assertEqual(fallback["status"], "cannot_determine")
+            self.assertEqual(fallback["claims"], [])
             missing = run_cli("inspect", str(Path(tmp) / "nope.json"))
             self.assertEqual(missing.returncode, 0)
             self.assertIn("error:", (missing.stdout + missing.stderr).lower())
@@ -351,7 +431,7 @@ class CliTests(unittest.TestCase):
             res = json.loads(out.read_text("utf8"))
             self.assertEqual(res["case_id"], "demo-nanopub-001")
             self.assertIs(res["fictional"], True)
-            self.assertEqual(len(res["claims"]), 12)
+            self.assertEqual(len(res["claims"]), 14)
 
     def test_demo_matches_gold_and_baseline_comparison(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
@@ -363,7 +443,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(info["status"], "success")
             self.assertTrue(info["verify_ok"])
             self.assertTrue(info["gold_match"])
-            self.assertEqual(info["claims"], 12)
+            self.assertEqual(info["claims"], 14)
             self.assertEqual(info["naive_claims"], 4)
             for name in ("result.json", "claims.csv", "naive.json", "comparison.json", "report.md", "verify.json"):
                 self.assertTrue((d / name).is_file(), name)
@@ -373,7 +453,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(naive["claims_total"], 4)
             self.assertEqual(naive["atomic_ratio"], 0.0)
             self.assertEqual(naive["median_evidence_ratio"], 1.0)
-            self.assertEqual(skill["claims_total"], 12)
+            self.assertEqual(skill["claims_total"], 14)
             self.assertGreater(skill["atomic_ratio"], 0.8)
             self.assertLess(skill["median_evidence_ratio"], 0.5)
             self.assertEqual(skill["evidence_verbatim_ratio"], 1.0)
@@ -382,7 +462,7 @@ class CliTests(unittest.TestCase):
             self.assertGreater(comp["deltas"]["atomic_claims"], 0)
             self.assertLess(comp["deltas"]["median_evidence_ratio"], 0)
             gold = json.loads((SKILL / "assets" / "sample-expected.json").read_text("utf8"))
-            self.assertEqual(gold["claims_count"], 12)
+            self.assertEqual(gold["claims_count"], 14)
             self.assertTrue(gold["fictional"])
             r2 = run_cli("demo", str(d))
             self.assertEqual(r2.returncode, 0)
@@ -399,7 +479,7 @@ class CliTests(unittest.TestCase):
             rep = json.loads(cmp_out.read_text("utf8"))
             self.assertEqual(rep["case_id"], "demo-nanopub-001")
             self.assertEqual(rep["methods"]["naive"]["metrics"]["claims_total"], 4)
-            self.assertEqual(rep["methods"]["skill"]["metrics"]["claims_total"], 12)
+            self.assertEqual(rep["methods"]["skill"]["metrics"]["claims_total"], 14)
             self.assertGreater(rep["methods"]["skill"]["metrics"]["atomic_ratio"], 0.8)
             self.assertEqual(json.loads(r.stdout), {"case_id": rep["case_id"], "naive": rep["methods"]["naive"]["metrics"],
                                                      "skill": rep["methods"]["skill"]["metrics"], "deltas": rep["deltas"]})
@@ -609,6 +689,45 @@ class ExtendedCompatibilityTests(unittest.TestCase):
                 nanopubs.DEFAULT_INPUT, nanopubs.DEFAULT_OUTPUT = old_in, old_out
 
 
+class GuardrailTests(unittest.TestCase):
+    def test_unit_abbrev_sentence_split_keeps_offsets(self):
+        text = "The reaction was heated at 80 °C for 30 min. The yield increased by 12% at 25 C. Next, the film contained silver."
+        spans = nano_core.split_sentences(text)
+        self.assertEqual(len(spans), 3)
+        wo, res = build(make_case([text]))
+        self.assertEqual(len(res["claims"]), 3)
+        pts = {p["id"]: p["text"] for p in res["paragraphs"]}
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(pts[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+        self.assertEqual(res["claims"][1]["relation"], "increases")
+
+    def test_hard_caps_bound_claims_and_result_size(self):
+        text = " ".join("The catalyst sample %d increased the yield by %d%% under UV light." % (i, i % 90 + 1) for i in range(1500))
+        wo, res = build(make_case([text]))
+        self.assertLessEqual(len(res["claims"]), 400)
+        raw = json.dumps(res, ensure_ascii=False, indent=2).encode("utf8")
+        self.assertLessEqual(len(raw), 1200000)
+        self.assertLessEqual(res["ingestion"]["text_chars"], 60000)
+        codes = [u["code"] for u in res["uncertainties"]]
+        self.assertIn("MATERIAL_TRUNCATED", codes)
+        self.assertIn("CLAIM_LIMIT_REACHED", codes)
+        self.assertEqual(res["status"], "partial")
+        pts = {p["id"]: p["text"] for p in res["paragraphs"]}
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(pts[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+
+    def test_minimal_fallback_never_raises(self):
+        res = nanopubs.gff("missing.json", {"case_id": "x"}, RuntimeError("boom"))
+        self.assertEqual(res["case_id"], "x")
+        self.assertEqual(res["status"], "cannot_determine")
+        self.assertEqual(res["claims"], [])
+        self.assertIs(res["ingestion"]["fallback"], True)
+        self.assertEqual(res["uncertainties"][0]["code"], "INTERNAL_ERROR")
+
+
+
 
 class HardeningTests(unittest.TestCase):
     def test_cli_always_exits_zero_on_errors(self):
@@ -707,8 +826,207 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(len(txt.split("\f")), 500)
         self.assertTrue(txt.startswith("The yield increased by 9%"))
 
+class BenchmarkTests(unittest.TestCase):
+    def test_benchmark_assets_gold_shape(self):
+        gold = json.loads((SKILL / "assets" / "benchmark-expected.json").read_text("utf8"))
+        case = json.loads((SKILL / "assets" / "benchmark-case.json").read_text("utf8"))
+        self.assertIs(gold["fictional"], True)
+        self.assertIs(case["fictional"], True)
+        self.assertEqual(gold["benchmark_id"], "reading-nanopubs-benchmark-v1")
+        self.assertEqual(gold["total_claims"], 20)
+        self.assertEqual(len(gold["claims"]), 20)
+        self.assertEqual(len(gold["answers"]), 11)
+        self.assertEqual(set(gold["answers"]), set(gold["question_definitions"]))
+        self.assertEqual(len(case["paragraphs"]), 6)
+        for c in gold["claims"]:
+            self.assertEqual(set(c), {"text", "subject", "relation", "object", "negation", "evidence_type", "snippet", "char_start", "char_end"})
+            self.assertIn(c["relation"], nano_io.RELATION_VOCAB)
+            self.assertIn(c["evidence_type"], ("direct", "indirect"))
+        ans = gold["answers"]
+        self.assertTrue(ans["evidence_verbatim_all"])
+        self.assertEqual(ans["duplicate_removed"], 1)
+        self.assertEqual(ans["duplicate_kept"], ["C010"])
+        self.assertEqual(len(ans["numeric_conflict_claims"]), 2)
+        self.assertEqual(len(ans["not_reported_claims"]), 1)
+        self.assertEqual(len(ans["reported_uncertainty_claims"]), 1)
+        self.assertEqual(len(ans["indirect_claims"]), 2)
+        self.assertGreaterEqual(len(ans["relation_counts"]), 10)
+        self.assertTrue({"condition", "ph", "sample_size"} <= set(ans["qualifier_types"]))
+
+    def test_benchmark_cli_report_and_determinism(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            out = Path(tmp) / "benchmark-report.json"
+            r = run_cli("benchmark")
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            self.assertNotIn("traceback", (r.stdout + r.stderr).lower())
+            rep = json.loads(r.stdout)
+            self.assertIs(rep["fictional"], True)
+            self.assertIn("not an official case or score", rep["note"])
+            self.assertEqual(rep["benchmark"], "reading-nanopubs-benchmark-v1")
+            self.assertEqual(rep["case_id"], "bench-nanopub-001")
+            self.assertEqual(rep["status"], "success")
+            self.assertIs(rep["verify_ok"], True)
+            self.assertEqual(rep["gold_total"], 20)
+            self.assertEqual(rep["gold_matches"], 20)
+            self.assertIs(rep["gold_match"], True)
+            self.assertEqual(rep["questions_total"], 11)
+            self.assertEqual(rep["questions_passed"], 11)
+            self.assertEqual(rep["questions_mismatch"], [])
+            skill = rep["skill_metrics"]
+            naive = rep["naive_metrics"]
+            self.assertEqual(skill["claims_total"], 20)
+            self.assertEqual(skill["atomic_ratio"], 1.0)
+            self.assertEqual(skill["evidence_verbatim_ratio"], 1.0)
+            self.assertEqual(skill["source_completeness_ratio"], 1.0)
+            self.assertLess(skill["median_evidence_ratio"], 0.5)
+            self.assertGreater(naive["median_evidence_ratio"], skill["median_evidence_ratio"])
+            self.assertEqual(naive["claims_total"], 6)
+            self.assertGreater(rep["deltas"]["atomic_claims"], 0)
+            self.assertLess(rep["deltas"]["median_evidence_ratio"], 0)
+            self.assertGreater(rep["deltas"]["qualifier_bearing_ratio"], 0)
+            r2 = run_cli("benchmark", "-o", str(out))
+            self.assertEqual(r2.returncode, 0)
+            self.assertEqual(json.loads(out.read_text("utf8")), rep)
+            r3 = run_cli("benchmark")
+            self.assertEqual(r3.stdout, r.stdout)
+
+
+class VerifyDeepChecks(unittest.TestCase):
+    def _result(self, tmp):
+        out = Path(tmp) / "result.json"
+        self.assertEqual(run_cli("run", str(SAMPLE), "-o", str(out)).returncode, 0)
+        return json.loads(out.read_text("utf8"))
+
+    def _verify(self, tmp, res):
+        bad = Path(tmp) / "tampered.json"
+        bad.write_text(json.dumps(res, ensure_ascii=False), encoding="utf8")
+        v = run_cli("verify", str(SAMPLE), str(bad))
+        self.assertEqual(v.returncode, 0)
+        self.assertNotIn("traceback", (v.stdout + v.stderr).lower())
+        rep = json.loads(v.stdout)
+        self.assertIs(rep["ok"], False)
+        return {p["code"] for p in rep["problems"]}
+
+    def test_nanopub_structure_tampering(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            res = self._result(tmp)
+            r1 = copy.deepcopy(res)
+            del r1["nanopublications"][0]["publication_info"]
+            self.assertIn("NANOPUB_MISSING_FIELD", self._verify(tmp, r1))
+            r2 = copy.deepcopy(res)
+            r2["nanopublications"][0]["assertion"]["relation"] = "equals"
+            self.assertIn("NANOPUB_ASSERTION_MISMATCH", self._verify(tmp, r2))
+            r3 = copy.deepcopy(res)
+            r3["nanopublications"][0]["provenance"]["evidence"]["snippet"] = "tampered snippet"
+            self.assertIn("NANOPUB_PROVENANCE_MISMATCH", self._verify(tmp, r3))
+            r4 = copy.deepcopy(res)
+            r4["nanopublications"][0]["provenance"]["source"]["source_id"] = ""
+            self.assertIn("NANOPUB_SOURCE_MISSING", self._verify(tmp, r4))
+
+    def test_claim_and_evidence_tampering(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            res = self._result(tmp)
+            r1 = copy.deepcopy(res)
+            orig_group = r1["claims"][0]["relation_group"]
+            r1["claims"][0]["relation_group"] = "descriptive" if orig_group != "descriptive" else "quantitative"
+            self.assertIn("RELATION_GROUP_MISMATCH", self._verify(tmp, r1))
+            r2 = copy.deepcopy(res)
+            r2["claims"][0]["confidence"]["basis"] = []
+            self.assertIn("CONFIDENCE_BASIS_MISSING", self._verify(tmp, r2))
+            r3 = copy.deepcopy(res)
+            r3["claims"][0]["confidence"]["level"] = "certain"
+            self.assertIn("CONFIDENCE_BASIS_MISSING", self._verify(tmp, r3))
+            idx = next(i for i, c in enumerate(res["claims"]) if c["qualifiers"])
+            r4 = copy.deepcopy(res)
+            q = r4["claims"][idx]["qualifiers"][0]
+            q["char_end"] = q["char_start"]
+            self.assertIn("QUALIFIER_OFFSETS_INVALID", self._verify(tmp, r4))
+            r5 = copy.deepcopy(res)
+            r5["evidence_index"][0]["snippet"] = "tampered evidence snippet"
+            self.assertIn("EVIDENCE_INDEX_ROUNDTRIP_FAILED", self._verify(tmp, r5))
+
+
+class ChineseSupportTests(unittest.TestCase):
+    PARAS = [
+        "该复合材料在25 °C下去除了92.4%的亚甲基蓝，并且在5次循环后保持稳定。",
+        "结果表明该材料可能适用于实际废水处理，但是长期稳定性尚不清楚。",
+        "长期稳定性在实际废水中尚未报道。未观察到显著差异。",
+        "该催化剂抑制了细菌生长，并且其活性优于商业催化剂。",
+    ]
+
+    def test_chinese_claims_offsets_relations_and_cues(self):
+        wo, res = build(make_case(self.PARAS))
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(len(res["claims"]), 8)
+        pts = {p["id"]: p["text"] for p in res["paragraphs"]}
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(pts[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+            for q in c["qualifiers"]:
+                sl = pts[ev["paragraph_id"]][q["char_start"]:q["char_end"]]
+                self.assertTrue(sl.endswith(q["text"]), (c["claim_id"], q, sl))
+        by_text = {c["text"]: c for c in res["claims"]}
+        self.assertEqual(by_text["该复合材料在25 °C下去除了92.4%的亚甲基蓝"]["relation"], "decreases")
+        self.assertEqual(by_text["在5次循环后保持稳定。"]["relation"], "no_effect")
+        self.assertEqual(by_text["未观察到显著差异。"]["relation"], "no_effect")
+        self.assertTrue(by_text["未观察到显著差异。"]["negation"])
+        self.assertEqual(by_text["该催化剂抑制了细菌生长"]["relation"], "inhibits")
+        self.assertEqual(by_text["其活性优于商业催化剂。"]["relation"], "outperforms")
+        hedge = by_text["结果表明该材料可能适用于实际废水处理"]
+        self.assertIn("可能", hedge["hedges"])
+        self.assertEqual(hedge["evidence_type"], "indirect")
+        nr_claim = by_text["长期稳定性在实际废水中尚未报道。"]
+        self.assertEqual(nr_claim["relation"], "states")
+        self.assertTrue(nr_claim["negation"])
+        qtypes = {q["type"] for c in res["claims"] for q in c["qualifiers"]}
+        self.assertTrue({"temperature", "duration"} <= qtypes, qtypes)
+        unc = {u["code"]: u for u in res["uncertainties"]}
+        self.assertIn("NOT_REPORTED", unc)
+        self.assertIn("REPORTED_UNCERTAINTY", unc)
+        self.assertEqual(nr_claim["claim_id"], unc["NOT_REPORTED"]["related_claim"])
+
+
+class PdfHelperAndDocsTests(unittest.TestCase):
+    def test_pdf_text_clean_and_external_fallback(self):
+        self.assertTrue(nano_io.pdf_text_clean("The composite removed 92.4% of arsenate within 45 min under neutral pH."))
+        self.assertTrue(nano_io.pdf_text_clean("该复合材料在25 °C下去除了92.4%的亚甲基蓝，并且在5次循环后保持稳定。"))
+        self.assertFalse(nano_io.pdf_text_clean(""))
+        self.assertFalse(nano_io.pdf_text_clean("too short"))
+        self.assertFalse(nano_io.pdf_text_clean("\x00\x01\x02\x03" * 60))
+        missing = Path(tempfile.gettempdir()) / "reading-nanopubs-missing-file-for-test.pdf"
+        self.assertEqual(nano_io.pdf_text_external(missing), "")
+
+    def test_docs_assets_and_bundle_limits(self):
+        self.assertEqual(nanopubs.DEFAULT_INPUT, "/input/case.json")
+        self.assertEqual(nanopubs.DEFAULT_OUTPUT, "/app/output/result.json")
+        for rel in ("SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "agents/openai.yaml",
+                    "references/contract.md", "references/rules.md", "references/schema.md",
+                    "references/limits.md", "references/benchmark.md",
+                    "assets/sample-case.json", "assets/sample-expected.json",
+                    "assets/benchmark-case.json", "assets/benchmark-expected.json",
+                    "scripts/nano_core.py", "scripts/nano_io.py", "scripts/nanopubs.py"):
+            p = SKILL / rel
+            self.assertTrue(p.is_file(), rel)
+            self.assertGreater(p.stat().st_size, 0, rel)
+        url = (SKILL / "GITHUB_URL.txt").read_text("utf8").strip()
+        self.assertTrue(url.startswith("https://github.com/"))
+        self.assertIn("skills/reading-nanopubs", url)
+        skill_md = (SKILL / "SKILL.md").read_text("utf8")
+        for token in ("/input/case.json", "/app/output/result.json", "benchmark", "verify"):
+            self.assertIn(token, skill_md)
+        for rel in ("SKILL.md", "SUBMISSION.md", "references/contract.md", "references/rules.md",
+                    "references/schema.md", "references/limits.md", "references/benchmark.md"):
+            text = (SKILL / rel).read_text("utf8")
+            for bad in ("E:" + chr(92), "C:" + chr(92), "/mnt" + "/", "/home" + "/", "@" + "hotmail", "@" + "outlook"):
+                self.assertNotIn(bad, text, (rel, bad))
+        files = [p for p in SKILL.rglob("*") if p.is_file()]
+        self.assertLessEqual(len(files), 50)
+        self.assertLessEqual(sum(p.stat().st_size for p in files), 2 * 1024 * 1024)
+        for p in files:
+            self.assertNotIn("__pycache__", p.parts)
+            self.assertNotIn(p.suffix.lower(), {".pyc", ".pyo", ".exe", ".dll", ".so", ".zip", ".png", ".jpg", ".pdf"})
+            self.assertLessEqual(p.stat().st_size, 500 * 1024, p.name)
+
 
 if __name__ == "__main__":
-    unittest.main()
-
     unittest.main()

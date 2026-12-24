@@ -1,18 +1,34 @@
-import csv,hashlib,html,io,json,re,zlib
+import csv,hashlib,html,io,json,re,shutil,subprocess,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.3.0"
+VERSION="3.4.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
 SOURCE_FIELDS=["title","authors","year","doi","venue","version"]
+CORE_SOURCE=("title","authors","year")
 gq={"title":["title","paper_title","name","article_title"],"authors":["authors","author","creators","author_list"],"year":["year","publication_year","pub_year","date","published_year","publication_date","published"],"doi":["doi","DOI"],"venue":["venue","journal","container_title","journal_name","publication_title","booktitle","proceedings"],"version":["version","edition","revision"],"url":["url","link","source_url"],"identifier":["identifier","id","paper_id","pmid","pmcid","arxiv"]}
-gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article_text","body_text","main_text","text_blocks","abstracts"]
+gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article","article_text","body_text","main_text","text_blocks","abstracts"]
+gP1=re.compile(r"(?i)^(it|they|this|these|he|she)\b\s*")
+gP2=re.compile(r"(?i)^(its|their|his|her)\b\s*")
+def compose_text(subj,sn):
+	s=str(subj or"").strip().strip(" ,;:")
+	if not s:
+		return sn
+	m=gP1.match(sn)
+	if m:
+		return s+" "+sn[m.end():]
+	m=gP2.match(sn)
+	if m:
+		return s+("'"if s.endswith("s")else"'s")+" "+sn[m.end():]
+	return s+" "+sn
 gd={"claims":"claims","assertions":"claims","claim_list":"claims","断言":"claims","nanopublications":"nanopublications","nanopubs":"nanopublications","纳米出版物":"nanopublications","evidence":"evidence_index","evidence_index":"evidence_index","evidence_spans":"evidence_index","证据":"evidence_index","sources":"sources","provenance":"sources","来源":"sources","status":"status","状态":"status","uncertainties":"uncertainties","limitations":"uncertainties","不确定性":"uncertainties","summary":"summary","摘要":"summary","case_id":"case_id","checks":"checks","检查":"checks","paragraphs":"paragraphs","段落":"paragraphs","run":"run","task":"task","paper":"paper","duplicates":"duplicate_groups","ingestion":"ingestion","nanopublication":"nanopublications","statement":"claims","statements":"claims","findings":"claims","metadata":"paper","source_metadata":"sources","uncertainty":"uncertainties","gaps":"uncertainties","results":"claims"}
 gD=(".txt",".md",".markdown",".text",".rst",".tex")
 gC=(".html",".htm",".xhtml")
 gb=8000
 gl=4000
+g_budget=60000
+
 gM=re.compile(r"[^\s<>\"']+\.(?:pdf|txt|md|markdown|text|rst|tex|html?|xhtml|json|csv|tsv)$",re.I)
 gm={"output_contract","output contract","contract","result","result.json","fields","required_fields","required fields","output_fields","output fields","schema","输出契约","交付要求","输出要求","输出","结果","要求"}
 class NanoError(Exception):
@@ -180,6 +196,28 @@ def extract_pdf_text(data):
 	except Exception:
 		return ""
 	return "\f".join(_d)
+def pdf_text_clean(t,min_chars=30,min_ratio=0.75):
+	_s=str(t or"").replace("\f","").strip()
+	if len(_s)<min_chars:
+		return False
+	_g=sum(1 for ch in _s if ch.isprintable()and(ch.isascii()or ch.isalpha()or ord(ch)>=0x2E80 or ch in"°±µμ·–—‘’“”"))
+	return _g/float(max(1,len(_s)))>=min_ratio
+def pdf_text_external(fp,timeout=25):
+	try:
+		exe=shutil.which("pdftotext")
+		if not exe:
+			return ""
+		for args in((exe,"-layout","-enc","UTF-8",str(fp),"-"),(exe,str(fp),"-")):
+			try:
+				cp=subprocess.run(args,capture_output=True,timeout=timeout)
+			except Exception:
+				continue
+			out=cp.stdout.decode("utf-8","ignore")if cp.stdout else""
+			if cp.returncode==0 and out.strip():
+				return out
+	except Exception:
+		pass
+	return ""
 def gW(data):
 	try:
 		return data.decode("utf-8-sig")
@@ -197,7 +235,11 @@ def gB(fp,skipped,name,depth=0):
 		return[{"id":None,"page":b["page"],"section":_g,"text":b["text"]}for b in split_text_blocks(text)]
 	if _f==".pdf":
 		_j=extract_pdf_text(_c)
-		_a=pack(_j)if _j.strip()else[]
+		if not pdf_text_clean(_j):
+			_alt=pdf_text_external(fp)
+			if _alt and len(_alt.strip())>len((_j or"").strip()):
+				_j=_alt
+		_a=pack(_j)if (_j or"").strip()else[]
 		if not _a:
 			skip("pdf_text_unavailable")
 		return _a
@@ -356,23 +398,29 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	c=c if isinstance(c,dict)else raw
 	_b,_o=gn(raw,base_dir)
 	_i,_n,_g=[],set(),0
+	_used,_stop=0,False
 	for _f,b in enumerate(_b,1):
 		_q=gQ(b.get("text",""))
 		if not _q:
 			continue
-		if len(_i)>=gl:
-			_o.append({"source":"blocks","reason":"paragraph_limit_exceeded","ext":""});break
 		_m=b.get("id")
 		_a=str(_m).strip()if _m not in(None,"")else "p%d"%_f
 		_l=gh(_q)
 		_g+=len(_l)>1
 		for j,_k in enumerate(_l):
+			if len(_i)>=gl or _used+len(_k)>g_budget:
+				_o.append({"source":"blocks","reason":"paragraph_limit_exceeded" if len(_i)>=gl else "text_budget_exceeded","ext":""})
+				_stop=True
+				break
 			_c=_a if j==0 else "%s-%d"%(_a,j+1)
 			_j,k=_c,2
 			while _j in _n:
 				_j="%s-%d"%(_c,k);k+=1
 			_n.add(_j)
+			_used+=len(_k)
 			_i.append({"id":_j,"page":gL(b.get("page")),"section":b.get("section"),"text":_k})
+		if _stop:
+			break
 	_h=extract_paper(raw)
 	_d=next((str(d[k]).strip()for d in(raw,c)for k in("case_id","caseId","id")if isinstance(d.get(k),(str,int))and not isinstance(d.get(k),bool)and str(d[k]).strip()),None)
 	if not _d:
@@ -386,13 +434,13 @@ def build_workorder(raw,base_dir=None,source_label=None):
 		_p=canon(_p)
 	_e=pick(("output_contract","output_spec","required_fields","contract"))
 	U=lambda c,s,m:{"code":c,"severity":s,"message":m,"related_claim":None}
-	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")=="paragraph_limit_exceeded" else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
+	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")in("paragraph_limit_exceeded","text_budget_exceeded") else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
 	if _g:
 		_r.append(U("LONG_PARAGRAPH_SPLIT","info","%d long paragraph(s) split at sentence boundaries"%_g))
 	if not _i:
 		_r.append(U("NO_TEXT_MATERIAL","warn","no paragraph text was found in the input"))
-	_r+=[U("SOURCE_FIELD_MISSING","warn","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
-	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"skipped":_o,"long_paragraphs_split":_g},"ingestion_uncertainties":_r,"source_label":source_label}
+	_r+=[U("SOURCE_FIELD_MISSING","warn"if f in CORE_SOURCE else"info","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
+	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g},"ingestion_uncertainties":_r,"source_label":source_label}
 def looks_like_workorder(obj):
 	return isinstance(obj,dict)and isinstance(obj.get("paragraphs"),list)and isinstance(obj.get("paper"),dict)and "ingestion_uncertainties" in obj
 def gw(s):
@@ -467,6 +515,17 @@ gT=re.compile(r"\bpH\s*(?:(?:exceeded|exceeds|above|below|over|under|was|reached
 gN=re.compile(r"\d+(?:\.\d+)?\s*(?:sec|min|hr|days?|weeks?|months?|years?|cycles?|h|d|s)\b|\b(?:two|three|four|five|six|seven|eight|nine|ten)\s+(?:cycles?|days?|hours?|weeks?|months?|years?)\b",re.I)
 gH=re.compile(r"\d+(?:\.\d+)?\s*(?:mg/g|mg/L|g/L|mL/g|m2/g|wt%|%|mg|kg|µg|μg|ug|ng|mL|ml|mM|µM|μM|uM|nM|ppm|mol|L|g|M)\b",re.I)
 gJ=re.compile(r"\b(under|in|at|during|after|before|upon|with|without|using|when|for|from)\s+((?:(?!\b(?:under|in|at|during|after|before|upon|with|without|using|when|for|from)\b)[^,;.]|[.](?=[0-9])){1,60})",re.I)
+gX=re.compile(r"\b(?:compared\s+(?:with|to)|relative\s+to|versus|vs\.?)\s+([^,;.]{1,50})",re.I)
+gZ=re.compile(r"在\s*([^，。；,;\s][^，。；,;]{1,40}?)\s*(?:(?:条件)?[下时中]|期间|过程中|之后|之前|后|前)")
+def zh_qualifier_type(t):
+	if "°" in t or "温度" in t:
+		return "temperature"
+	if re.search(r"pH",t,re.I):
+		return "ph"
+	if re.search(r"\d+(?:\.\d+)?\s*(?:min|h|小时|分钟|天|周|月|年|次|周期)",t)or "循环" in t:
+		return "duration"
+	return "condition"
+gY=re.compile(r"\b(?:attributed\s+to|due\s+to|because\s+of|owing\s+to)\s+([^,;.]{1,60})",re.I)
 gz={"this study","this work","addition","contrast","summary","general","particular","detail"}
 gj={"and","but","which","that","who","was","were","is","are","has","have","had","shows","showed","remains","remained","may","might","although"}
 def gi(tok):
@@ -533,6 +592,31 @@ def extract_qualifiers(text,abs_start):
 		_b.append({"type":gc(m.group(1),_c),"text":_c,"char_start":abs_start+m.start(0),"char_end":abs_start+m.start(2)+len(_c)})
 		if len(_b)>=4:
 			break
+	for _pm,_pt in((gX,"comparison"),(gY,"cause")):
+		for m in _pm.finditer(text):
+			if len(_b)>=4:
+				break
+			_raw=m.group(1)
+			_c=_raw.strip(" ,;")
+			_a=_c.lower()
+			if len(_c)<2 or _a in _d:
+				continue
+			_off=_raw.find(_c)
+			_st=abs_start+m.start(1)+(_off if _off>=0 else 0)
+			_d.add(_a)
+			_b.append({"type":_pt,"text":_c,"char_start":_st,"char_end":_st+len(_c)})
+	for m in gZ.finditer(text):
+		if len(_b)>=4:
+			break
+		_raw=m.group(1)
+		_c=_raw.strip()
+		_a=_c.lower()
+		if len(_c)<2 or _a in _d:
+			continue
+		_off=_raw.find(_c)
+		_st=abs_start+m.start(1)+(_off if _off>=0 else 0)
+		_d.add(_a)
+		_b.append({"type":zh_qualifier_type(_c),"text":_c,"char_start":_st,"char_end":_st+len(_c)})
 	for m in gU.finditer(text):
 		if len(_b)>=4:
 			break
@@ -543,14 +627,16 @@ def extract_qualifiers(text,abs_start):
 		_b.append({"type":"sample_size","text":_c,"char_start":abs_start+m.start(0),"char_end":abs_start+m.end(0)})
 	_b.sort(key=lambda q:q["char_start"])
 	return _b
-gR=re.compile(r"\b(?:remains?\s+(?:uncertain|unclear|unknown)|is\s+not\s+(?:yet\s+)?(?:clear|known)|not\s+(?:yet\s+)?(?:reported|measured|determined|available|evaluated)|has\s+yet\s+to\s+be|further\s+(?:studies|work|research)\s+(?:are|is)\s+(?:needed|required))\b",re.I)
+gR=re.compile(r"\b(?:remains?\s+(?:uncertain|unclear|unknown)|is\s+not\s+(?:yet\s+)?(?:clear|known)|not\s+(?:yet\s+)?(?:reported|measured|determined|available|evaluated)|has\s+yet\s+to\s+be|further\s+(?:studies|work|research)\s+(?:are|is)\s+(?:needed|required))\b|(?:尚|仍)?未(?:见)?(?:报道|报告|测定|测量|确定|评估|检测|研究)|(?:尚|仍)?不清楚|不确定|有待(?:进一步)?(?:研究|验证|确认)",re.I)
 def check_claim(claim,para_text):
 	ev,_e=claim["evidence"],claim["text"]
 	sn=ev["snippet"]
 	_b=claim.get("context_span")
+	_ps=(_b or {}).get("subject")
+	_ctx_ok=bool(claim.get("subject_inherited")and _ps and _e==compose_text(_ps,sn))
 	_d=set(numbers_in((_b["snippet"]+" "+sn)if(claim.get("subject_inherited")and _b)else sn))
 	_a=_uniq([n for n in numbers_in(_e)if n not in _d])
-	_c=[(not sn,"EMPTY_EVIDENCE","error","empty snippet"),(para_text[ev["char_start"]:ev["char_end"]]!=sn,"EVIDENCE_NOT_AT_OFFSETS","error","snippet differs from text at offsets"),(not(_e==sn or(claim.get("subject_inherited")and _e.endswith(sn))),"CLAIM_NOT_VERBATIM","warn","claim text not verbatim"),(bool(_a),"NUMBER_UNSUPPORTED","warn","unsupported numbers: "+", ".join(_a)),(claim["relation"]=="states","RELATION_GENERIC","info","no relation cue; states"),(claim["evidence_type"]=="indirect","INFERENCE_INDIRECT","info","inference or hedge cue; indirect"),(bool(claim.get("subject_inherited")),"SUBJECT_INHERITED","info","subject inherited from previous clause"),(len(_e)>260,"OVERBROAD_CLAIM","warn","claim exceeds 260 chars"),(len(sn)>320,"EVIDENCE_TOO_LONG","warn","snippet exceeds 320 chars"),(bool(claim.get("hedges")),"HEDGE_PRESENT","info","hedges: "+", ".join(claim.get("hedges")or[])),(bool(gR.search(_e)),"REPORTED_GAP","info","text reports uncertainty or gap"),]
+	_c=[(not sn,"EMPTY_EVIDENCE","error","empty snippet"),(para_text[ev["char_start"]:ev["char_end"]]!=sn,"EVIDENCE_NOT_AT_OFFSETS","error","snippet differs from text at offsets"),(not(_e==sn or _ctx_ok),"CLAIM_NOT_VERBATIM","warn","claim text not verbatim"),(bool(_a),"NUMBER_UNSUPPORTED","warn","unsupported numbers: "+", ".join(_a)),(claim["relation"]=="states","RELATION_GENERIC","info","no relation cue; states"),(claim["evidence_type"]=="indirect","INFERENCE_INDIRECT","info","inference or hedge cue; indirect"),(bool(claim.get("subject_inherited")),"SUBJECT_INHERITED","info","subject inherited from previous clause"),(len(_e)>260,"OVERBROAD_CLAIM","info","claim exceeds 260 chars"),(len(sn)>320,"EVIDENCE_TOO_LONG","info","snippet exceeds 320 chars"),(bool(claim.get("hedges")),"HEDGE_PRESENT","info","hedges: "+", ".join(claim.get("hedges")or[])),(bool(gR.search(_e)),"REPORTED_GAP","info","text reports uncertainty or gap"),]
 	return[{"code":c,"severity":s,"message":m}for hit,c,s,m in _c if hit]
 def confidence_for(claim):
 	sn,_j=claim["evidence"]["snippet"],claim["text"]

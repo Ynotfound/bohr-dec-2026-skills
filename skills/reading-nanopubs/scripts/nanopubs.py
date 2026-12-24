@@ -94,7 +94,44 @@ def gx(data,result,base_dir=None,source_label=None):
 		if not isinstance(np,dict)or np.get("id")!=(cs[i].get("nanopub_id")if i<len(cs)and isinstance(cs[i],dict)else None):
 			_b("NANOPUB_LINK_MISMATCH","nanopub %d id mismatch"%(i+1))
 			break
-	return{"ok":not pr,"problems":pr[:60],"stats":{"claims":len(cs),"paragraphs":len(_k),"problems":len(pr),"status":result.get("status")}}
+	for i,np in enumerate(ns):
+		if not isinstance(np,dict):
+			continue
+		cl=cs[i]if i<len(cs)and isinstance(cs[i],dict)else{}
+		for k in("id","assertion","provenance","publication_info","confidence","checks"):
+			if k not in np:
+				_b("NANOPUB_MISSING_FIELD","nanopub %d missing %s"%(i+1,k))
+		ass=np.get("assertion")if isinstance(np.get("assertion"),dict)else{}
+		prov=np.get("provenance")if isinstance(np.get("provenance"),dict)else{}
+		pe=prov.get("evidence")if isinstance(prov.get("evidence"),dict)else{}
+		ce=cl.get("evidence")if isinstance(cl.get("evidence"),dict)else{}
+		if ass.get("claim_id")!=cl.get("claim_id")or ass.get("text")!=cl.get("text")or ass.get("relation")!=cl.get("relation"):
+			_b("NANOPUB_ASSERTION_MISMATCH","nanopub %d assertion differs from claim"%(i+1))
+		if pe.get("snippet")!=ce.get("snippet")or(pe.get("locator")or{}).get("char_start")!=ce.get("char_start")or(pe.get("locator")or{}).get("char_end")!=ce.get("char_end"):
+			_b("NANOPUB_PROVENANCE_MISMATCH","nanopub %d provenance evidence differs from claim"%(i+1))
+		src=prov.get("source")if isinstance(prov.get("source"),dict)else{}
+		if not src.get("source_id"):
+			_b("NANOPUB_SOURCE_MISSING","nanopub %d provenance.source lacks source_id"%(i+1))
+	for c in _d:
+		if c.get("relation_group")!=relation_group(c.get("relation")):
+			_b("RELATION_GROUP_MISMATCH","claim %s relation_group inconsistent"%(c.get("claim_id")))
+		cf=c.get("confidence")if isinstance(c.get("confidence"),dict)else{}
+		if cf.get("level")not in("high","medium","low")or not isinstance(cf.get("basis"),list)or not cf.get("basis"):
+			_b("CONFIDENCE_BASIS_MISSING","claim %s confidence basis invalid"%(c.get("claim_id")))
+		ce=c.get("evidence")if isinstance(c.get("evidence"),dict)else{}
+		ptxt=((_k.get(ce.get("paragraph_id"))or{}).get("text"))if isinstance(_k.get(ce.get("paragraph_id")),dict)else None
+		for q in c.get("qualifiers")or[]:
+			if isinstance(q,dict)and isinstance(ptxt,str):
+				qs,qe,qt=q.get("char_start"),q.get("char_end"),q.get("text")
+				if not(isinstance(qt,str)and qt and isinstance(qs,int)and isinstance(qe,int)and 0<=qs<qe<=len(ptxt)and ptxt[qs:qe].endswith(qt)and len(ptxt[qs:qe])<=len(qt)+30):
+					_b("QUALIFIER_OFFSETS_INVALID","claim %s qualifier offsets invalid"%(c.get("claim_id")))
+	for e in ei:
+		if isinstance(e,dict):
+			ce=(_k.get(e.get("paragraph_id"))or{}).get("text")if isinstance(_k.get(e.get("paragraph_id")),dict)else None
+			es,ee=e.get("char_start"),e.get("char_end")
+			if not(isinstance(ce,str)and isinstance(es,int)and isinstance(ee,int)and 0<=es<ee<=len(ce)and ce[es:ee]==e.get("snippet")):
+				_b("EVIDENCE_INDEX_ROUNDTRIP_FAILED","evidence %s not verbatim"%(e.get("evidence_id")))
+	return{"ok":not pr,"problems":pr[:80],"stats":{"claims":len(cs),"paragraphs":len(_k),"problems":len(pr),"status":result.get("status")}}
 def gk(wo):
 	_a=[]
 	for i,p in enumerate(wo["paragraphs"],1):
@@ -329,6 +366,56 @@ def gr(a):
 	_c={"outdir":str(_f),"case_id":_i["case_id"],"status":_i["status"],"claims":len(_i["claims"]),"naive_claims":len(nb["claims"]),"verify_ok":_j["ok"],"gold_match":_b.get("claims")==[[c["claim_id"],c["relation"],c["evidence_type"],c["confidence"]["level"],c["text"]]for c in _i["claims"]],"skill_atomic_ratio":sm["atomic_ratio"],"naive_atomic_ratio":nm["atomic_ratio"],"skill_median_evidence_ratio":sm["median_evidence_ratio"],"naive_median_evidence_ratio":nm["median_evidence_ratio"]}
 	gc(_f/"report.md",_h,_c)
 	print(json.dumps(_c,ensure_ascii=False,sort_keys=True))
+def gproj(claims):
+	_out=[]
+	for c in claims:
+		if not isinstance(c,dict):
+			continue
+		ev=c.get("evidence")or{}
+		_out.append({"text":c.get("text"),"subject":c.get("subject"),"relation":c.get("relation"),"object":c.get("object"),"negation":bool(c.get("negation")),"evidence_type":c.get("evidence_type"),"snippet":ev.get("snippet"),"char_start":ev.get("char_start"),"char_end":ev.get("char_end")})
+	return _out
+def gans(res):
+	cs=[c for c in(res.get("claims")or[])if isinstance(c,dict)]
+	uns=[u for u in(res.get("uncertainties")or[])if isinstance(u,dict)]
+	def texts(pred):
+		return[c.get("text")for c in cs if pred(c)]
+	def codes(c):
+		return[k.get("code")for k in(c.get("checks")or[])if isinstance(k,dict)]
+	_nr={u.get("related_claim")for u in uns if u.get("code")=="NOT_REPORTED"}
+	_ru={u.get("related_claim")for u in uns if u.get("code")=="REPORTED_UNCERTAINTY"}
+	_ev=[e for e in(res.get("evidence_index")or[])if isinstance(e,dict)]
+	return{
+		"indirect_claims":texts(lambda c:c.get("evidence_type")=="indirect"),
+		"negated_claims":texts(lambda c:bool(c.get("negation"))),
+		"not_reported_claims":texts(lambda c:c.get("claim_id")in _nr),
+		"reported_uncertainty_claims":texts(lambda c:c.get("claim_id")in _ru),
+		"duplicate_kept":sorted(g.get("kept")for g in(res.get("duplicate_groups")or[])if isinstance(g,dict)),
+		"duplicate_removed":sum(len(g.get("duplicates")or[])for g in(res.get("duplicate_groups")or[])if isinstance(g,dict)),
+		"numeric_conflict_claims":texts(lambda c:"NUMERIC_CONFLICT"in codes(c)),
+		"no_effect_claims":texts(lambda c:c.get("relation")=="no_effect"),
+		"relation_counts":{k:sum(1 for c in cs if c.get("relation")==k)for k in sorted({c.get("relation")for c in cs if c.get("relation")})},
+		"qualifier_types":sorted({q.get("type")for c in cs for q in(c.get("qualifiers")or[])if isinstance(q,dict)and q.get("type")}),
+		"evidence_verbatim_all":bool(cs)and all(e.get("verbatim")for e in _ev)and len(_ev)==len(cs),
+	}
+def gbm(a):
+	_assets=gl/"assets"
+	case=load_json(_assets/"benchmark-case.json")
+	gold=load_json(_assets/"benchmark-expected.json")
+	wo=build_workorder(case,base_dir=_assets,source_label="assets/benchmark-case.json")
+	res=build_result(wo,raw=case,input_label="assets/benchmark-case.json",command="benchmark")
+	ver=gx(case,res,_assets,"assets/benchmark-case.json")
+	cmp=gu(wo,res)
+	gcl=gold.get("claims")or[]
+	proj=gproj(res.get("claims")or[])
+	matches=sum(1 for i,g in enumerate(gcl)if i<len(proj)and g==proj[i])
+	answers=gans(res)
+	expected=gold.get("answers")or{}
+	passed=[q for q in expected if answers.get(q)==expected[q]]
+	report={"benchmark":gold.get("benchmark_id"),"fictional":True,"note":"fictional synthetic benchmark; not an official case or score","case_id":res["case_id"],"status":res["status"],"verify_ok":ver["ok"],"gold_total":len(gcl),"gold_matches":matches,"gold_match":bool(gcl)and matches==len(gcl)and len(proj)==len(gcl),"questions_total":len(expected),"questions_passed":len(passed),"questions_mismatch":sorted(q for q in expected if q not in passed),"skill_metrics":cmp["methods"]["skill"]["metrics"],"naive_metrics":cmp["methods"]["naive"]["metrics"],"deltas":cmp["deltas"]}
+	if a.output:
+		dump_json(a.output,report)
+	print(json.dumps(report,ensure_ascii=False,sort_keys=True))
+	return 0
 def gg():
 	p=argparse.ArgumentParser(prog="nanopubs.py",description="Deterministic offline reading-nanopubs CLI. Zero-argument run reads /input/case.json and writes /app/output/result.json.")
 	q=p.add_subparsers(dest="command")
@@ -345,8 +432,9 @@ def gg():
 	sub("verify",gn,(("input",),{}),(("result",),{}))
 	sub("compare",gh,(("input",),{}),(("result",),{}),_a)
 	sub("demo",gr,(("outdir",),{}))
+	sub("benchmark",gbm,_a)
 	return p
-gd=("inspect","prepare","run","verify","compare","demo")
+gd=("inspect","prepare","run","verify","compare","demo","benchmark")
 def main(argv=None):
 	argv=list(sys.argv[1:]if argv is None else argv)
 	try:

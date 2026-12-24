@@ -1,0 +1,26 @@
+{
+  "case_id": "bench-nanopub-001",
+  "fictional": true,
+  "note": "虚构合成基准样例（fictional）：论文、作者、数值与 DOI 均属虚构，仅用于回归测试与基线对比，不代表真实科研数据或官方评分。",
+  "task": "Extract atomic claims with verbatim evidence offsets from fictional paragraphs, export nanopublications, and answer the benchmark question set (inference, negation, duplicates, conflicts, qualifiers).",
+  "question": "Which claims are direct or inferred, negated, not reported, duplicated, numerically conflicting, or qualified?",
+  "paper": {
+    "title": "Fictional benchmark paper on Mn-Fe biochar arsenate removal",
+    "authors": [
+      "Bench Author A",
+      "Bench Author B"
+    ],
+    "year": 2026,
+    "venue": "Journal of Fictional Benchmarks",
+    "doi": "10.5555/fictional.bench.2026.001",
+    "version": "fictional-v1"
+  },
+  "paragraphs": [
+    "The Mn-Fe biochar composite (MFB-2) removed 87.5% of arsenate within 45 min under neutral pH. In contrast, raw biochar removed only 35.2% under the same conditions; the composite therefore increased the removal capacity by 2.5-fold. The removal efficiency increased with adsorbent dosage from 0.1 to 0.8 g/L, whereas it decreased when the pH exceeded 10.",
+    "Scavenging tests showed that surface complexation dominated the uptake, suggesting that abundant hydroxyl groups drive adsorption. The composite may be suitable for field application, although long-term stability in real groundwater remains uncertain.",
+    "The BET surface area of the composite was 132.4 m2/g; the composite remained stable after six reuse cycles and showed no significant loss in capacity (n = 4).",
+    "The BET surface area of the composite was 132.4 m2/g. The BET surface area of the composite was 141.8 m2/g in a second batch.",
+    "The long-term stability in real groundwater was not reported. XRD patterns confirmed that the spinel MnFe2O4 phase was preserved in the composite; the composite inhibited As(III) oxidation and the leached iron concentration remained below 0.05 mg/L.",
+    "The maximum removal capacity of the composite was 64.8 mg/g, which was 3.4 times higher than that of raw biochar (19.1 mg/g). The improved capacity was attributed to sintering of Fe nanoparticles. The composite contained 4.2 wt% Mn and 2.8 wt% Fe."
+  ]
+}

@@ -1,7 +1,69 @@
-# 规则
+# 抽取规则（rules）
 
-关系（17）：causal causes/leads_to；quantitative increases/decreases/no_effect/enhances/inhibits/activates/has_value；comparative outperforms/equals/associated_with；descriptive contains/shows/indicates/states；epistemic suggests。
+## 1. 处理流程
+1. 输入规范化：解析包装与文本键，折叠空白 `collapse_whitespace`，页标记分页，超长段按句切分（`LONG_PARAGRAPH_SPLIT`），外部材料按格式读取（PDF 标准库解析 + 可选 `pdftotext` 后备）。
+2. 分句：`split_sentences` 处理常见缩写（et al.、Fig.、e.g.、i.e.、vs. 等）、小数点与单位（如 3.5 mg/L、25 °C），保留原始字符偏移。
+3. 从句拆分（`split_clauses`，最多 128 个边界）：
+   - 分号 `;`、`；`；并列 `, and/but/yet`、`and <主语/动词>`；对比 `whereas/while/however/in contrast/by contrast`；让步 `although/though/even though`（`concessive`）；推断 `, suggesting/indicating/confirming/revealing that`（`inference`）；因果 `therefore/thus/hence/leading to/because`（`causal`）；中文逗号引导的 `并且/并/同时/且`（`coord`）、`而/但是/然而/不过`（`contrast`）、`这表明/结果表明/表明/说明/提示/暗示/推测`（`inference`）、`因此/所以/从而/进而/致使`（`causal`）。短于阈值（英文 12 字符、中文 8 字符）或缺少谓语的片段不拆。
+   - 拆分后每段都是独立 claim，`split_kind` 记录 root/semicolon/coord/contrast/concessive/inference/causal；证据片段为该从句在段落中的逐字最小片段（半开偏移）。
+4. 主语继承：并列/对比从句以代词或所有格开头（it/they/its/their/he/she/his/her 或中文“其/它/它们”）时，继承上一从句主语，`subject_inherited=true`，`text=compose_text(主语, 从句片段)`（英文代词替换或加主语前缀；中文加前缀），`context_span` 记录来源片段；证据仍只指向当前从句偏移，`check_claim` 允许 `text` 为组合文本，置信度依据含 `composed_subject_inheritance`。
+5. 字段分析（`analyze`）：去除句首连接副词（英文/中文），识别比较/条件引导语（`compared with`、`relative to`、`in contrast to` 等）→ 比较引导含比较级时映射 `outperforms`；`find_verb` 定位谓语（过滤 DET/AUX 与 -ing 开头词），切出 subject 与 rest；中文识别 `_ZH_VB` 谓词表，去掉主语首尾的“在…下/时/中/后/前”介词短语。
+6. 关系映射（`gf`，按下列顺序首个命中；推断拆分默认 suggests、因果拆分默认 causes；无命中时若含数值单位用 has_value，否则 states）：
+7. 对象提取（`build_obj`）：has_value 取带单位数值（含 `±`、`%`）；outperforms 取 `than/compared with/relative to/…times that of/优于/高于…` 后的对象；causes 取 `attributed to/due to/because of/owing to/归因于/由于` 后的对象；其余以谓语后文本去掉条件/原因/比较尾巴（under/within/after/before/during/when/for/from/using/by/with 等）得到最小对象，截断至 120 字符。
+8. 否定、模糊与证据类型：`negation` 由 `gy` 检测（not/no/never/without/fail to/n't/没有/并未/尚未报道/未观察到 等）；`hedges` 由 `gt` 检测（may/might/could/possibly/likely/suggest/proposed/可能/或许/推测 等）；`evidence_type=indirect` 当从句由 inference 拆分或 `ge` 命中（suggest/indicate/likely/may/could/表明/提示/推测/不确定/尚不清楚 等），否则 direct。
+9. qualifiers：从原句与从句提取最多 4 个限定条件，类型 `temperature|ph|duration|dose_or_concentration|sample_size|condition|context|comparison|cause`；`char_start/char_end` 为段落内上下文跨度，且满足 `paragraph.text[char_start:char_end].endswith(q["text"])` 且跨度不超过 `len(text)+30`（含 under/in/at/when 等介词前缀）。
+10. 证据与检查：每条 claim 的 `evidence.snippet` 是对应从句的最小逐字片段，`char_start/char_end` 满足 `paragraph.text[start:end]==snippet`；`check_claim` 生成检查代码；重复 claim 归入 `duplicate_groups`；数值冲突只标记不裁决；未报告/不确定句记 `REPORTED_GAP` 并转为 uncertainties 的 `NOT_REPORTED`/`REPORTED_UNCERTAINTY`。
+11. 置信度（`confidence_for`）：`level=low` 当文本含证据片段外数值（number_unsupported）或 indirect 且无映射关系/有 hedge；`high` 当 direct+非 states+无 hedge+片段≤220 字符；其余 `medium`。`basis` 逐项记录 direct_evidence/inference_marker、verbatim_evidence/composed_subject_inheritance/non_verbatim_text、relation_mapped/relation_generic、numeric_supported/numeric_unsupported/no_numeric_values、hedge:*、qualifiers:N。启发式等级非校准概率。
 
-流程：空白规范化与页切块 -> 分句/从句 -> 推断/模糊句标 indirect 映射 suggests、继承主语标 subject_inherited、无法映射退回 states（RELATION_GENERIC）-> 最小逐字半开偏移 -> 重复记 duplicate_groups/DUPLICATE_CLAIM，数值冲突只标记 NUMERIC_CONFLICT/POSSIBLE_NUMERIC_CONFLICT，未报告记 REPORTED_GAP -> 置信度 high/medium/low；超长段切分记 LONG_PARAGRAPH_SPLIT，PDF 无文本层记 NEEDS_TEXT_EXTRACTION。
+## 2. 受控关系词表（17 项，5 组）
+| 组 | 关系 | 典型线索（英/中） |
+|---|---|---|
+| causal | causes | cause/attributed to/due to/because of；导致/引起/归因于/由于 |
+| causal | leads_to | lead to/result in/resulting in；从而/进而/致使 |
+| quantitative | increases | increase/higher/greater/rise/gain/rose；增加/提高/提升/升高/增大/上升/增长/延长 |
+| quantitative | decreases | decrease/lower/reduce/decline/drop/remove/loss；降低/减少/减小/下降/削弱/缩短/去除(非“去除率”)/移除/清除 |
+| quantitative | no_effect | no significant change/loss/difference/unchanged/remains stable；无显著…/没有显著…/未见显著/未(观察/发现/检测)到显著/保持不变/保持稳定 |
+| quantitative | enhances | enhance/improve/promote/boost/optimize；增强/改善/促进/优化 |
+| quantitative | inhibits | inhibit/suppress/block；抑制/阻断/阻碍 |
+| quantitative | activates | activate/catalyze/catalysis；激活/催化(非“催化剂”) |
+| quantitative | has_value | 带单位数值（无更强线索时） |
+| comparative | outperforms | outperform/superior to/higher than/more … than/优于/高于/超过/强于/好于；比较引导+比较级 |
+| comparative | equals | equals to/matches the；等于/相当于 |
+| comparative | associated_with | correlate/associate/related to/linked to；相关/关联 |
+| descriptive | contains | contain/consist of/comprise/composed of；含有/包含/组成/构成 |
+| descriptive | shows | show/display/exhibit/present a；展示/表现出/呈现 |
+| descriptive | indicates | indicate/demonstrate/reveal/confirm/points to；证实/证明/显示/揭示/确认 |
+| descriptive | states | 兜底无语义关系；— |
+| epistemic | suggests | suggest/imply/consistent with/likely；表明/提示/暗示/推测 |
 
-检查代码：EMPTY_EVIDENCE,EVIDENCE_NOT_AT_OFFSETS,CLAIM_NOT_VERBATIM,EVIDENCE_TOO_LONG,NUMBER_UNSUPPORTED,RELATION_GENERIC,INFERENCE_INDIRECT,SUBJECT_INHERITED,OVERBROAD_CLAIM,HEDGE_PRESENT,REPORTED_GAP,DUPLICATE_CLAIM,NUMERIC_CONFLICT；不确定性 NO_TEXT_MATERIAL,SOURCE_FIELD_MISSING,MATERIAL_SKIPPED,MATERIAL_TRUNCATED,NEEDS_TEXT_EXTRACTION,LONG_PARAGRAPH_SPLIT,INPUT_ERROR,INTERNAL_ERROR,NOT_REPORTED,REPORTED_UNCERTAINTY。verify 的 problems(code/detail) 核对 schema、计数、偏移、重算、summary、契约与 nanopub，发现问题输出 ok=false 的 JSON 报告并仍退出 0；输入读取失败返回 INPUT_ERROR 报告与简短 stderr error:，同样退出 0。所有子命令、未知参数与异常路径退出码均为 0，stderr 仅 error:，不抛 traceback。
+## 3. 检查代码（claim.checks 与 result.checks）
+- `EMPTY_EVIDENCE`(error)：证据片段为空。
+- `EVIDENCE_NOT_AT_OFFSETS`(error)：段落文本在偏移处不等于 snippet。
+- `CLAIM_NOT_VERBATIM`(warn)：claim 文本非逐字且非合法主语继承组合。
+- `NUMBER_UNSUPPORTED`(warn)：claim 中数值未出现在证据片段（或继承上下文）。
+- `RELATION_GENERIC`(info)：映射到 states 兜底。
+- `INFERENCE_INDIRECT`(info)：推断/模糊句标为 indirect。
+- `SUBJECT_INHERITED`(info)：从句继承主语。
+- `OVERBROAD_CLAIM`(info)：claim 超过 260 字符；`EVIDENCE_TOO_LONG`(info)：证据片段超过 320 字符。
+- `HEDGE_PRESENT`(info)：存在模糊词；`REPORTED_GAP`(info)：文本报告不确定或未报告。
+- `DUPLICATE_CLAIM`(info)：与已保留 claim 规范化后相同，重复位置记 duplicate_groups。
+- `NUMERIC_CONFLICT`(info)：同一规范化主语+关系的单数值 claim 出现不同数值（仅标记，不裁决）。
+
+## 4. 不确定性代码（result.uncertainties）
+- 输入/抽取：`INPUT_ERROR`、`INTERNAL_ERROR`、`NO_TEXT_MATERIAL`、`SOURCE_FIELD_MISSING`（title/authors/year 缺失为 warn，其余来源字段为 info）、`MATERIAL_SKIPPED`、`MATERIAL_TRUNCATED`（超长或超预算）、`NEEDS_TEXT_EXTRACTION`（PDF 无文本层/不可解析）、`LONG_PARAGRAPH_SPLIT`、`CLAIM_LIMIT_REACHED`（超过 400 条或结果超 1.2MB 截断）。
+- 语义：`NOT_REPORTED`（文本明示未报道/未测定：not reported/not measured/not determined 等或 “尚未报道/未测定/未评估”）、`REPORTED_UNCERTAINTY`（其余不确定表述：remains uncertain/不清楚/可能 等）、`DUPLICATE_CLAIM`、`POSSIBLE_NUMERIC_CONFLICT`（跨 claim 数值冲突，不裁决）。
+- 严重度计数见 `summary.uncertainties{info,warn,error}`。
+
+## 5. 状态（status）
+- `success`：有 claim 且无 warn/error 级检查与不确定性。
+- `partial`：有 claim，但存在 warn 级项（如必需来源字段缺失、材料截断、超长段切分、解析跳过）。
+- `cannot_determine`：无可用 claim（无文本、输入错误、PDF 无文本层等）。
+- `failed`：存在 error 级检查（如证据偏移回读失败）。
+
+## 6. 中文材料支持范围与边界
+- 支持中文标点分句/并列/对比/推断/因果拆分、中文谓词定位、中文关系线索、中文否定/模糊/未报告线索、基础中文限定条件（温度、pH、时长、条件）。
+- 中文按字符匹配、无分词与依存句法：主语/宾语切分较英文粗（如宾语可能含“了”前缀），仅作保守抽取；如需更高精度，建议在调用前提供英文段落或人工复核 claim。测试 `ChineseSupportTests` 覆盖 8 条中文 claim 的偏移、关系、否定、模糊与未报告标记。
+
+## 7. PDF 处理
+- 标准库解析 PDF 对象流（FlateDecode/zlib），抽取括号文本与 Tj/TJ 操作符，最多 500 个流、2MB 原始数据；`pdf_text_clean` 校验可打印字符比例（≥0.75、≥30 字符）判断是否有效文本层。
+- 有效文本层不足时尝试 `pdftotext`（若 PATH 可用）；仍不可用则记 `pdf_text_unavailable` → uncertainty `NEEDS_TEXT_EXTRACTION`，不伪造段落。沙箱若提供 OCR 工具，可先 OCR 后把文本作为 paragraphs 输入，本技能负责原子拆分与偏移核验。
